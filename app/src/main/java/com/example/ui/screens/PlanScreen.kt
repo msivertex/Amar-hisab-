@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -24,14 +25,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Handshake
 import androidx.compose.material.icons.filled.Savings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -62,19 +61,23 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import com.example.core.BiometricCapabilityInfo
 import com.example.data.local.LoanEntity
 import com.example.data.local.SavingsGoalEntity
 import com.example.data.market.MarketSnapshot
 import com.example.data.model.AppCurrency
+import com.example.data.model.CategoryBudgetKeyCodec
 import com.example.data.model.ExpenseCategory
 import com.example.data.model.LoanType
+import com.example.data.model.MultiCurrencyBudgetStreakCalculator
 import com.example.localization.AppLanguage
 import com.example.localization.AppStrings
 import com.example.localization.BdtFormatter
 import com.example.ui.components.CategoryIconBadge
 import com.example.ui.components.CrystalCard
-import com.example.ui.theme.AssetEmerald
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalCrystalColors
 import com.example.ui.theme.SkyCyanPrimary
@@ -98,18 +101,109 @@ fun PlanScreen(
     onAddLoan: (String, LoanType, Double, String, Long?) -> Unit,
     onSettleLoan: (LoanEntity, Double, Long) -> Unit,
     onDeleteLoan: (Long) -> Unit,
+    onUpsertCategoryBudgetWithCurrency: ((ExpenseCategory, Double, String) -> Unit)? = null,
+    onAddGoalWithCurrency: ((String, Double, Long?, Long, String) -> Unit)? = null,
     onAddLoanWithCurrency: ((String, LoanType, Double, String, Long?, String) -> Unit)? = null,
     onUpdateLoan: ((LoanEntity) -> Unit)? = null,
     onSettleLoanOptionalWallet: ((LoanEntity, Double, Long?) -> Unit)? = null,
     marketSnapshot: MarketSnapshot = MarketSnapshot.defaultReference(),
     requestedTab: Int? = null,
-    onConsumeRequestedTab: () -> Unit = {}
+    onConsumeRequestedTab: () -> Unit = {},
+    biometricCapabilityOverride: BiometricCapabilityInfo? = null,
+    biometricAuthenticatorOverride: ((BiometricPromptRequest) -> Unit)? = null
 ) {
     val crystal = LocalCrystalColors.current
     val lang = state.prefs.language
     val isBn = lang == AppLanguage.BN
     val context = LocalContext.current
     val dateFmt = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()) }
+
+    val activeCurrencies = remember(
+        state.activeCurrencyCodes,
+        state.prefs,
+        state.accounts,
+        state.transactions,
+        state.loans,
+        state.goals,
+        state.deviceTimeContext
+    ) {
+        if (state.activeCurrencyCodes.isNotEmpty()) {
+            state.activeCurrencyCodes
+        } else {
+            MultiCurrencyBudgetStreakCalculator.resolvePlanActiveCurrencyCodes(
+                prefs = state.prefs,
+                accounts = state.accounts,
+                transactions = state.transactions,
+                loans = state.loans,
+                goals = state.goals,
+                timeContext = state.deviceTimeContext
+            )
+        }
+    }
+
+    val resolvedNetWorthSummaries = remember(
+        state.currencyNetWorthSummaries,
+        activeCurrencies,
+        state.accounts,
+        state.loans
+    ) {
+        if (state.currencyNetWorthSummaries.isNotEmpty()) {
+            state.currencyNetWorthSummaries
+        } else {
+            MultiCurrencyBudgetStreakCalculator.computeNetWorthSummaries(
+                activeCurrencyCodes = activeCurrencies,
+                accounts = state.accounts,
+                loans = state.loans
+            )
+        }
+    }
+
+    val resolvedMonthTransactions = remember(state.transactions, state.deviceTimeContext) {
+        val tz = state.deviceTimeContext.timeZone
+        val nowCal = Calendar.getInstance(tz).apply { timeInMillis = state.deviceTimeContext.epochMillis }
+        val curMonth = nowCal.get(Calendar.MONTH)
+        val curYear = nowCal.get(Calendar.YEAR)
+        state.transactions.filter { tx ->
+            val txCal = Calendar.getInstance(tz).apply { timeInMillis = tx.timestamp }
+            txCal.get(Calendar.MONTH) == curMonth && txCal.get(Calendar.YEAR) == curYear
+        }
+    }
+
+    val resolvedBudgetSummaries = remember(
+        state.currencyBudgetSummaries,
+        activeCurrencies,
+        state.prefs,
+        resolvedMonthTransactions
+    ) {
+        if (state.currencyBudgetSummaries.isNotEmpty()) {
+            // Ensure every active currency in Planning is also represented
+            val byCode = state.currencyBudgetSummaries.associateBy { it.currencyCode }
+            activeCurrencies.map { code ->
+                byCode[code] ?: MultiCurrencyBudgetStreakCalculator.computeBudgetSummaries(
+                    activeCurrencyCodes = listOf(code),
+                    prefs = state.prefs,
+                    monthTransactions = resolvedMonthTransactions
+                ).first()
+            }
+        } else {
+            MultiCurrencyBudgetStreakCalculator.computeBudgetSummaries(
+                activeCurrencyCodes = activeCurrencies,
+                prefs = state.prefs,
+                monthTransactions = resolvedMonthTransactions
+            )
+        }
+    }
+
+    val resolvedCategorySpentByCurrency = remember(
+        state.categorySpentByCurrency,
+        resolvedMonthTransactions
+    ) {
+        if (state.categorySpentByCurrency.isNotEmpty()) {
+            state.categorySpentByCurrency
+        } else {
+            MultiCurrencyBudgetStreakCalculator.computeCategorySpentByCurrency(resolvedMonthTransactions)
+        }
+    }
 
     var activePlanTab by remember { mutableIntStateOf(requestedTab ?: 0) } // 0: Budgets, 1: Goals, 2: Loans
     LaunchedEffect(requestedTab) {
@@ -118,18 +212,32 @@ fun PlanScreen(
             onConsumeRequestedTab()
         }
     }
+
+    // Selected currency for Category-Wise Monthly Budget view (defaults to Main Currency)
+    var selectedBudgetCurrency by remember(activeCurrencies) {
+        mutableStateOf(activeCurrencies.firstOrNull() ?: state.prefs.mainCurrency.code)
+    }
+    LaunchedEffect(activeCurrencies) {
+        if (selectedBudgetCurrency !in activeCurrencies && activeCurrencies.isNotEmpty()) {
+            selectedBudgetCurrency = activeCurrencies.first()
+        }
+    }
+
+    var selectedGoalCurrencyFilter by remember { mutableStateOf<String?>(null) }
     var showNewGoalDialog by remember { mutableStateOf(false) }
     var fundingGoal by remember { mutableStateOf<SavingsGoalEntity?>(null) }
-    var editingCatBudget by remember { mutableStateOf<ExpenseCategory?>(null) }
+    var pendingGoalDelete by remember { mutableStateOf<SavingsGoalEntity?>(null) }
+    var editingCatBudget by remember { mutableStateOf<Pair<ExpenseCategory, String>?>(null) }
+    var pendingProtectedBudgetAction by remember { mutableStateOf<ProtectedBudgetEditRequest?>(null) }
     var showNewLoanDialog by remember { mutableStateOf(false) }
     var editingLoan by remember { mutableStateOf<LoanEntity?>(null) }
     var settlingLoan by remember { mutableStateOf<LoanEntity?>(null) }
+    var selectedLoanForAction by remember { mutableStateOf<LoanEntity?>(null) }
+    var pendingLoanProtectedAction by remember {
+        mutableStateOf<Pair<LoanEntity, ProtectedTransactionAction>?>(null)
+    }
     var loanFilterType by remember { mutableStateOf(LoanType.I_OWE) }
     var selectedLoanCurrencyFilter by remember { mutableStateOf<String?>(null) }
-
-    val categoryBudgetMap = remember(state.categoryBudgets) {
-        state.categoryBudgets.associate { it.categoryName to it.limitAmount }
-    }
 
     val budgetCategories = remember {
         ExpenseCategory.entries.filter {
@@ -158,8 +266,8 @@ fun PlanScreen(
             }
 
             item {
-                NetWorthHeaderCard(
-                    netWorth = state.netWorth,
+                PlanMultiCurrencyNetWorthCard(
+                    summaries = resolvedNetWorthSummaries,
                     language = lang,
                     strings = strings
                 )
@@ -225,51 +333,91 @@ fun PlanScreen(
             when (activePlanTab) {
                 0 -> {
                     item {
-                        CrystalCard(modifier = Modifier.fillMaxWidth()) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column {
-                                    Text(
-                                        text = strings.adjustBudget,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = crystal.mutedText
+                        PlanMultiCurrencyMonthlyBudgetCard(
+                            summaries = resolvedBudgetSummaries,
+                            language = lang,
+                            strings = strings,
+                            onEditBudget = {
+                                val existingSummary = resolvedBudgetSummaries.firstOrNull { it.monthlyBudget > 0.0 }
+                                if (existingSummary != null) {
+                                    pendingProtectedBudgetAction = ProtectedBudgetEditRequest(
+                                        title = strings.monthlyBudget,
+                                        formattedAmount = BdtFormatter.formatCurrency(
+                                            existingSummary.monthlyBudget,
+                                            existingSummary.currencyCode,
+                                            lang
+                                        ),
+                                        onVerified = onEditBudget
                                     )
-                                    Text(
-                                        text = BdtFormatter.formatCurrency(state.prefs.monthlyBudget, state.prefs.mainCurrencyCode, lang),
-                                        style = MaterialTheme.typography.headlineSmall.copy(
-                                            fontFamily = JetBrainsMonoFamily,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    )
+                                } else {
+                                    onEditBudget()
                                 }
-                                FilledTonalButton(onClick = onEditBudget) {
-                                    Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.size(6.dp))
-                                    Text(strings.monthlyBudget)
+                            }
+                        )
+                    }
+
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = strings.categoryBudgetsTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            if (activeCurrencies.size > 1) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    activeCurrencies.forEach { code ->
+                                        FilterChip(
+                                            selected = selectedBudgetCurrency == code,
+                                            onClick = { selectedBudgetCurrency = code },
+                                            label = {
+                                                Text(
+                                                    text = code,
+                                                    style = MaterialTheme.typography.labelMedium.copy(
+                                                        fontFamily = JetBrainsMonoFamily,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                )
+                                            },
+                                            modifier = Modifier.testTag("plan_budget_currency_chip_$code")
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
 
-                    item {
-                        Text(
-                            text = strings.categoryBudgetsTitle,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onBackground
+                    items(budgetCategories, key = { "${it.name}_$selectedBudgetCurrency" }) { cat ->
+                        val limit = CategoryBudgetKeyCodec.resolveLimit(
+                            categoryBudgets = state.categoryBudgets,
+                            category = cat,
+                            currencyCode = selectedBudgetCurrency,
+                            mainCurrencyCode = state.prefs.mainCurrencyCode
                         )
-                    }
-
-                    items(budgetCategories, key = { it.name }) { cat ->
-                        val limit = categoryBudgetMap[cat.name] ?: 0.0
-                        val spent = state.categorySpentMap[cat] ?: 0.0
+                        val spent = resolvedCategorySpentByCurrency[selectedBudgetCurrency]?.get(cat) ?: 0.0
                         val ratio = if (limit > 0.0) (spent / limit).toFloat().coerceIn(0f, 1f) else 0f
 
+                        val triggerCategoryBudgetAction = {
+                            if (limit > 0.0) {
+                                pendingProtectedBudgetAction = ProtectedBudgetEditRequest(
+                                    title = cat.label(lang),
+                                    formattedAmount = BdtFormatter.formatCurrency(limit, selectedBudgetCurrency, lang),
+                                    onVerified = { editingCatBudget = cat to selectedBudgetCurrency }
+                                )
+                            } else {
+                                editingCatBudget = cat to selectedBudgetCurrency
+                            }
+                        }
+
                         CrystalCard(
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = { editingCatBudget = cat }
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("plan_category_budget_card_${cat.name}"),
+                            onClick = triggerCategoryBudgetAction
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -277,24 +425,34 @@ fun PlanScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Row(
+                                    modifier = Modifier.weight(1f),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     CategoryIconBadge(category = cat, size = 38.dp)
                                     Column {
-                                        Text(cat.label(lang), style = MaterialTheme.typography.titleSmall)
+                                        Text(
+                                            text = cat.label(lang),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                         Text(
                                             text = if (limit > 0.0) {
-                                                "${BdtFormatter.formatCurrency(spent, state.prefs.mainCurrencyCode, lang)} / ${BdtFormatter.formatCurrency(limit, state.prefs.mainCurrencyCode, lang)}"
+                                                "${BdtFormatter.formatCurrency(spent, selectedBudgetCurrency, lang)} / ${BdtFormatter.formatCurrency(limit, selectedBudgetCurrency, lang)}"
                                             } else {
-                                                "${strings.spentLabel}: ${BdtFormatter.formatCurrency(spent, state.prefs.mainCurrencyCode, lang)}"
+                                                "${strings.spentLabel}: ${BdtFormatter.formatCurrency(spent, selectedBudgetCurrency, lang)}"
                                             },
                                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
-                                            color = crystal.mutedText
+                                            color = crystal.mutedText,
+                                            modifier = Modifier.testTag("plan_category_budget_amount_${cat.name}")
                                         )
                                     }
                                 }
-                                TextButton(onClick = { editingCatBudget = cat }) {
+                                TextButton(
+                                    onClick = triggerCategoryBudgetAction,
+                                    modifier = Modifier.testTag("plan_category_set_limit_${cat.name}")
+                                ) {
                                     Text(strings.setCategoryBudget)
                                 }
                             }
@@ -321,6 +479,13 @@ fun PlanScreen(
                 }
 
                 1 -> {
+                    val goalCurrencies = (activeCurrencies + state.goals.map { AppCurrency.fromCode(it.currencyCode).code })
+                        .distinct()
+                    val filteredGoals = state.goals.filter { goal ->
+                        selectedGoalCurrencyFilter == null ||
+                            AppCurrency.fromCode(goal.currencyCode).code == selectedGoalCurrencyFilter
+                    }
+
                     item {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -332,7 +497,11 @@ fun PlanScreen(
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onBackground
                             )
-                            Button(onClick = { showNewGoalDialog = true }, shape = RoundedCornerShape(12.dp)) {
+                            Button(
+                                onClick = { showNewGoalDialog = true },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.testTag("plan_add_goal_button")
+                            ) {
                                 Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.size(4.dp))
                                 Text(strings.addGoal)
@@ -340,7 +509,42 @@ fun PlanScreen(
                         }
                     }
 
-                    items(state.goals, key = { it.id }) { goal ->
+                    if (goalCurrencies.size > 1) {
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilterChip(
+                                    selected = selectedGoalCurrencyFilter == null,
+                                    onClick = { selectedGoalCurrencyFilter = null },
+                                    label = { Text(if (isBn) "সব মুদ্রা" else "All Currencies") },
+                                    modifier = Modifier.testTag("goals_currency_filter_ALL")
+                                )
+                                goalCurrencies.forEach { code ->
+                                    FilterChip(
+                                        selected = selectedGoalCurrencyFilter == code,
+                                        onClick = { selectedGoalCurrencyFilter = code },
+                                        label = {
+                                            Text(
+                                                text = code,
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontFamily = JetBrainsMonoFamily,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("goals_currency_filter_$code")
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    items(filteredGoals, key = { it.id }) { goal ->
+                        val goalCurCode = AppCurrency.fromCode(goal.currencyCode).code
                         val ratio = if (goal.targetAmount > 0) {
                             (goal.savedAmount / goal.targetAmount).toFloat().coerceIn(0f, 1f)
                         } else 0f
@@ -352,7 +556,11 @@ fun PlanScreen(
                         )
                         val goalColor = Color(goal.colorArgb)
 
-                        CrystalCard(modifier = Modifier.fillMaxWidth()) {
+                        CrystalCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("plan_goal_card_${goal.id}")
+                        ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -373,11 +581,26 @@ fun PlanScreen(
                                         Icon(Icons.Filled.Savings, contentDescription = null, tint = goalColor)
                                     }
                                     Column {
-                                        Text(goal.name, style = MaterialTheme.typography.titleSmall)
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = goal.name,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            PlanCurrencyCodePill(
+                                                currencyCode = goalCurCode,
+                                                accentColor = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
                                         Text(
-                                            text = "${BdtFormatter.formatCurrency(goal.savedAmount, state.prefs.mainCurrencyCode, lang)} / ${BdtFormatter.formatCurrency(goal.targetAmount, state.prefs.mainCurrencyCode, lang)} (${BdtFormatter.formatPercent(pct, lang)})",
+                                            text = "${BdtFormatter.formatCurrency(goal.savedAmount, goalCurCode, lang)} / ${BdtFormatter.formatCurrency(goal.targetAmount, goalCurCode, lang)} (${BdtFormatter.formatPercent(pct, lang)})",
                                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
-                                            color = crystal.mutedText
+                                            color = crystal.mutedText,
+                                            modifier = Modifier.testTag("plan_goal_progress_${goal.id}")
                                         )
                                         if (goal.dueDateMillis != null) {
                                             Text(
@@ -389,7 +612,10 @@ fun PlanScreen(
                                     }
                                 }
 
-                                IconButton(onClick = { onDeleteGoal(goal.id) }) {
+                                IconButton(
+                                    onClick = { pendingGoalDelete = goal },
+                                    modifier = Modifier.testTag("delete_goal_${goal.id}")
+                                ) {
                                     Icon(Icons.Filled.DeleteOutline, contentDescription = strings.deleteAccount, tint = crystal.mutedText)
                                 }
                             }
@@ -426,11 +652,12 @@ fun PlanScreen(
                     val loanSummaries = LoanCurrencyAggregator.computeSummaries(
                         loans = state.loans,
                         mainCurrencyCode = state.prefs.mainCurrencyCode,
-                        secondaryCurrencyCode = state.prefs.secondaryCurrencyCode
+                        secondaryCurrencyCode = state.prefs.secondaryCurrencyCode,
+                        extraActiveCurrencyCodes = activeCurrencies
                     )
-                    val distinctLoanCurrencies = state.loans
-                        .map { AppCurrency.fromCode(it.currencyCode) }
+                    val filterCurrencies = (activeCurrencies + state.loans.map { AppCurrency.fromCode(it.currencyCode).code })
                         .distinct()
+                        .map { AppCurrency.fromCode(it) }
 
                     item {
                         Row(
@@ -458,7 +685,7 @@ fun PlanScreen(
                         }
                     }
 
-                    // Per-Currency Summary Card (separates KD, SAR, BDT, etc. cleanly with zero-state)
+                    // Per-Currency Summary Card (dynamically separates all active currencies with zero-state)
                     item {
                         LoansMultiCurrencySummaryCard(
                             summaries = loanSummaries,
@@ -486,8 +713,8 @@ fun PlanScreen(
                         }
                     }
 
-                    // Currency Filter Chips when loans exist across multiple currencies
-                    if (distinctLoanCurrencies.size > 1) {
+                    // Currency Filter Chips across all active currencies when 2+ currencies are configured
+                    if (filterCurrencies.size > 1) {
                         item {
                             Row(
                                 modifier = Modifier
@@ -501,7 +728,7 @@ fun PlanScreen(
                                     label = { Text(if (isBn) "সব মুদ্রা" else "All Currencies") },
                                     modifier = Modifier.testTag("loans_currency_filter_ALL")
                                 )
-                                distinctLoanCurrencies.forEach { cur ->
+                                filterCurrencies.forEach { cur ->
                                     FilterChip(
                                         selected = selectedLoanCurrencyFilter == cur.code,
                                         onClick = { selectedLoanCurrencyFilter = cur.code },
@@ -532,12 +759,8 @@ fun PlanScreen(
                             language = lang,
                             strings = strings,
                             dateFormatter = dateFmt,
-                            onEdit = {
-                                editingLoan = loan
-                                showNewLoanDialog = true
-                            },
-                            onSettle = { settlingLoan = loan },
-                            onDelete = { onDeleteLoan(loan.id) }
+                            onCardClick = { selectedLoanForAction = loan },
+                            onSettle = { settlingLoan = loan }
                         )
                     }
                 }
@@ -545,32 +768,88 @@ fun PlanScreen(
         }
     }
 
-    // Dialog: New Savings Goal with Due Date
+    // Dialog: New Multi-Currency Savings Goal with Due Date
     if (showNewGoalDialog) {
         var goalName by remember { mutableStateOf("") }
         var targetText by remember { mutableStateOf("") }
         var dueMillis by remember { mutableStateOf<Long?>(null) }
+        var chosenGoalCurrency by remember(activeCurrencies) {
+            mutableStateOf(
+                selectedGoalCurrencyFilter?.takeIf { it in activeCurrencies }
+                    ?: activeCurrencies.firstOrNull()
+                    ?: state.prefs.mainCurrency.code
+            )
+        }
 
         AlertDialog(
             onDismissRequest = { showNewGoalDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .widthIn(max = 420.dp)
+                .testTag("plan_new_goal_dialog"),
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             titleContentColor = MaterialTheme.colorScheme.onSurface,
             textContentColor = MaterialTheme.colorScheme.onSurface,
             title = { Text(strings.addGoal) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (activeCurrencies.size > 1) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            activeCurrencies.forEach { code ->
+                                FilterChip(
+                                    selected = chosenGoalCurrency == code,
+                                    onClick = { chosenGoalCurrency = code },
+                                    label = {
+                                        Text(
+                                            text = code,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontFamily = JetBrainsMonoFamily,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("plan_goal_currency_chip_$code")
+                                )
+                            }
+                        }
+                    }
                     OutlinedTextField(
                         value = goalName,
                         onValueChange = { goalName = it },
                         label = { Text(strings.goalNameHint) },
-                        singleLine = true
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("plan_goal_name_input")
                     )
                     OutlinedTextField(
                         value = targetText,
-                        onValueChange = { targetText = it.filter { c -> c.isDigit() || c == '.' } },
-                        label = { Text(strings.targetAmountHint) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true
+                        onValueChange = { targetText = sanitizeDecimalText(it) },
+                        label = { Text("${strings.targetAmountHint} ($chosenGoalCurrency)") },
+                        prefix = {
+                            Text(
+                                text = "$chosenGoalCurrency ",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("plan_goal_target_input")
                     )
                     OutlinedButton(
                         onClick = {
@@ -602,10 +881,16 @@ fun PlanScreen(
                     onClick = {
                         val target = targetText.toDoubleOrNull() ?: 0.0
                         if (goalName.isNotBlank() && target > 0.0) {
-                            onAddGoal(goalName, target, dueMillis, SkyCyanPrimary.toArgb().toLong() and 0xFFFFFFFFL)
+                            val colorArgb = SkyCyanPrimary.toArgb().toLong() and 0xFFFFFFFFL
+                            if (onAddGoalWithCurrency != null) {
+                                onAddGoalWithCurrency(goalName, target, dueMillis, colorArgb, chosenGoalCurrency)
+                            } else {
+                                onAddGoal(goalName, target, dueMillis, colorArgb)
+                            }
                             showNewGoalDialog = false
                         }
-                    }
+                    },
+                    modifier = Modifier.testTag("plan_goal_save_button")
                 ) {
                     Text(strings.saveChanges)
                 }
@@ -616,43 +901,87 @@ fun PlanScreen(
         )
     }
 
-    // Dialog: Fund Savings Goal from Wallet
+    // Dialog: Fund Savings Goal from Wallet (currency-aware)
     fundingGoal?.let { goal ->
-        var amountText by remember { mutableStateOf("1000") }
-        var chosenWalletId by remember(state.accounts) {
-            mutableLongStateOf(state.accounts.firstOrNull()?.id ?: 0L)
+        val goalCurCode = AppCurrency.fromCode(goal.currencyCode).code
+        val prioritizedWallets = remember(state.accounts, goalCurCode) {
+            state.accounts.sortedByDescending {
+                AppCurrency.fromCode(it.currencyCode).code == goalCurCode
+            }
+        }
+        var amountText by remember(goal.id) { mutableStateOf("") }
+        var chosenWalletId by remember(prioritizedWallets, goal.id) {
+            mutableLongStateOf(prioritizedWallets.firstOrNull()?.id ?: 0L)
         }
         val amt = amountText.toDoubleOrNull() ?: 0.0
-        val selectedWallet = state.accounts.firstOrNull { it.id == chosenWalletId }
-        val isInsufficientGoalBalance = com.example.data.model.AccountBalanceGuard.isInsufficientForDeduction(selectedWallet, amt)
+        val selectedWallet = prioritizedWallets.firstOrNull { it.id == chosenWalletId }
+        val walletCurCode = selectedWallet?.let { AppCurrency.fromCode(it.currencyCode).code } ?: goalCurCode
+        val walletDebitAmount = if (selectedWallet != null && walletCurCode != goalCurCode && amt > 0.0) {
+            marketSnapshot.convertCurrencyCode(amt, goalCurCode, walletCurCode)
+        } else {
+            amt
+        }
+        val isInsufficientGoalBalance = com.example.data.model.AccountBalanceGuard.isInsufficientForDeduction(
+            selectedWallet,
+            walletDebitAmount
+        )
 
         AlertDialog(
             onDismissRequest = { fundingGoal = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .widthIn(max = 420.dp),
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             titleContentColor = MaterialTheme.colorScheme.onSurface,
             textContentColor = MaterialTheme.colorScheme.onSurface,
             title = { Text("${strings.fundGoalTitle}: ${goal.name}") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     OutlinedTextField(
                         value = amountText,
-                        onValueChange = { amountText = it.filter { c -> c.isDigit() || c == '.' } },
-                        label = { Text(strings.amountLabel) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true
+                        onValueChange = { amountText = sanitizeDecimalText(it) },
+                        label = { Text("${strings.amountLabel} ($goalCurCode)") },
+                        prefix = {
+                            Text(
+                                text = "$goalCurCode ",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
                     Text(strings.selectWalletLabel, style = MaterialTheme.typography.labelLarge)
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        state.accounts.forEach { acc ->
+                        prioritizedWallets.forEach { acc ->
                             FilterChip(
                                 selected = chosenWalletId == acc.id,
                                 onClick = { chosenWalletId = acc.id },
                                 label = { Text("${acc.name} (${BdtFormatter.formatBalance(acc.balance, acc.currencyCode, lang)})") }
                             )
                         }
+                    }
+                    if (selectedWallet != null && walletCurCode != goalCurCode && amt > 0.0) {
+                        Text(
+                            text = if (isBn) {
+                                "ওয়ালেট থেকে কাটা হবে: ≈ ${BdtFormatter.formatCurrency(walletDebitAmount, walletCurCode, lang)}"
+                            } else {
+                                "Wallet debit: ≈ ${BdtFormatter.formatCurrency(walletDebitAmount, walletCurCode, lang)}"
+                            },
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
                     if (isInsufficientGoalBalance && selectedWallet != null) {
                         Surface(
@@ -666,7 +995,7 @@ fun PlanScreen(
                             Text(
                                 text = com.example.data.model.AccountBalanceGuard.insufficientBalanceMessage(
                                     account = selectedWallet,
-                                    requestedAmount = amt,
+                                    requestedAmount = walletDebitAmount,
                                     language = lang
                                 ),
                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
@@ -694,35 +1023,87 @@ fun PlanScreen(
         )
     }
 
-    // Dialog: Set Category-Wise Budget
-    editingCatBudget?.let { cat ->
-        var limitText by remember(cat) {
-            mutableStateOf((categoryBudgetMap[cat.name]?.toLong() ?: 5000L).toString())
+    // Dialog: Set Category-Wise Budget for Selected Active Currency
+    editingCatBudget?.let { (cat, currencyCode) ->
+        val existingLimit = CategoryBudgetKeyCodec.resolveLimit(
+            categoryBudgets = state.categoryBudgets,
+            category = cat,
+            currencyCode = currencyCode,
+            mainCurrencyCode = state.prefs.mainCurrencyCode
+        )
+        var limitText by remember(cat, currencyCode, existingLimit) {
+            mutableStateOf(formatCategoryLimitInput(existingLimit, currencyCode))
         }
+        val cur = remember(currencyCode) { AppCurrency.fromCode(currencyCode) }
+
         AlertDialog(
             onDismissRequest = { editingCatBudget = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .widthIn(max = 420.dp)
+                .testTag("category_budget_limit_dialog"),
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             titleContentColor = MaterialTheme.colorScheme.onSurface,
             textContentColor = MaterialTheme.colorScheme.onSurface,
-            title = { Text(cat.label(lang)) },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = cat.label(lang),
+                        modifier = Modifier.weight(1f, fill = false),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    PlanCurrencyCodePill(
+                        currencyCode = cur.code,
+                        accentColor = MaterialTheme.colorScheme.primary
+                    )
+                }
+            },
             text = {
                 OutlinedTextField(
                     value = limitText,
-                    onValueChange = { limitText = it.filter { c -> c.isDigit() || c == '.' } },
-                    label = { Text(strings.monthlyBudgetInput) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true
+                    onValueChange = { limitText = sanitizeDecimalText(it) },
+                    label = { Text("${strings.monthlyBudget} (${cur.code})") },
+                    placeholder = {
+                        Text(
+                            text = if (cur.code.equals("KWD", ignoreCase = true)) "0.000" else "0",
+                            color = crystal.mutedText.copy(alpha = 0.7f)
+                        )
+                    },
+                    prefix = {
+                        Text(
+                            text = "${cur.code} ",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("category_budget_limit_input")
                 )
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        val lim = limitText.toDoubleOrNull() ?: 0.0
-                        if (lim > 0.0) {
-                            onUpsertCategoryBudget(cat, lim)
+                        val trimmed = limitText.trim()
+                        val lim = if (trimmed.isEmpty()) 0.0 else (trimmed.toDoubleOrNull()?.coerceAtLeast(0.0) ?: -1.0)
+                        if (lim >= 0.0) {
+                            if (onUpsertCategoryBudgetWithCurrency != null) {
+                                onUpsertCategoryBudgetWithCurrency(cat, lim, cur.code)
+                            } else {
+                                onUpsertCategoryBudget(cat, lim)
+                            }
                             editingCatBudget = null
                         }
-                    }
+                    },
+                    modifier = Modifier.testTag("category_budget_save_button")
                 ) { Text(strings.saveChanges) }
             },
             dismissButton = {
@@ -784,4 +1165,133 @@ fun PlanScreen(
             onDismiss = { settlingLoan = null }
         )
     }
+
+    // Dialog: Clean compact Edit / Delete action sheet on Dues card tap
+    selectedLoanForAction?.let { loan ->
+        LoanEntryActionDialog(
+            loan = loan,
+            language = lang,
+            strings = strings,
+            dateFormatter = dateFmt,
+            onEditClick = {
+                selectedLoanForAction = null
+                pendingLoanProtectedAction = loan to ProtectedTransactionAction.EDIT
+            },
+            onDeleteClick = {
+                selectedLoanForAction = null
+                pendingLoanProtectedAction = loan to ProtectedTransactionAction.DELETE
+            },
+            onDismiss = { selectedLoanForAction = null }
+        )
+    }
+
+    // Security Verification (Device Security or App PIN/Password) + 3-Second Circular Hold for Dues Edit / Delete
+    pendingLoanProtectedAction?.let { (loan, protectedAction) ->
+        val loanCurrency = AppCurrency.fromCode(loan.currencyCode)
+        val formattedAmt = formatLoanCurrencyAmount(loan.remainingAmount, loanCurrency.code, lang)
+        TransactionActionSecurityDialog(
+            action = protectedAction,
+            txSummaryTitle = loan.personName,
+            txFormattedAmount = formattedAmt,
+            prefs = state.prefs,
+            language = lang,
+            strings = strings,
+            entityType = ProtectedEntityType.DUE_ENTRY,
+            biometricCapabilityOverride = biometricCapabilityOverride,
+            biometricAuthenticatorOverride = biometricAuthenticatorOverride,
+            onConfirmed = {
+                pendingLoanProtectedAction = null
+                when (protectedAction) {
+                    ProtectedTransactionAction.EDIT -> {
+                        editingLoan = loan
+                        showNewLoanDialog = true
+                    }
+                    ProtectedTransactionAction.DELETE -> {
+                        onDeleteLoan(loan.id)
+                    }
+                }
+            },
+            onDismiss = {
+                pendingLoanProtectedAction = null
+            }
+        )
+    }
+
+    // Security Verification + 3-Second Circular Hold for Savings Goal Deletion
+    pendingGoalDelete?.let { goal ->
+        val goalCurCode = AppCurrency.fromCode(goal.currencyCode).code
+        val formattedTarget = BdtFormatter.formatCurrency(goal.targetAmount, goalCurCode, lang)
+        TransactionActionSecurityDialog(
+            action = ProtectedTransactionAction.DELETE,
+            txSummaryTitle = goal.name,
+            txFormattedAmount = formattedTarget,
+            prefs = state.prefs,
+            language = lang,
+            strings = strings,
+            entityType = ProtectedEntityType.SAVINGS_GOAL,
+            biometricCapabilityOverride = biometricCapabilityOverride,
+            biometricAuthenticatorOverride = biometricAuthenticatorOverride,
+            onConfirmed = {
+                pendingGoalDelete = null
+                onDeleteGoal(goal.id)
+            },
+            onDismiss = {
+                pendingGoalDelete = null
+            }
+        )
+    }
+
+    // Security Verification + 3-Second Circular Hold for Existing Budget Edits
+    pendingProtectedBudgetAction?.let { req ->
+        TransactionActionSecurityDialog(
+            action = ProtectedTransactionAction.EDIT,
+            txSummaryTitle = req.title,
+            txFormattedAmount = req.formattedAmount,
+            prefs = state.prefs,
+            language = lang,
+            strings = strings,
+            entityType = ProtectedEntityType.BUDGET,
+            biometricCapabilityOverride = biometricCapabilityOverride,
+            biometricAuthenticatorOverride = biometricAuthenticatorOverride,
+            onConfirmed = {
+                val callback = req.onVerified
+                pendingProtectedBudgetAction = null
+                callback()
+            },
+            onDismiss = {
+                pendingProtectedBudgetAction = null
+            }
+        )
+    }
+}
+
+private data class ProtectedBudgetEditRequest(
+    val title: String,
+    val formattedAmount: String,
+    val onVerified: () -> Unit
+)
+
+private fun sanitizeDecimalText(raw: String): String {
+    val sb = StringBuilder()
+    var hasDot = false
+    for (ch in raw) {
+        if (ch.isDigit()) {
+            sb.append(ch)
+        } else if (ch == '.' && !hasDot) {
+            hasDot = true
+            sb.append(ch)
+        }
+    }
+    return sb.toString()
+}
+
+private fun formatCategoryLimitInput(amount: Double, currencyCode: String): String {
+    if (!amount.isFinite() || amount <= 0.0) return ""
+    val whole = amount.toLong()
+    val hasFrac = kotlin.math.abs(amount - whole.toDouble()) >= 0.0005
+    if (!hasFrac) return whole.toString()
+    val decimals = if (AppCurrency.fromCode(currencyCode).decimalPlaces == 3) 3 else 2
+    return String.format(Locale.US, "%.${decimals}f", amount)
+        .trimEnd('0')
+        .trimEnd('.')
 }

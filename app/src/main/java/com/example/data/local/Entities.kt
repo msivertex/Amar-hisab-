@@ -51,7 +51,8 @@ data class SavingsGoalEntity(
     val savedAmount: Double,
     val dueDateMillis: Long? = null,
     val colorArgb: Long,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val currencyCode: String = "BDT"
 )
 
 @Entity(tableName = "loans")

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.TrendingDown
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.BusinessCenter
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -71,10 +72,12 @@ import com.example.data.export.ReportExportFormat
 import com.example.data.export.ReportPeriodType
 import com.example.data.market.MarketSnapshot
 import com.example.data.market.MarketSyncUiState
+import com.example.data.model.AccountType
 import com.example.data.model.AppCurrency
 import com.example.data.model.CategorySpend
 import com.example.data.model.DailyTrendPoint
 import com.example.data.model.InsightTimeFilter
+import com.example.data.model.InvestmentMetricsCalculator
 import com.example.localization.AppLanguage
 import com.example.localization.AppStrings
 import com.example.localization.BdtFormatter
@@ -129,6 +132,74 @@ fun InsightsScreen(
             ?: state.accounts
                 .map { it.currencyCode }
                 .firstOrNull { !it.equals(mainCurrencyCode, ignoreCase = true) }
+    }
+
+    val investmentAccounts = remember(state.accounts) {
+        state.accounts.filter { it.type == AccountType.INVESTMENT }
+    }
+    val investedByCurrency = remember(state.investedBalancesByCurrency, investmentAccounts, mainCurrencyCode) {
+        val raw = if (state.investedBalancesByCurrency.isNotEmpty()) {
+            state.investedBalancesByCurrency
+        } else {
+            InvestmentMetricsCalculator.investedBalancesByCurrency(investmentAccounts)
+        }
+        val nonZero = raw
+            .filterValues { it > 0.0 }
+            .entries
+            .sortedByDescending { it.key.equals(mainCurrencyCode, ignoreCase = true) }
+            .map { (code, amt) -> AppCurrency.fromCode(code) to amt }
+        when {
+            nonZero.isNotEmpty() -> nonZero
+            investmentAccounts.isNotEmpty() -> listOf(
+                AppCurrency.fromCode(investmentAccounts.first().currencyCode) to 0.0
+            )
+            else -> emptyList()
+        }
+    }
+    val periodProfitByCurrency = remember(
+        investedByCurrency,
+        analytics.investmentProfitByCurrencyInPeriod,
+        analytics.investmentProfitInPeriod,
+        mainCurrencyCode,
+        marketSnapshot
+    ) {
+        alignInvestmentProfitCurrencies(
+            investedByCurrency = investedByCurrency,
+            rawProfitByCurrency = analytics.investmentProfitByCurrencyInPeriod,
+            fallbackTotalInMain = analytics.investmentProfitInPeriod,
+            mainCurrencyCode = mainCurrencyCode,
+            marketSnapshot = marketSnapshot
+        )
+    }
+    val cumulativeProfitByCurrency = remember(
+        investedByCurrency,
+        investmentAccounts,
+        state.investmentProfitByAccountId,
+        analytics.cumulativeInvestmentProfitByCurrency,
+        analytics.cumulativeInvestmentProfit,
+        mainCurrencyCode,
+        marketSnapshot
+    ) {
+        val rawCumulative = if (analytics.cumulativeInvestmentProfitByCurrency.isNotEmpty()) {
+            analytics.cumulativeInvestmentProfitByCurrency
+        } else if (state.investmentProfitByAccountId.isNotEmpty() && investmentAccounts.isNotEmpty()) {
+            val invById = investmentAccounts.associateBy { it.id }
+            val derived = mutableMapOf<String, Double>()
+            state.investmentProfitByAccountId.forEach { (accId, profitAmt) ->
+                val cur = invById[accId]?.let { AppCurrency.fromCode(it.currencyCode).code } ?: return@forEach
+                derived[cur] = (derived[cur] ?: 0.0) + profitAmt.coerceAtLeast(0.0)
+            }
+            derived
+        } else {
+            emptyMap()
+        }
+        alignInvestmentProfitCurrencies(
+            investedByCurrency = investedByCurrency,
+            rawProfitByCurrency = rawCumulative,
+            fallbackTotalInMain = analytics.cumulativeInvestmentProfit,
+            mainCurrencyCode = mainCurrencyCode,
+            marketSnapshot = marketSnapshot
+        )
     }
 
     var showExportSheet by remember { mutableStateOf(false) }
@@ -369,6 +440,41 @@ fun InsightsScreen(
                 }
             }
 
+            // Investment & Business Capital Overview (shown whenever user has investment cards or profit entries)
+            val investmentAccountsCount = investmentAccounts.size
+            val effectiveInvestedTotalInMain = if (analytics.totalInvestedCapital > 0.0) {
+                analytics.totalInvestedCapital
+            } else {
+                InvestmentMetricsCalculator.totalInvestedCapitalInMain(
+                    accounts = state.accounts,
+                    mainCurrencyCode = mainCurrencyCode,
+                    marketSnapshot = marketSnapshot
+                )
+            }
+            if (
+                investmentAccountsCount > 0 ||
+                investedByCurrency.isNotEmpty() ||
+                effectiveInvestedTotalInMain > 0.0 ||
+                analytics.investmentProfitInPeriod > 0.0 ||
+                analytics.cumulativeInvestmentProfit > 0.0
+            ) {
+                item {
+                    InvestmentBusinessInsightsCard(
+                        venturesCount = investmentAccountsCount,
+                        investedByCurrency = investedByCurrency.ifEmpty {
+                            listOf(AppCurrency.fromCode(mainCurrencyCode) to effectiveInvestedTotalInMain)
+                        },
+                        totalInvestedCapitalInMain = effectiveInvestedTotalInMain,
+                        periodProfitByCurrency = periodProfitByCurrency,
+                        cumulativeProfitInMain = analytics.cumulativeInvestmentProfit,
+                        cumulativeProfitByCurrency = cumulativeProfitByCurrency,
+                        capitalAllocatedInPeriod = analytics.capitalAllocatedInPeriod,
+                        language = lang,
+                        strings = strings
+                    )
+                }
+            }
+
             // Smart High-Value Insight Highlights (period-over-period change, top expense share, savings rate, dual-currency daily avg)
             item {
                 SmartInsightsHighlightStrip(
@@ -556,6 +662,312 @@ private fun InsightSummaryMetricCard(
                     .testTag(secondaryTag)
             )
         }
+    }
+}
+
+private fun alignInvestmentProfitCurrencies(
+    investedByCurrency: List<Pair<AppCurrency, Double>>,
+    rawProfitByCurrency: Map<String, Double>,
+    fallbackTotalInMain: Double,
+    mainCurrencyCode: String,
+    marketSnapshot: MarketSnapshot
+): List<Pair<AppCurrency, Double>> {
+    val normalizedRaw = mutableMapOf<String, Double>()
+    rawProfitByCurrency.forEach { (code, amt) ->
+        val normalizedCode = AppCurrency.fromCode(code).code
+        normalizedRaw[normalizedCode] = (normalizedRaw[normalizedCode] ?: 0.0) + amt.coerceAtLeast(0.0)
+    }
+
+    val effectiveMap: Map<String, Double> = when {
+        normalizedRaw.isNotEmpty() -> normalizedRaw
+        fallbackTotalInMain > 0.0 && investedByCurrency.size == 1 -> {
+            val targetCode = investedByCurrency.first().first.code
+            val converted = marketSnapshot.convertCurrencyCode(
+                amount = fallbackTotalInMain,
+                fromCode = mainCurrencyCode,
+                toCode = targetCode
+            )
+            mapOf(targetCode to converted)
+        }
+        fallbackTotalInMain > 0.0 && investedByCurrency.isEmpty() -> {
+            mapOf(AppCurrency.fromCode(mainCurrencyCode).code to fallbackTotalInMain)
+        }
+        else -> emptyMap()
+    }
+
+    val result = mutableListOf<Pair<AppCurrency, Double>>()
+    val includedCodes = mutableSetOf<String>()
+
+    // 1. Always match each invested currency in the exact same order as Invested Capital
+    investedByCurrency.forEach { (cur, _) ->
+        if (includedCodes.add(cur.code)) {
+            result += cur to (effectiveMap[cur.code] ?: 0.0)
+        }
+    }
+
+    // 2. Append any extra currency only if actual positive profit exists in that currency
+    effectiveMap.entries
+        .filter { (code, amt) -> amt > 0.0 && !includedCodes.contains(code) }
+        .sortedByDescending { it.key.equals(mainCurrencyCode, ignoreCase = true) }
+        .forEach { (code, amt) ->
+            includedCodes.add(code)
+            result += AppCurrency.fromCode(code) to amt
+        }
+
+    // 3. Fallback when there are no investment accounts and no profit map
+    if (result.isEmpty()) {
+        result += AppCurrency.fromCode(mainCurrencyCode) to fallbackTotalInMain.coerceAtLeast(0.0)
+    }
+
+    return result
+}
+
+@Composable
+private fun InvestmentBusinessInsightsCard(
+    venturesCount: Int,
+    investedByCurrency: List<Pair<AppCurrency, Double>>,
+    totalInvestedCapitalInMain: Double,
+    periodProfitByCurrency: List<Pair<AppCurrency, Double>>,
+    cumulativeProfitInMain: Double,
+    cumulativeProfitByCurrency: List<Pair<AppCurrency, Double>>,
+    capitalAllocatedInPeriod: Double,
+    language: AppLanguage,
+    strings: AppStrings
+) {
+    val crystal = LocalCrystalColors.current
+    val isBn = language.isBangla
+    val roiPct = if (totalInvestedCapitalInMain > 0.0 && cumulativeProfitInMain > 0.0) {
+        ((cumulativeProfitInMain / totalInvestedCapitalInMain) * 100.0)
+    } else {
+        0.0
+    }
+    val hasCumulativeProfit = cumulativeProfitInMain > 0.0 || cumulativeProfitByCurrency.any { it.second > 0.0 }
+
+    CrystalCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("insights_investment_overview_card"),
+        elevated = true
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = if (crystal.isDark) 0.22f else 0.12f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.BusinessCenter,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Text(
+                    text = if (isBn) "বিনিয়োগ ও ব্যবসা ওভারভিউ" else "Investment & Business Overview",
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = HindSiliguriFamily
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (venturesCount > 0) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = if (crystal.isDark) 0.22f else 0.12f),
+                    shape = CircleShape
+                ) {
+                    Text(
+                        text = if (isBn) {
+                            "${BdtFormatter.formatNumber(venturesCount, language)}টি খাত"
+                        } else {
+                            "$venturesCount active"
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = HindSiliguriFamily
+                        ),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Max),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.primary.copy(alpha = if (crystal.isDark) 0.14f else 0.08f),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.26f)),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = strings.investedCapitalLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = HindSiliguriFamily),
+                        color = crystal.mutedText,
+                        maxLines = 2
+                    )
+                    investedByCurrency.forEachIndexed { idx, (cur, ownAmount) ->
+                        val isPrimaryEntry = idx == 0
+                        CurrencyAmountText(
+                            amount = ownAmount,
+                            currencyCode = cur.code,
+                            language = language,
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = if (isPrimaryEntry) 14.5.sp else 12.5.sp,
+                                fontWeight = if (isPrimaryEntry) FontWeight.ExtraBold else FontWeight.Bold
+                            ),
+                            isBalance = true,
+                            colorOverride = if (cur == AppCurrency.KWD) {
+                                crystal.kwdNumericInk
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            bdtFontScale = 0.88f,
+                            minFontSize = 9.5.sp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag(
+                                    if (isPrimaryEntry) "insights_invested_capital_primary"
+                                    else "insights_invested_capital_${cur.code}"
+                                )
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                color = crystal.assetGreenBg,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(0.8.dp, crystal.assetGreen.copy(alpha = 0.28f)),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = if (isBn) "ব্যবসায়িক লাভ (আয়)" else "Business Profit (Income)",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = HindSiliguriFamily),
+                        color = crystal.mutedText,
+                        maxLines = 2
+                    )
+                    periodProfitByCurrency.forEachIndexed { idx, (cur, ownProfit) ->
+                        val isPrimaryEntry = idx == 0
+                        CurrencyAmountText(
+                            amount = ownProfit,
+                            currencyCode = cur.code,
+                            language = language,
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = if (isPrimaryEntry) 14.5.sp else 12.5.sp,
+                                fontWeight = if (isPrimaryEntry) FontWeight.ExtraBold else FontWeight.Bold
+                            ),
+                            isBalance = true,
+                            colorOverride = crystal.assetGreen,
+                            bdtFontScale = 0.88f,
+                            minFontSize = 9.5.sp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag(
+                                    if (isPrimaryEntry) "insights_investment_profit_primary"
+                                    else "insights_investment_profit_${cur.code}"
+                                )
+                        )
+                    }
+                }
+            }
+        }
+
+        if (hasCumulativeProfit || capitalAllocatedInPeriod > 0.0) {
+            val cumulativeDisplayEntries = cumulativeProfitByCurrency
+                .filter { it.second > 0.0 }
+                .ifEmpty { listOf(cumulativeProfitByCurrency.first()) }
+            val formattedCumulative = cumulativeDisplayEntries.joinToString(" • ") { (cur, amt) ->
+                BdtFormatter.formatBalance(amt, cur.code, language)
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isBn) {
+                        "${strings.earnedProfitLabel}: $formattedCumulative"
+                    } else {
+                        "Total ${strings.earnedProfitLabel}: $formattedCumulative"
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = HindSiliguriFamily,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = crystal.assetGreen,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("insights_investment_cumulative_profit")
+                )
+                if (roiPct > 0.0) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    val roiText = String.format(java.util.Locale.US, "%.1f%%", roiPct)
+                    Surface(
+                        color = crystal.assetGreen.copy(alpha = if (crystal.isDark) 0.22f else 0.14f),
+                        shape = CircleShape
+                    ) {
+                        Text(
+                            text = if (isBn) "রিটার্ন $roiText" else "ROI $roiText",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = crystal.assetGreen,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = if (isBn) {
+                "মূলধন স্থানান্তর দৈনন্দিন খরচে গণনা করা হয় না; ব্যবসায়িক লাভ আয়ে যুক্ত হয়।"
+            } else {
+                "Capital transfers are excluded from daily expenses; business profits count as income."
+            },
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = HindSiliguriFamily),
+            color = crystal.mutedText
+        )
     }
 }
 

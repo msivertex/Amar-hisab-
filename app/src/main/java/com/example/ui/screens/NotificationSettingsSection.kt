@@ -27,11 +27,13 @@ import androidx.compose.material.icons.automirrored.filled.EventNote
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Alarm
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.PieChart
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -74,14 +76,20 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.core.DevicePermissionsHelper
 import com.example.core.DeviceTimeContext
+import com.example.core.HapticStyle
+import com.example.core.LocalAppHaptics
+import com.example.core.LocalRuntimeEnvironment
 import com.example.data.local.UserPrefs
 import com.example.localization.AppLanguage
 import com.example.localization.AppStrings
 import com.example.notifications.AmarHisabNotificationManager
 import com.example.notifications.NotificationTimeCalculator
+import com.example.notifications.VoiceAlertHonorific
+import com.example.notifications.VoiceAlertScriptBuilder
 import com.example.ui.theme.LocalCrystalColors
 
 enum class FinancialAlertDetail {
+    VOICE_ALERT,
     DAILY_REMINDER,
     DUES_REMINDER
 }
@@ -96,20 +104,28 @@ private enum class ReminderTimePickerTarget {
 fun NotificationSettingsSection(
     prefs: UserPrefs,
     strings: AppStrings,
-    @Suppress("UNUSED_PARAMETER") deviceTimeContext: DeviceTimeContext,
+    deviceTimeContext: DeviceTimeContext,
     onSetNotifications: (budget: Boolean, credit: Boolean, loan: Boolean) -> Unit,
     onSetDailyReminder: (enabled: Boolean, hour: Int, minute: Int) -> Unit,
     onSetLoanDayBefore: (enabled: Boolean) -> Unit,
     onSetHighSpendAlert: (enabled: Boolean) -> Unit,
     onSetLoanReminderTime: (hour: Int, minute: Int) -> Unit = { _, _ -> },
+    onSetVoiceAlertEnabled: (Boolean) -> Unit = {},
+    onSetVoiceAlertHonorific: (VoiceAlertHonorific) -> Unit = {},
+    onNotificationPermissionChanged: (Boolean) -> Unit = {},
     activeDetail: FinancialAlertDetail? = null,
     onActiveDetailChange: ((FinancialAlertDetail?) -> Unit)? = null
 ) {
     val crystal = LocalCrystalColors.current
     val context = LocalContext.current
+    val haptics = LocalAppHaptics.current
+    val runtimeEnv = LocalRuntimeEnvironment.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val isBn = prefs.language == AppLanguage.BN
+    val isBn = prefs.language.isBangla
     val refined = strings.settingsRefinement
+    val adaptiveVoicePolicy = remember(runtimeEnv, prefs.language) {
+        AmarHisabNotificationManager.resolveAdaptiveVoiceAlertPolicy(runtimeEnv, prefs.language)
+    }
 
     var internalActiveDetail by rememberSaveable { mutableStateOf<FinancialAlertDetail?>(null) }
     val isHoistedNavigation = onActiveDetailChange != null
@@ -131,9 +147,6 @@ fun NotificationSettingsSection(
     var isSystemNotifGranted by remember {
         mutableStateOf(DevicePermissionsHelper.isNotificationGranted(context))
     }
-    var canScheduleExactAlarms by remember {
-        mutableStateOf(DevicePermissionsHelper.canScheduleExactAlarms(context))
-    }
     var activeTimePickerTarget by remember { mutableStateOf<ReminderTimePickerTarget?>(null) }
 
     // Ensure high-priority Android notification channels stay initialized and localized automatically
@@ -144,14 +157,19 @@ fun NotificationSettingsSection(
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        isSystemNotifGranted = granted || DevicePermissionsHelper.isNotificationGranted(context)
+        val effectiveGranted = granted || DevicePermissionsHelper.isNotificationGranted(context)
+        isSystemNotifGranted = effectiveGranted
+        onNotificationPermissionChanged(effectiveGranted)
     }
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                isSystemNotifGranted = DevicePermissionsHelper.isNotificationGranted(context)
-                canScheduleExactAlarms = DevicePermissionsHelper.canScheduleExactAlarms(context)
+                val refreshed = DevicePermissionsHelper.isNotificationGranted(context)
+                if (refreshed != isSystemNotifGranted) {
+                    isSystemNotifGranted = refreshed
+                    onNotificationPermissionChanged(refreshed)
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -179,6 +197,12 @@ fun NotificationSettingsSection(
         )
     }
 
+    val voiceAlertTitle = remember(prefs.language) {
+        VoiceAlertScriptBuilder.featureTitle(prefs.language)
+    }
+    val voiceHonorificLabel = remember(prefs.voiceAlertHonorific, prefs.language) {
+        VoiceAlertScriptBuilder.honorificLabel(prefs.voiceAlertHonorific, prefs.language)
+    }
     val dailyReminderTitle = if (isBn) "দৈনন্দিন হিসাব যোগ করার রিমাইন্ডার" else "Daily Expense & Income Reminder"
     val duesReminderTitle = strings.notifLoanReminders
 
@@ -218,11 +242,10 @@ fun NotificationSettingsSection(
                         )
                     }
 
-                    // System Notification Permission / Exact Timing Prompts (only shown when OS access is missing)
+                    // Standard Notification Permission Prompt (shown only if OS notifications are off; never redirects to separate alarm settings)
                     NotificationPermissionBanners(
                         isBn = isBn,
                         isSystemNotifGranted = isSystemNotifGranted,
-                        canScheduleExactAlarms = canScheduleExactAlarms,
                         onRequestNotifPermission = {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -231,11 +254,33 @@ fun NotificationSettingsSection(
                                     context.startActivity(DevicePermissionsHelper.createNotificationSettingsIntent(context))
                                 }
                             }
-                        },
-                        onOpenExactAlarmSettings = {
-                            runCatching {
-                                context.startActivity(DevicePermissionsHelper.createExactAlarmSettingsIntent(context))
+                        }
+                    )
+
+                    // 0. Voice Alert — Topmost option in Financial Alerts (above Daily Expense & Income Reminder)
+                    ReminderOptionNavCard(
+                        title = voiceAlertTitle,
+                        subtitle = if (prefs.voiceAlertEnabled) {
+                            if (isBn) {
+                                "$voiceHonorificLabel • প্রতিদিন $formattedDailyTime • অ্যালার্ম ভয়েস রিমাইন্ডার"
+                            } else {
+                                "$voiceHonorificLabel • Daily at $formattedDailyTime • Alarm voice reminder"
                             }
+                        } else {
+                            if (isBn) {
+                                "বন্ধ আছে — চালু করতে ও স্যার/ম্যাডাম বেছে নিতে ট্যাপ করুন"
+                            } else {
+                                "Off — tap to turn on & choose Sir or Madam"
+                            }
+                        },
+                        icon = Icons.Filled.RecordVoiceOver,
+                        iconTint = MaterialTheme.colorScheme.primary,
+                        enabled = prefs.voiceAlertEnabled,
+                        isBn = isBn,
+                        cardTestTag = "settings_voice_alert_card",
+                        onClick = {
+                            haptics.trigger(HapticStyle.LIGHT_TAP)
+                            setDetail(FinancialAlertDetail.VOICE_ALERT)
                         }
                     )
 
@@ -256,7 +301,10 @@ fun NotificationSettingsSection(
                         enabled = prefs.notifDailyReminderEnabled,
                         isBn = isBn,
                         cardTestTag = "settings_daily_reminder_card",
-                        onClick = { setDetail(FinancialAlertDetail.DAILY_REMINDER) }
+                        onClick = {
+                            haptics.trigger(HapticStyle.LIGHT_TAP)
+                            setDetail(FinancialAlertDetail.DAILY_REMINDER)
+                        }
                     )
 
                     // 2. Dues & Payment Reminder — Clean Main Option (tapping opens detail panel)
@@ -343,6 +391,187 @@ fun NotificationSettingsSection(
                 }
             }
 
+            FinancialAlertDetail.VOICE_ALERT -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_voice_alert_detail_panel"),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (!isHoistedNavigation) {
+                        StandaloneDetailHeader(
+                            title = voiceAlertTitle,
+                            closeDescription = strings.close,
+                            onBack = { setDetail(null) }
+                        )
+                    }
+
+                    // Clean minimal Voice Alert controls: ONLY ON/OFF Toggle + Sir/Madam Selector
+                    Surface(
+                        color = crystal.glassSurfaceElevated,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, crystal.glassBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            // 1. ON / OFF Toggle
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 64.dp)
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.RecordVoiceOver,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(9.dp)
+                                    )
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = voiceAlertTitle,
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Surface(
+                                            color = if (prefs.voiceAlertEnabled) {
+                                                crystal.assetGreenBg
+                                            } else {
+                                                crystal.glassSurface
+                                            },
+                                            shape = CircleShape,
+                                            border = BorderStroke(
+                                                0.8.dp,
+                                                if (prefs.voiceAlertEnabled) crystal.assetGreen.copy(alpha = 0.4f) else crystal.glassBorder
+                                            )
+                                        ) {
+                                            Text(
+                                                text = if (prefs.voiceAlertEnabled) {
+                                                    if (isBn) "চালু" else "ON"
+                                                } else {
+                                                    if (isBn) "বন্ধ" else "OFF"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = if (prefs.voiceAlertEnabled) crystal.assetGreen else crystal.mutedText,
+                                                modifier = Modifier
+                                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                                                    .testTag("voice_alert_status_pill")
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = if (prefs.voiceAlertEnabled) {
+                                            if (isBn) {
+                                                "বন্ধ করুন • প্রতিদিন $formattedDailyTime • ${adaptiveVoicePolicy.deliveryHint}"
+                                            } else {
+                                                "Turn off • Daily $formattedDailyTime • ${adaptiveVoicePolicy.deliveryHint}"
+                                            }
+                                        } else {
+                                            if (isBn) {
+                                                "চালু করুন • ${adaptiveVoicePolicy.deliveryHint}"
+                                            } else {
+                                                "Turn on • ${adaptiveVoicePolicy.deliveryHint}"
+                                            }
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = crystal.mutedText,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Switch(
+                                    checked = prefs.voiceAlertEnabled,
+                                    onCheckedChange = { enabled ->
+                                        haptics.trigger(HapticStyle.TOGGLE)
+                                        ensureNotifPermissionIfEnabling(enabled)
+                                        onSetVoiceAlertEnabled(enabled)
+                                    },
+                                    modifier = Modifier.testTag("settings_toggle_voice_alert")
+                                )
+                            }
+
+                            HorizontalDivider(
+                                color = crystal.glassBorder.copy(alpha = 0.65f),
+                                thickness = 0.8.dp,
+                                modifier = Modifier.padding(horizontal = 14.dp)
+                            )
+
+                            // 2. Sir / Madam Selector directly below the ON/OFF toggle
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 14.dp)
+                                    .testTag("voice_alert_honorific_section"),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = if (isBn) "স্যার / ম্যাডাম" else "Sir / Madam",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    VoiceHonorificOptionCard(
+                                        primaryLabel = if (isBn) "স্যার" else "Sir",
+                                        secondaryLabel = if (isBn) {
+                                            "Sir"
+                                        } else if (prefs.language != AppLanguage.EN) {
+                                            VoiceAlertScriptBuilder.honorificLabel(VoiceAlertHonorific.SIR, prefs.language)
+                                        } else {
+                                            null
+                                        },
+                                        selected = prefs.voiceAlertHonorific == VoiceAlertHonorific.SIR,
+                                        testTag = "voice_alert_honorific_sir",
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            haptics.trigger(HapticStyle.TOGGLE)
+                                            onSetVoiceAlertHonorific(VoiceAlertHonorific.SIR)
+                                        }
+                                    )
+                                    VoiceHonorificOptionCard(
+                                        primaryLabel = if (isBn) "ম্যাডাম" else "Madam",
+                                        secondaryLabel = if (isBn) {
+                                            "Madam"
+                                        } else if (prefs.language != AppLanguage.EN) {
+                                            VoiceAlertScriptBuilder.honorificLabel(VoiceAlertHonorific.MADAM, prefs.language)
+                                        } else {
+                                            null
+                                        },
+                                        selected = prefs.voiceAlertHonorific == VoiceAlertHonorific.MADAM,
+                                        testTag = "voice_alert_honorific_madam",
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            haptics.trigger(HapticStyle.TOGGLE)
+                                            onSetVoiceAlertHonorific(VoiceAlertHonorific.MADAM)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             FinancialAlertDetail.DAILY_REMINDER -> {
                 Column(
                     modifier = Modifier
@@ -362,7 +591,6 @@ fun NotificationSettingsSection(
                     NotificationPermissionBanners(
                         isBn = isBn,
                         isSystemNotifGranted = isSystemNotifGranted,
-                        canScheduleExactAlarms = canScheduleExactAlarms,
                         onRequestNotifPermission = {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -370,11 +598,6 @@ fun NotificationSettingsSection(
                                 runCatching {
                                     context.startActivity(DevicePermissionsHelper.createNotificationSettingsIntent(context))
                                 }
-                            }
-                        },
-                        onOpenExactAlarmSettings = {
-                            runCatching {
-                                context.startActivity(DevicePermissionsHelper.createExactAlarmSettingsIntent(context))
                             }
                         }
                     )
@@ -481,7 +704,6 @@ fun NotificationSettingsSection(
                     NotificationPermissionBanners(
                         isBn = isBn,
                         isSystemNotifGranted = isSystemNotifGranted,
-                        canScheduleExactAlarms = canScheduleExactAlarms,
                         onRequestNotifPermission = {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -489,11 +711,6 @@ fun NotificationSettingsSection(
                                 runCatching {
                                     context.startActivity(DevicePermissionsHelper.createNotificationSettingsIntent(context))
                                 }
-                            }
-                        },
-                        onOpenExactAlarmSettings = {
-                            runCatching {
-                                context.startActivity(DevicePermissionsHelper.createExactAlarmSettingsIntent(context))
                             }
                         }
                     )
@@ -526,22 +743,14 @@ fun NotificationSettingsSection(
                                         modifier = Modifier.padding(9.dp)
                                     )
                                 }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = duesReminderTitle,
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = if (isBn) {
-                                            "নির্ধারিত তারিখে $formattedLoanTime-য় সব সক্রিয় মুদ্রার (BDT, KWD, SAR) দেনা-পাওনার রিমাইন্ডার"
-                                        } else {
-                                            "$formattedLoanTime local-time alerts on due dates across active currencies (BDT, KWD, SAR, etc.)"
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = crystal.mutedText
-                                    )
-                                }
+                                Text(
+                                    text = duesReminderTitle,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
                                 Switch(
                                     checked = prefs.notifLoanReminders,
                                     onCheckedChange = { enabled ->
@@ -570,7 +779,7 @@ fun NotificationSettingsSection(
                                     .padding(horizontal = 14.dp, vertical = 10.dp)
                                     .testTag("settings_loan_day_before_row"),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -583,22 +792,13 @@ fun NotificationSettingsSection(
                                         tint = crystal.assetGreen,
                                         modifier = Modifier.size(18.dp)
                                     )
-                                    Column {
-                                        Text(
-                                            text = if (isBn) "১ দিন আগে আগাম রিমাইন্ডার" else "1-Day-Before Reminder",
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        Text(
-                                            text = if (isBn) {
-                                                "তারিখের আগের দিন $formattedLoanTime-য় মনে করিয়ে দেবে"
-                                            } else {
-                                                "Also remind at $formattedLoanTime the day before"
-                                            },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = crystal.mutedText
-                                        )
-                                    }
+                                    Text(
+                                        text = if (isBn) "১ দিন আগে আগাম রিমাইন্ডার" else "1-Day-Before Reminder",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                                 Switch(
                                     checked = prefs.notifLoanDayBeforeEnabled,
@@ -749,9 +949,7 @@ private fun StandaloneDetailHeader(
 private fun NotificationPermissionBanners(
     isBn: Boolean,
     isSystemNotifGranted: Boolean,
-    canScheduleExactAlarms: Boolean,
-    onRequestNotifPermission: () -> Unit,
-    onOpenExactAlarmSettings: () -> Unit
+    onRequestNotifPermission: () -> Unit
 ) {
     val crystal = LocalCrystalColors.current
     if (!isSystemNotifGranted) {
@@ -795,50 +993,6 @@ private fun NotificationPermissionBanners(
                         .testTag("settings_notif_permission_button")
                 ) {
                     Text(if (isBn) "অনুমতি দিন" else "Allow")
-                }
-            }
-        }
-    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !canScheduleExactAlarms) {
-        Surface(
-            color = crystal.glassSurfaceElevated,
-            shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("settings_exact_alarm_banner")
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Alarm,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp)
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (isBn) "সঠিক সময়ে অ্যালার্ম অনুমতি" else "Exact Timing Permission",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = if (isBn) {
-                            "ব্যাকগ্রাউন্ডে নির্ধারিত মিনিটেই রিমাইন্ডার পেতে অ্যালার্ম অনুমতি চালু করুন।"
-                        } else {
-                            "Enable Alarms & Reminders access for exact-minute delivery while minimized."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = crystal.mutedText
-                    )
-                }
-                TextButton(
-                    onClick = onOpenExactAlarmSettings,
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) {
-                    Text(if (isBn) "চালু করুন" else "Enable")
                 }
             }
         }
@@ -1011,6 +1165,7 @@ private fun NotifToggleRow(
     onCheckedChange: (Boolean) -> Unit
 ) {
     val crystal = LocalCrystalColors.current
+    val haptics = LocalAppHaptics.current
     Surface(
         color = crystal.glassSurfaceElevated,
         shape = RoundedCornerShape(16.dp),
@@ -1051,9 +1206,79 @@ private fun NotifToggleRow(
             }
             Switch(
                 checked = checked,
-                onCheckedChange = onCheckedChange,
+                onCheckedChange = { next ->
+                    haptics.trigger(HapticStyle.TOGGLE)
+                    onCheckedChange(next)
+                },
                 modifier = Modifier.testTag(testTag)
             )
         }
     }
 }
+
+@Composable
+private fun VoiceHonorificOptionCard(
+    primaryLabel: String,
+    secondaryLabel: String?,
+    selected: Boolean,
+    testTag: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val crystal = LocalCrystalColors.current
+    val primary = MaterialTheme.colorScheme.primary
+    val containerColor = if (selected) {
+        primary.copy(alpha = if (crystal.isDark) 0.22f else 0.12f)
+    } else {
+        crystal.glassSurface
+    }
+    val borderColor = if (selected) primary else crystal.glassBorder
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = containerColor,
+        border = BorderStroke(if (selected) 1.6.dp else 1.dp, borderColor),
+        modifier = modifier
+            .heightIn(min = 54.dp)
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    text = primaryLabel,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
+                    ),
+                    color = if (selected) primary else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!secondaryLabel.isNullOrBlank() && !secondaryLabel.equals(primaryLabel, ignoreCase = true)) {
+                    Text(
+                        text = secondaryLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = crystal.mutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Filled.CheckCircle,
+                    contentDescription = primaryLabel,
+                    tint = primary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+}
+

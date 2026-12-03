@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
@@ -74,6 +76,8 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -114,6 +118,8 @@ import coil.size.Scale
 import com.example.R
 import com.example.core.GoogleAccountProfile
 import com.example.core.GoogleAuthManager
+import com.example.core.HapticStyle
+import com.example.core.LocalAppHaptics
 import com.example.core.ProfilePhotoUrlNormalizer
 import com.example.data.local.AccountEntity
 import com.example.data.model.AccountType
@@ -203,6 +209,7 @@ fun CrystalCard(
         )
     }
 
+    val haptics = LocalAppHaptics.current
     val cardModifier = modifier
         .shadow(
             elevation = if (crystal.isDark) 12.dp else 8.dp,
@@ -223,7 +230,14 @@ fun CrystalCard(
             shape = shape
         )
         .let { m ->
-            if (onClick != null) m.clickable(onClick = onClick) else m
+            if (onClick != null) {
+                m.clickable {
+                    haptics.trigger(HapticStyle.LIGHT_TAP)
+                    onClick()
+                }
+            } else {
+                m
+            }
         }
 
     CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
@@ -234,41 +248,63 @@ fun CrystalCard(
     }
 }
 
+/**
+ * Generates a refined 3-stop metallic gradient from any user-chosen base color
+ * (across dark obsidian, vibrant saturated, and bright pastel hues).
+ */
+fun buildCustomCardGradient(baseColor: Color): List<Color> {
+    val hsv = FloatArray(3)
+    android.graphics.Color.colorToHSV(baseColor.toArgb(), hsv)
+    val hue = hsv[0]
+    val sat = hsv[1]
+    val value = hsv[2]
+
+    val topColor = if (value < 0.16f) {
+        Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, sat, (value + 0.10f).coerceAtMost(1f))))
+    } else {
+        baseColor
+    }
+    val midHue = (hue + 6f) % 360f
+    val midSat = (sat * 1.04f).coerceIn(0f, 1f)
+    val midVal = (value * 0.84f).coerceIn(0.06f, 0.94f)
+    val midColor = Color(android.graphics.Color.HSVToColor(floatArrayOf(midHue, midSat, midVal)))
+
+    val deepHue = (hue + 12f) % 360f
+    val deepSat = (sat * 1.08f).coerceIn(0f, 1f)
+    val deepVal = (value * 0.58f).coerceIn(0.04f, 0.80f)
+    val deeperColor = Color(android.graphics.Color.HSVToColor(floatArrayOf(deepHue, deepSat, deepVal)))
+
+    return listOf(topColor, midColor, deeperColor)
+}
+
 fun resolveAccountCardGradient(account: AccountEntity): List<Color> {
     val providerLower = account.bankOrProvider.lowercase()
+    val argb = account.colorArgb and 0xFFFFFFFFL
     return when {
-        account.type == AccountType.MFS && providerLower.contains("bkash") ->
+        account.type == AccountType.MFS && providerLower.contains("bkash") &&
+            (argb == 0L || argb == 0xFFE2136EL || argb == 0xFFE91E79L) ->
             listOf(Color(0xFFE91E79), Color(0xFFBE185D), Color(0xFF6B0F3A))
-        account.type == AccountType.MFS && providerLower.contains("nagad") ->
+        account.type == AccountType.MFS && providerLower.contains("nagad") &&
+            (argb == 0L || argb == 0xFFEA580CL || argb == 0xFFFB923CL) ->
             listOf(Color(0xFFFB923C), Color(0xFFEA580C), Color(0xFF9A3412))
-        account.type == AccountType.MFS && providerLower.contains("rocket") ->
+        account.type == AccountType.MFS && providerLower.contains("rocket") &&
+            (argb == 0L || argb == 0xFF8C3494L || argb == 0xFFA855F7L) ->
             listOf(Color(0xFFA855F7), Color(0xFF7E22CE), Color(0xFF4C1D95))
-        account.type == AccountType.MFS && providerLower.contains("upay") ->
+        account.type == AccountType.MFS && providerLower.contains("upay") &&
+            (argb == 0L || argb == 0xFF0072BCL || argb == 0xFFF59E0BL) ->
             listOf(Color(0xFFF59E0B), Color(0xFF0284C7), Color(0xFF0C4A6E))
         account.type == AccountType.CASH ->
             listOf(Color(0xFF10B981), Color(0xFF047857), Color(0xFF064E3B))
-        account.type == AccountType.DEBIT_BANK && providerLower.contains("trust") ->
+        account.type == AccountType.DEBIT_BANK && providerLower.contains("trust") &&
+            (argb == 0L || argb == 0xFF1E5631L || argb == 0xFF16A34AL) ->
             listOf(Color(0xFF16A34A), Color(0xFF1E5631), Color(0xFF0A2E18))
-        account.type == AccountType.DEBIT_BANK && (providerLower.contains("islami") || providerLower.contains("sonali")) ->
+        account.type == AccountType.DEBIT_BANK && (providerLower.contains("islami") || providerLower.contains("sonali")) &&
+            (argb == 0L || argb == 0xFF0B6E4FL || argb == 0xFF1D4ED8L || argb == 0xFF059669L) ->
             listOf(Color(0xFF059669), Color(0xFF065F46), Color(0xFF022C22))
-        account.type == AccountType.DEBIT_BANK && (providerLower.contains("city") || providerLower.contains("dbbl") || providerLower.contains("dutch")) ->
+        account.type == AccountType.DEBIT_BANK && (providerLower.contains("city") || providerLower.contains("dbbl") || providerLower.contains("dutch")) &&
+            (argb == 0L || argb == 0xFFC8102EL || argb == 0xFF005B9AL || argb == 0xFF2563EBL) ->
             listOf(Color(0xFF2563EB), Color(0xFF1E40AF), Color(0xFF0F172A))
-        else -> {
-            val baseColor = Color(account.colorArgb)
-            val midColor = Color(
-                red = (baseColor.red * 0.78f).coerceIn(0f, 1f),
-                green = (baseColor.green * 0.78f).coerceIn(0f, 1f),
-                blue = (baseColor.blue * 0.86f).coerceIn(0f, 1f),
-                alpha = 1f
-            )
-            val deeperColor = Color(
-                red = (baseColor.red * 0.42f).coerceIn(0f, 1f),
-                green = (baseColor.green * 0.45f).coerceIn(0f, 1f),
-                blue = (baseColor.blue * 0.62f).coerceIn(0f, 1f),
-                alpha = 1f
-            )
-            listOf(baseColor, midColor, deeperColor)
-        }
+        else -> buildCustomCardGradient(Color(argb.toInt()))
     }
 }
 
@@ -281,6 +317,7 @@ fun AccountVisualCard(
     compact: Boolean = false,
     isPeekingBackground: Boolean = false,
     elevation: Dp = 18.dp,
+    earnedProfit: Double = 0.0,
     onClick: (() -> Unit)? = null
 ) {
     if (account.type == AccountType.CASH) {
@@ -296,9 +333,34 @@ fun AccountVisualCard(
         )
         return
     }
+    if (account.type == AccountType.INVESTMENT) {
+        InvestmentBusinessVisualCard(
+            account = account,
+            language = language,
+            strings = strings,
+            earnedProfit = earnedProfit,
+            modifier = modifier,
+            compact = compact,
+            isPeekingBackground = isPeekingBackground,
+            elevation = elevation,
+            onClick = onClick
+        )
+        return
+    }
 
     val gradientColors = resolveAccountCardGradient(account)
     val shadowTint = gradientColors.first()
+    val avgLuminance = (gradientColors.first().luminance() + gradientColors.getOrElse(1) { shadowTint }.luminance()) * 0.5f
+    val isLightCardSurface = avgLuminance > 0.52f
+    val cardForeground = if (isLightCardSurface) Color(0xFF0F172A) else Color.White
+    val cardSubForeground = cardForeground.copy(alpha = if (isLightCardSurface) 0.78f else 0.86f)
+    val cardMutedForeground = cardForeground.copy(alpha = if (isLightCardSurface) 0.72f else 0.78f)
+    val badgeBg = if (isLightCardSurface) Color(0xFF0F172A).copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.24f)
+    val badgeBorder = if (isLightCardSurface) Color(0xFF0F172A).copy(alpha = 0.22f) else Color.White.copy(alpha = 0.34f)
+    val iconPillBg = if (isLightCardSurface) Color(0xFF0F172A).copy(alpha = 0.12f) else Color.White.copy(alpha = 0.22f)
+    val iconPillBorder = if (isLightCardSurface) Color(0xFF0F172A).copy(alpha = 0.20f) else Color.White.copy(alpha = 0.38f)
+
+    val cardHaptics = LocalAppHaptics.current
     val shape = RoundedCornerShape(24.dp)
     val accountCurrency = AppCurrency.fromCode(account.currencyCode)
     val cardTypeLabel = when (account.type) {
@@ -306,6 +368,7 @@ fun AccountVisualCard(
         AccountType.CREDIT_CARD -> strings.dashboard.cardTypeCredit
         AccountType.MFS -> strings.dashboard.cardTypeMfs
         AccountType.CASH -> strings.dashboard.cardTypeCash
+        AccountType.INVESTMENT -> strings.dashboard.cardTypeInvestment
     }
 
     Box(
@@ -334,28 +397,37 @@ fun AccountVisualCard(
                 width = 1.25.dp,
                 brush = Brush.linearGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = 0.62f),
-                        Color.White.copy(alpha = 0.16f)
+                        if (isLightCardSurface) Color(0xFF0F172A).copy(alpha = 0.20f) else Color.White.copy(alpha = 0.62f),
+                        if (isLightCardSurface) Color(0xFF0F172A).copy(alpha = 0.08f) else Color.White.copy(alpha = 0.16f)
                     )
                 ),
                 shape = shape
             )
-            .let { m -> if (onClick != null) m.clickable(onClick = onClick) else m }
+            .let { m ->
+                if (onClick != null) {
+                    m.clickable {
+                        cardHaptics.trigger(HapticStyle.LIGHT_TAP)
+                        onClick()
+                    }
+                } else {
+                    m
+                }
+            }
     ) {
         // Metallic card geometric arcs & diagonal glass sheen
         Canvas(modifier = Modifier.fillMaxSize()) {
             drawCircle(
-                color = Color.White.copy(alpha = 0.14f),
+                color = Color.White.copy(alpha = if (isLightCardSurface) 0.24f else 0.14f),
                 radius = size.height * 0.82f,
                 center = Offset(size.width * 0.90f, size.height * 0.08f)
             )
             drawCircle(
-                color = Color.White.copy(alpha = 0.07f),
+                color = Color.White.copy(alpha = if (isLightCardSurface) 0.14f else 0.07f),
                 radius = size.height * 0.58f,
                 center = Offset(size.width * 0.70f, size.height * 0.98f)
             )
             drawCircle(
-                color = Color.Black.copy(alpha = 0.14f),
+                color = Color.Black.copy(alpha = if (isLightCardSurface) 0.08f else 0.14f),
                 radius = size.height * 0.52f,
                 center = Offset(size.width * 0.05f, size.height * 0.94f)
             )
@@ -382,9 +454,9 @@ fun AccountVisualCard(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Surface(
-                        color = Color.White.copy(alpha = 0.22f),
+                        color = iconPillBg,
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.38f))
+                        border = BorderStroke(0.8.dp, iconPillBorder)
                     ) {
                         Icon(
                             imageVector = when (account.type) {
@@ -392,9 +464,10 @@ fun AccountVisualCard(
                                 AccountType.CREDIT_CARD -> Icons.Filled.CreditCard
                                 AccountType.MFS -> Icons.Filled.PhoneAndroid
                                 AccountType.CASH -> Icons.Filled.Payments
+                                AccountType.INVESTMENT -> Icons.Filled.AccountBalanceWallet
                             },
                             contentDescription = cardTypeLabel,
-                            tint = Color.White,
+                            tint = cardForeground,
                             modifier = Modifier
                                 .padding(if (isPeekingBackground) 6.dp else 7.dp)
                                 .size(if (isPeekingBackground) 16.dp else 18.dp)
@@ -409,7 +482,7 @@ fun AccountVisualCard(
                             } else {
                                 MaterialTheme.typography.titleMedium
                             }).copy(fontWeight = FontWeight.Bold),
-                            color = Color.White,
+                            color = cardForeground,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -433,7 +506,7 @@ fun AccountVisualCard(
                         Text(
                             text = subLabel,
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.86f),
+                            color = cardSubForeground,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -443,9 +516,9 @@ fun AccountVisualCard(
                 Spacer(modifier = Modifier.width(8.dp))
                 if (isPeekingBackground) {
                     Surface(
-                        color = Color.Black.copy(alpha = 0.24f),
+                        color = badgeBg,
                         shape = CircleShape,
-                        border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.28f))
+                        border = BorderStroke(0.7.dp, badgeBorder)
                     ) {
                         CurrencyAmountText(
                             amount = account.balance,
@@ -453,7 +526,7 @@ fun AccountVisualCard(
                             language = language,
                             style = NumericPeekingBadgeStyle,
                             isBalance = true,
-                            colorOverride = Color.White.copy(alpha = 0.96f),
+                            colorOverride = cardForeground.copy(alpha = 0.96f),
                             bdtFontScale = 0.90f,
                             minFontSize = 10.sp,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -465,9 +538,9 @@ fun AccountVisualCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Surface(
-                            color = Color.Black.copy(alpha = 0.24f),
+                            color = badgeBg,
                             shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.34f))
+                            border = BorderStroke(0.7.dp, badgeBorder)
                         ) {
                             Text(
                                 text = accountCurrency.shortBadge(),
@@ -475,7 +548,7 @@ fun AccountVisualCard(
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 10.5.sp
                                 ),
-                                color = Color.White,
+                                color = cardForeground,
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                             )
                         }
@@ -500,14 +573,17 @@ fun AccountVisualCard(
                     Icon(
                         imageVector = Icons.Filled.Wifi,
                         contentDescription = "Contactless Payment",
-                        tint = Color.White.copy(alpha = 0.82f),
+                        tint = cardForeground.copy(alpha = 0.82f),
                         modifier = Modifier
                             .size(18.dp)
                             .rotate(90f)
                     )
                 }
 
-                val last4 = account.accountNumberLast4.takeLast(4).ifBlank { "1947" }
+                val last4 = account.accountNumberLast4
+                    .filter { it.isLetterOrDigit() }
+                    .takeLast(4)
+                    .ifBlank { account.accountNumberLast4.takeLast(4).ifBlank { "1947" } }
                 val maskedDigits = when (account.type) {
                     AccountType.MFS -> "••••  $last4"
                     AccountType.CASH -> strings.typeCash
@@ -520,7 +596,7 @@ fun AccountVisualCard(
                         fontWeight = FontWeight.Medium,
                         letterSpacing = 1.2.sp
                     ),
-                    color = Color.White.copy(alpha = 0.94f)
+                    color = cardForeground.copy(alpha = 0.94f)
                 )
             }
 
@@ -541,7 +617,7 @@ fun AccountVisualCard(
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = FontWeight.Medium
                             ),
-                            color = Color.White.copy(alpha = 0.78f)
+                            color = cardMutedForeground
                         )
                         CurrencyAmountText(
                             amount = account.balance,
@@ -551,7 +627,7 @@ fun AccountVisualCard(
                                 fontSize = if (compact) 23.5.sp else 26.5.sp
                             ),
                             isBalance = true,
-                            colorOverride = Color.White,
+                            colorOverride = cardForeground,
                             bdtFontScale = 0.85f,
                             minFontSize = 14.sp
                         )
@@ -570,7 +646,7 @@ fun AccountVisualCard(
                             else -> Color(0xFFFDA4AF)
                         }
                         Surface(
-                            color = Color.Black.copy(alpha = 0.30f),
+                            color = Color.Black.copy(alpha = if (isLightCardSurface) 0.72f else 0.30f),
                             shape = RoundedCornerShape(99.dp)
                         ) {
                             Text(
@@ -600,7 +676,7 @@ fun AccountVisualCard(
                             }
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.86f)
+                        color = cardSubForeground
                     )
                 }
             }
@@ -744,6 +820,7 @@ fun FloatingCrystalBottomBar(
     modifier: Modifier = Modifier
 ) {
     val crystal = LocalCrystalColors.current
+    val haptics = LocalAppHaptics.current
     val purpleFabLight = Color(0xFF9333EA)
     val purpleFabDeep = Color(0xFF6D28D9)
 
@@ -788,7 +865,10 @@ fun FloatingCrystalBottomBar(
                         selectedIcon = Icons.Filled.Home,
                         unselectedIcon = Icons.Outlined.Home,
                         testTag = "nav_tab_home",
-                        onClick = { onSelectTab(AppTab.HOME) }
+                        onClick = {
+                            haptics.trigger(HapticStyle.LIGHT_TAP)
+                            onSelectTab(AppTab.HOME)
+                        }
                     )
                     NavTabItem(
                         label = strings.navActivity,
@@ -796,7 +876,10 @@ fun FloatingCrystalBottomBar(
                         selectedIcon = Icons.Filled.ReceiptLong,
                         unselectedIcon = Icons.Outlined.ReceiptLong,
                         testTag = "nav_tab_activity",
-                        onClick = { onSelectTab(AppTab.ACTIVITY) }
+                        onClick = {
+                            haptics.trigger(HapticStyle.LIGHT_TAP)
+                            onSelectTab(AppTab.ACTIVITY)
+                        }
                     )
                     NavTabItem(
                         label = strings.navPlan,
@@ -804,7 +887,10 @@ fun FloatingCrystalBottomBar(
                         selectedIcon = Icons.Filled.EventNote,
                         unselectedIcon = Icons.Outlined.EventNote,
                         testTag = "nav_tab_plan",
-                        onClick = { onSelectTab(AppTab.PLAN) }
+                        onClick = {
+                            haptics.trigger(HapticStyle.LIGHT_TAP)
+                            onSelectTab(AppTab.PLAN)
+                        }
                     )
                     NavTabItem(
                         label = strings.navInsights,
@@ -812,7 +898,10 @@ fun FloatingCrystalBottomBar(
                         selectedIcon = Icons.Filled.Analytics,
                         unselectedIcon = Icons.Outlined.Analytics,
                         testTag = "nav_tab_insights",
-                        onClick = { onSelectTab(AppTab.INSIGHTS) }
+                        onClick = {
+                            haptics.trigger(HapticStyle.LIGHT_TAP)
+                            onSelectTab(AppTab.INSIGHTS)
+                        }
                     )
                 }
             }
@@ -834,7 +923,10 @@ fun FloatingCrystalBottomBar(
                         )
                     )
                     .border(1.5.dp, Color.White.copy(alpha = 0.50f), CircleShape)
-                    .clickable(onClick = onAddClick)
+                    .clickable {
+                        haptics.trigger(HapticStyle.CONFIRM)
+                        onAddClick()
+                    }
                     .testTag("fab_add_transaction"),
                 contentAlignment = Alignment.Center
             ) {
@@ -844,6 +936,132 @@ fun FloatingCrystalBottomBar(
                     tint = Color.White,
                     modifier = Modifier.size(30.dp)
                 )
+            }
+        }
+    }
+}
+
+@Composable
+fun FloatingCrystalNavigationRail(
+    selectedTab: AppTab,
+    strings: AppStrings,
+    onSelectTab: (AppTab) -> Unit,
+    onAddClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val crystal = LocalCrystalColors.current
+    val haptics = LocalAppHaptics.current
+    val purpleFabLight = Color(0xFF9333EA)
+    val purpleFabDeep = Color(0xFF6D28D9)
+
+    Box(
+        modifier = modifier
+            .fillMaxHeight()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 6.dp)
+            .testTag("adaptive_navigation_rail"),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier.fillMaxHeight(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .shadow(
+                        elevation = 14.dp,
+                        shape = CircleShape,
+                        ambientColor = purpleFabLight,
+                        spotColor = purpleFabDeep
+                    )
+                    .clip(CircleShape)
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(purpleFabLight, purpleFabDeep)
+                        )
+                    )
+                    .border(1.5.dp, Color.White.copy(alpha = 0.50f), CircleShape)
+                    .clickable {
+                        haptics.trigger(HapticStyle.CONFIRM)
+                        onAddClick()
+                    }
+                    .testTag("fab_add_transaction"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Add,
+                    contentDescription = strings.addTransactionTitle,
+                    tint = Color.White,
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+
+            Surface(
+                modifier = Modifier
+                    .width(84.dp)
+                    .shadow(
+                        elevation = 18.dp,
+                        shape = RoundedCornerShape(28.dp),
+                        ambientColor = if (crystal.isDark) Color.Black.copy(alpha = 0.55f) else SkyCyanPrimary.copy(alpha = 0.20f),
+                        spotColor = if (crystal.isDark) Color.Black.copy(alpha = 0.60f) else SkyCyanPrimary.copy(alpha = 0.24f)
+                    ),
+                shape = RoundedCornerShape(28.dp),
+                color = crystal.navBarBackground,
+                border = BorderStroke(1.dp, crystal.glassBorder)
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    NavTabItem(
+                        label = strings.navHome,
+                        selected = selectedTab == AppTab.HOME,
+                        selectedIcon = Icons.Filled.Home,
+                        unselectedIcon = Icons.Outlined.Home,
+                        testTag = "nav_tab_home",
+                        onClick = {
+                            haptics.trigger(HapticStyle.LIGHT_TAP)
+                            onSelectTab(AppTab.HOME)
+                        }
+                    )
+                    NavTabItem(
+                        label = strings.navActivity,
+                        selected = selectedTab == AppTab.ACTIVITY,
+                        selectedIcon = Icons.Filled.ReceiptLong,
+                        unselectedIcon = Icons.Outlined.ReceiptLong,
+                        testTag = "nav_tab_activity",
+                        onClick = {
+                            haptics.trigger(HapticStyle.LIGHT_TAP)
+                            onSelectTab(AppTab.ACTIVITY)
+                        }
+                    )
+                    NavTabItem(
+                        label = strings.navPlan,
+                        selected = selectedTab == AppTab.PLAN,
+                        selectedIcon = Icons.Filled.EventNote,
+                        unselectedIcon = Icons.Outlined.EventNote,
+                        testTag = "nav_tab_plan",
+                        onClick = {
+                            haptics.trigger(HapticStyle.LIGHT_TAP)
+                            onSelectTab(AppTab.PLAN)
+                        }
+                    )
+                    NavTabItem(
+                        label = strings.navInsights,
+                        selected = selectedTab == AppTab.INSIGHTS,
+                        selectedIcon = Icons.Filled.Analytics,
+                        unselectedIcon = Icons.Outlined.Analytics,
+                        testTag = "nav_tab_insights",
+                        onClick = {
+                            haptics.trigger(HapticStyle.LIGHT_TAP)
+                            onSelectTab(AppTab.INSIGHTS)
+                        }
+                    )
+                }
             }
         }
     }

@@ -279,9 +279,21 @@ private fun CategoriesListContent(
         listState.scrollToItem(0)
     }
 
+    val appHaptics = com.example.core.LocalAppHaptics.current
+    val hapticContext = androidx.compose.ui.platform.LocalContext.current
+    val hapticView = androidx.compose.ui.platform.LocalView.current
     fun triggerHaptic() {
-        if (prefs.hapticFeedbackEnabled) {
-            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        if (!prefs.hapticFeedbackEnabled) return
+        if (appHaptics !== com.example.core.NoOpAppHapticController) {
+            appHaptics.trigger(com.example.core.HapticStyle.DRAG_STEP)
+        } else {
+            com.example.core.DeviceHapticEngine.vibrate(
+                context = hapticContext,
+                view = hapticView,
+                composeHaptic = haptic,
+                style = com.example.core.HapticStyle.DRAG_STEP,
+                enabled = true
+            )
         }
     }
 

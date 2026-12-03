@@ -43,7 +43,14 @@ enum class AccountType {
     DEBIT_BANK,
     CREDIT_CARD,
     MFS,
-    CASH
+    CASH,
+    INVESTMENT;
+
+    val isLiquid: Boolean
+        get() = this == DEBIT_BANK || this == MFS || this == CASH
+
+    val isAsset: Boolean
+        get() = this != CREDIT_CARD
 }
 
 enum class BankSubtype(val en: String, val bn: String) {
@@ -468,6 +475,32 @@ object BuiltInCategoriesCatalog {
             legacyCategory = ExpenseCategory.SALARY_INCOME
         ),
         ManagedCategoryItem(
+            id = InvestmentReturnCodec.INVESTMENT_RETURN_CATEGORY_ID,
+            type = TransactionType.INCOME,
+            en = "Business Profit / Investment Return",
+            bn = "ব্যবসায়িক লাভ / বিনিয়োগ রিটার্ন",
+            accentColor = Color(0xFF10B981),
+            iconKey = "trending_up",
+            subcategories = listOf(
+                SubcategoryOption(
+                    InvestmentReturnCodec.SUBCATEGORY_KEY_MONTHLY,
+                    "Monthly Profit Payout",
+                    "মাসিক লভ্যাংশ"
+                ),
+                SubcategoryOption(
+                    InvestmentReturnCodec.SUBCATEGORY_KEY_QUARTERLY,
+                    "Quarterly Dividend",
+                    "ত্রৈমাসিক রিটার্ন"
+                ),
+                SubcategoryOption(
+                    InvestmentReturnCodec.SUBCATEGORY_KEY_PROFIT_SHARE,
+                    "Business Profit Share",
+                    "ব্যবসায়িক মুনাফা"
+                )
+            ),
+            legacyCategory = ExpenseCategory.SALARY_INCOME
+        ),
+        ManagedCategoryItem(
             id = "inc_business",
             type = TransactionType.INCOME,
             en = "Business & Side Income",
@@ -848,15 +881,29 @@ enum class HomeLayoutStyle {
 enum class HomeSectionId(val en: String, val bn: String) {
     SUMMARY("Balance Card", "ব্যালেন্স কার্ড"),
     WALLETS("Wallet Carousel", "ওয়ালেট ক্যারোসেল"),
-    BUDGET("Monthly Budget", "মাসিক বাজেট"),
-    STREAK("Spending Streak", "ব্যয় নিয়ন্ত্রণ স্ট্রিক"),
     SHORTCUTS("Quick Shortcuts", "দ্রুত শর্টকাট"),
     RECENT("Recent Activity", "সাম্প্রতিক কার্যকলাপ"),
+    BUDGET("Monthly Budget", "মাসিক বাজেট"),
+    STREAK("Spending Streak", "ব্যয় নিয়ন্ত্রণ স্ট্রিক"),
     UPCOMING_BILLS("Upcoming Bills", "আসন্ন বিলসমূহ"),
     GOALS("Savings Goals", "সঞ্চয় লক্ষ্য"),
     FINANCIAL_HEALTH("Financial Health", "আর্থিক স্বাস্থ্য");
 
     fun label(lang: AppLanguage): String = if (lang.isBangla) bn else en
+
+    companion object {
+        val LEGACY_DEFAULT_ORDER: List<HomeSectionId> = listOf(
+            SUMMARY,
+            WALLETS,
+            BUDGET,
+            STREAK,
+            SHORTCUTS,
+            RECENT,
+            UPCOMING_BILLS,
+            GOALS,
+            FINANCIAL_HEALTH
+        )
+    }
 }
 
 data class DailyTrendPoint(
@@ -893,6 +940,24 @@ data class SmartAlert(
     val timestampMillis: Long? = null
 )
 
+enum class ReceiptDocumentKind {
+    BANK_TRANSFER_SLIP,
+    RETAIL_DINING_EXPENSE,
+    SALE_INCOME_RECEIPT;
+
+    fun badgeLabel(language: AppLanguage): String = when (this) {
+        BANK_TRANSFER_SLIP -> if (language.isBangla) "ব্যাংক / ট্রান্সফার স্লিপ" else "Bank / Transfer Slip"
+        RETAIL_DINING_EXPENSE -> if (language.isBangla) "রেস্টুরেন্ট / কেনাকাটা রসিদ" else "Dining / Retail Receipt"
+        SALE_INCOME_RECEIPT -> if (language.isBangla) "বিক্রয় / আয় রসিদ" else "Sale / Income Invoice"
+    }
+
+    fun shortTabLabel(language: AppLanguage): String = when (this) {
+        BANK_TRANSFER_SLIP -> if (language.isBangla) "ব্যাংক / ট্রান্সফার" else "Bank / Transfer"
+        RETAIL_DINING_EXPENSE -> if (language.isBangla) "কেনাকাটা / ডাইনিং" else "Retail / Dining"
+        SALE_INCOME_RECEIPT -> if (language.isBangla) "বিক্রয় / আয়" else "Sale / Income"
+    }
+}
+
 data class ReceiptScanResult(
     val merchantName: String,
     val amountBdt: Double,
@@ -905,11 +970,18 @@ data class ReceiptScanResult(
     val providerHint: String = "",
     val accountLast4Hint: String = "",
     val referenceId: String = "",
+    val referenceType: String = "",
     val timestampMillis: Long? = null,
     val detectedDirectionKeyword: String = "",
     val isLocalFallback: Boolean = false,
     val managedCategoryId: String = "",
-    val managedCategoryLabel: String = ""
+    val managedCategoryLabel: String = "",
+    val documentKind: ReceiptDocumentKind = ReceiptDocumentKind.RETAIL_DINING_EXPENSE,
+    val sourceAccountHint: String = "",
+    val destinationAccountHint: String = "",
+    val narrationPurpose: String = "",
+    val invoiceOrReceiptNo: String = "",
+    val purchasedItemsSummary: String = ""
 )
 
 data class GroundingSource(

@@ -21,6 +21,7 @@ enum class NotificationActionRoute {
 }
 
 enum class NotificationCategory {
+    VOICE_ALERT,
     DAILY_REMINDER,
     DUE_LOAN,
     BUDGET_THRESHOLD,

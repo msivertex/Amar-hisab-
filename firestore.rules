@@ -55,7 +55,7 @@ service cloud.firestore {
         && data.userId == userId
         && data.localId is int && data.localId >= 1
         && isValidString(data.name, 1, 120)
-        && data.type in ['CASH', 'MFS', 'DEBIT_BANK', 'CREDIT_CARD']
+        && data.type in ['CASH', 'MFS', 'DEBIT_BANK', 'CREDIT_CARD', 'INVESTMENT']
         && data.balance is number
         && data.creditLimit is number && data.creditLimit >= 0
         && isValidString(data.bankOrProvider, 0, 120)

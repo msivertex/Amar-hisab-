@@ -445,7 +445,7 @@ object MonthlyReportExporter {
                 toWalletName = toLabel
                 displayTitle = "$fromLabel → $toLabel"
                 val parsed = TransferNoteCodec.parse(tx, tx.toAccountId?.let { accountsById[it] }, payload.marketSnapshot)
-                conversionDetails = if (parsed != null && parsed.isCrossCurrency) {
+                conversionDetails = if (parsed != null && (parsed.isCrossCurrency || parsed.hasAdjustment)) {
                     TransferNoteCodec.formatConversionAsciiSummary(parsed)
                 } else ""
                 cleanNote = TransferNoteCodec.stripEncodedSegment(tx.note)
@@ -857,7 +857,7 @@ object MonthlyReportExporter {
 
                     val titleLines = wrapTwoLines(displayTitle, bodyPaint, 224f)
                     val walletLines = wrapTwoLines(walletText, mutedPaint, 132f)
-                    val conversionText = if (parsedTransfer != null && parsedTransfer.isCrossCurrency) {
+                    val conversionText = if (parsedTransfer != null && (parsedTransfer.isCrossCurrency || parsedTransfer.hasAdjustment)) {
                         TransferNoteCodec.formatConversionSummary(parsedTransfer, AppLanguage.EN)
                     } else ""
                     val subtitleLine = if (conversionText.isNotBlank()) {
@@ -966,7 +966,7 @@ object MonthlyReportExporter {
                     TransferNoteCodec.parse(tx, tx.toAccountId?.let { accountsById[it] }, payload.marketSnapshot)
                 } else null
                 val titleText = if (tx.type == TransactionType.TRANSFER) walletDisplay else tx.title
-                val convSuffix = if (parsed != null && parsed.isCrossCurrency) {
+                val convSuffix = if (parsed != null && (parsed.isCrossCurrency || parsed.hasAdjustment)) {
                     " ${TransferNoteCodec.formatConversionAsciiSummary(parsed)}"
                 } else ""
                 add("  $d | ${toPdfAscii(titleText)} | ${toPdfAscii(walletDisplay)} | ${sign}$curLabel ${formatNumeric(tx.amount)}${toPdfAscii(convSuffix)}")

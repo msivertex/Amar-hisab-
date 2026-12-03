@@ -1,0 +1,302 @@
+package com.example.data.model
+
+import androidx.compose.ui.graphics.Color
+import com.example.data.local.AccountEntity
+import com.example.data.local.TransactionEntity
+import com.example.data.market.MarketSnapshot
+import com.example.localization.AppLanguage
+
+data class BusinessSectorPreset(
+    val id: String,
+    val en: String,
+    val bn: String,
+    val accentColor: Color,
+    val shortBadgeEn: String,
+    val shortBadgeBn: String
+) {
+    fun label(lang: AppLanguage): String = if (lang.isBangla) bn else en
+    fun shortBadge(lang: AppLanguage): String = if (lang.isBangla) shortBadgeBn else shortBadgeEn
+}
+
+object BusinessSectorCatalog {
+    val presets: List<BusinessSectorPreset> = listOf(
+        BusinessSectorPreset(
+            id = "ecommerce",
+            en = "E-Commerce / Online Shop",
+            bn = "ই-কমার্স / অনলাইন শপ",
+            accentColor = Color(0xFF0EA5E9),
+            shortBadgeEn = "E-COMMERCE",
+            shortBadgeBn = "ই-কমার্স"
+        ),
+        BusinessSectorPreset(
+            id = "retail",
+            en = "Retail Business",
+            bn = "খুচরা ব্যবসা",
+            accentColor = Color(0xFF8B5CF6),
+            shortBadgeEn = "RETAIL",
+            shortBadgeBn = "খুচরা ব্যবসা"
+        ),
+        BusinessSectorPreset(
+            id = "agriculture",
+            en = "Agriculture & Farm",
+            bn = "কৃষি ও খামার",
+            accentColor = Color(0xFF10B981),
+            shortBadgeEn = "AGRI & FARM",
+            shortBadgeBn = "কৃষি ও খামার"
+        ),
+        BusinessSectorPreset(
+            id = "trading",
+            en = "Trading",
+            bn = "ট্রেডিং",
+            accentColor = Color(0xFFF59E0B),
+            shortBadgeEn = "TRADING",
+            shortBadgeBn = "ট্রেডিং"
+        ),
+        BusinessSectorPreset(
+            id = "real_estate",
+            en = "Real Estate",
+            bn = "রিয়েল এস্টেট",
+            accentColor = Color(0xFF6366F1),
+            shortBadgeEn = "REAL ESTATE",
+            shortBadgeBn = "রিয়েল এস্টেট"
+        )
+    )
+
+    fun findMatchingSector(rawSector: String): BusinessSectorPreset? {
+        val cleaned = rawSector.trim()
+        if (cleaned.isBlank()) return null
+        return presets.firstOrNull { preset ->
+            preset.id.equals(cleaned, ignoreCase = true) ||
+                preset.en.equals(cleaned, ignoreCase = true) ||
+                preset.bn.equals(cleaned, ignoreCase = true) ||
+                preset.shortBadgeEn.equals(cleaned, ignoreCase = true) ||
+                preset.shortBadgeBn.equals(cleaned, ignoreCase = true)
+        }
+    }
+}
+
+/**
+ * Encodes & decodes an optional investment-venture reference tag inside a profit/return
+ * transaction's note without requiring any Room or Firestore schema changes.
+ */
+object InvestmentReturnCodec {
+    const val INVESTMENT_RETURN_CATEGORY_ID = "inc_investment_return"
+    const val SUBCATEGORY_KEY_MONTHLY = "Investment Return - Monthly"
+    const val SUBCATEGORY_KEY_QUARTERLY = "Investment Return - Quarterly"
+    const val SUBCATEGORY_KEY_PROFIT_SHARE = "Investment Return - Profit Share"
+
+    private val tagRegex = Regex("""\s*\[inv_ref:(\d+)(?:\|([^]]*))?]""")
+
+    data class ParsedInvestmentRef(
+        val accountId: Long,
+        val ventureName: String
+    )
+
+    fun encode(userNote: String, investmentAccount: AccountEntity?): String {
+        val clean = stripTag(userNote)
+        if (investmentAccount == null || investmentAccount.id <= 0L) return clean
+        val safeName = investmentAccount.name
+            .replace("[", "")
+            .replace("]", "")
+            .replace("|", "")
+            .trim()
+            .take(48)
+        val tag = "[inv_ref:${investmentAccount.id}|$safeName]"
+        return if (clean.isBlank()) tag else "$clean $tag"
+    }
+
+    fun parseRef(note: String): ParsedInvestmentRef? {
+        val match = tagRegex.find(note) ?: return null
+        val id = match.groupValues[1].toLongOrNull() ?: return null
+        val name = match.groupValues.getOrNull(2).orEmpty().trim()
+        return ParsedInvestmentRef(accountId = id, ventureName = name)
+    }
+
+    fun stripTag(note: String): String {
+        return note.replace(tagRegex, "").trim()
+    }
+}
+
+/**
+ * Centralized financial metrics calculator for Business Investment & Capital accounts.
+ * Ensures:
+ * - Liquid balance excludes INVESTMENT & CREDIT_CARD accounts
+ * - Total Assets & Net Worth include INVESTMENT capital across all currencies via exchange rates
+ * - Business Profit / Investment Return counts as Income and never modifies principal capital
+ * - Capital allocation/return transfers never count as daily expenses
+ */
+object InvestmentMetricsCalculator {
+
+    private val profitSubcategoryTokens = listOf(
+        "investment return",
+        "business profit",
+        "ব্যবসায়িক লাভ",
+        "ব্যবসায়িক লাভ",
+        "বিনিয়োগ রিটার্ন",
+        "বিনিয়োগ রিটার্ন",
+        "মাসিক লভ্যাংশ",
+        "ত্রৈমাসিক রিটার্ন",
+        "ব্যবসায়িক মুনাফা",
+        "লভ্যাংশ",
+        "dividend"
+    )
+
+    fun isInvestmentReturnTransaction(tx: TransactionEntity): Boolean {
+        if (tx.type != TransactionType.INCOME) return false
+        if (InvestmentReturnCodec.parseRef(tx.note) != null) return true
+        val combined = "${tx.subcategory} ${tx.title}".lowercase()
+        return profitSubcategoryTokens.any { token -> combined.contains(token) }
+    }
+
+    fun isCapitalTransferTransaction(
+        tx: TransactionEntity,
+        accountsById: Map<Long, AccountEntity>
+    ): Boolean {
+        if (tx.type != TransactionType.TRANSFER) return false
+        val fromAcc = accountsById[tx.accountId]
+        val toAcc = tx.toAccountId?.let { accountsById[it] }
+        return fromAcc?.type == AccountType.INVESTMENT || toAcc?.type == AccountType.INVESTMENT
+    }
+
+    private fun resolveTargetInvestmentAccount(
+        tx: TransactionEntity,
+        investmentAccounts: List<AccountEntity>,
+        invById: Map<Long, AccountEntity>
+    ): AccountEntity? {
+        if (investmentAccounts.isEmpty()) return null
+        val parsedRef = InvestmentReturnCodec.parseRef(tx.note)
+        return when {
+            parsedRef != null && invById.containsKey(parsedRef.accountId) -> invById[parsedRef.accountId]
+            parsedRef != null && parsedRef.ventureName.isNotBlank() ->
+                investmentAccounts.firstOrNull { it.name.equals(parsedRef.ventureName, ignoreCase = true) }
+            else -> {
+                val lowerCombined = "${tx.title} ${tx.note}".lowercase()
+                investmentAccounts.firstOrNull { acc ->
+                    acc.name.length >= 2 && lowerCombined.contains(acc.name.lowercase())
+                } ?: if (investmentAccounts.size == 1) investmentAccounts.first() else null
+            }
+        }
+    }
+
+    /**
+     * Computes cumulative earned profit per Investment Account ID in each investment account's own currency.
+     */
+    fun earnedProfitByAccountId(
+        accounts: List<AccountEntity>,
+        transactions: List<TransactionEntity>,
+        marketSnapshot: MarketSnapshot
+    ): Map<Long, Double> {
+        val investmentAccounts = accounts.filter { it.type == AccountType.INVESTMENT }
+        if (investmentAccounts.isEmpty()) return emptyMap()
+        val invById = investmentAccounts.associateBy { it.id }
+        val totals = mutableMapOf<Long, Double>()
+
+        transactions.forEach { tx ->
+            if (!isInvestmentReturnTransaction(tx)) return@forEach
+            val targetAccount = resolveTargetInvestmentAccount(tx, investmentAccounts, invById)
+                ?: return@forEach
+
+            val convertedAmount = marketSnapshot.convertCurrencyCode(
+                amount = tx.amount.coerceAtLeast(0.0),
+                fromCode = tx.currencyCode,
+                toCode = targetAccount.currencyCode
+            )
+            totals[targetAccount.id] = (totals[targetAccount.id] ?: 0.0) + convertedAmount
+        }
+        return totals
+    }
+
+    /**
+     * Computes business profit / investment return totals grouped strictly by each corresponding
+     * investment account's own currency (no unrelated secondary currencies added).
+     */
+    fun investmentProfitByCurrency(
+        accounts: List<AccountEntity>,
+        transactions: List<TransactionEntity>,
+        marketSnapshot: MarketSnapshot
+    ): Map<String, Double> {
+        val investmentAccounts = accounts.filter { it.type == AccountType.INVESTMENT }
+        val invById = investmentAccounts.associateBy { it.id }
+        val singleInvestmentCurrency = investmentAccounts
+            .map { AppCurrency.fromCode(it.currencyCode).code }
+            .distinct()
+            .singleOrNull()
+        val totals = mutableMapOf<String, Double>()
+
+        transactions.forEach { tx ->
+            if (!isInvestmentReturnTransaction(tx)) return@forEach
+            val targetAccount = resolveTargetInvestmentAccount(tx, investmentAccounts, invById)
+            val targetCurrency = when {
+                targetAccount != null -> AppCurrency.fromCode(targetAccount.currencyCode).code
+                singleInvestmentCurrency != null -> singleInvestmentCurrency
+                else -> AppCurrency.fromCode(tx.currencyCode).code
+            }
+            val convertedAmount = marketSnapshot.convertCurrencyCode(
+                amount = tx.amount.coerceAtLeast(0.0),
+                fromCode = tx.currencyCode,
+                toCode = targetCurrency
+            )
+            totals[targetCurrency] = (totals[targetCurrency] ?: 0.0) + convertedAmount
+        }
+        return totals
+    }
+
+    fun investedBalancesByCurrency(accounts: List<AccountEntity>): Map<String, Double> {
+        return accounts
+            .filter { it.type == AccountType.INVESTMENT }
+            .groupBy { AppCurrency.fromCode(it.currencyCode).code }
+            .mapValues { (_, list) -> list.sumOf { it.balance.coerceAtLeast(0.0) } }
+    }
+
+    fun totalInvestedCapitalInMain(
+        accounts: List<AccountEntity>,
+        mainCurrencyCode: String,
+        marketSnapshot: MarketSnapshot
+    ): Double {
+        return accounts
+            .filter { it.type == AccountType.INVESTMENT }
+            .sumOf { acc ->
+                marketSnapshot.convertCurrencyCode(
+                    amount = acc.balance.coerceAtLeast(0.0),
+                    fromCode = acc.currencyCode,
+                    toCode = mainCurrencyCode
+                )
+            }
+    }
+
+    fun totalInvestmentProfitInMain(
+        transactions: List<TransactionEntity>,
+        mainCurrencyCode: String,
+        marketSnapshot: MarketSnapshot
+    ): Double {
+        return transactions
+            .filter { isInvestmentReturnTransaction(it) }
+            .sumOf { tx ->
+                marketSnapshot.convertCurrencyCode(
+                    amount = tx.amount.coerceAtLeast(0.0),
+                    fromCode = tx.currencyCode,
+                    toCode = mainCurrencyCode
+                )
+            }
+    }
+
+    fun capitalAllocatedInMain(
+        transactions: List<TransactionEntity>,
+        accountsById: Map<Long, AccountEntity>,
+        mainCurrencyCode: String,
+        marketSnapshot: MarketSnapshot
+    ): Double {
+        return transactions
+            .filter { tx ->
+                tx.type == TransactionType.TRANSFER &&
+                    tx.toAccountId?.let { accountsById[it]?.type == AccountType.INVESTMENT } == true
+            }
+            .sumOf { tx ->
+                marketSnapshot.convertCurrencyCode(
+                    amount = tx.amount.coerceAtLeast(0.0),
+                    fromCode = tx.currencyCode,
+                    toCode = mainCurrencyCode
+                )
+            }
+    }
+}

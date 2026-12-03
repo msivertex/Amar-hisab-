@@ -17,12 +17,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
+import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -42,9 +45,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.ai.MatchedAccountResult
+import com.example.data.ai.ReceiptVoucherMatcher
 import com.example.data.local.AccountEntity
 import com.example.data.model.AccountType
 import com.example.data.model.AppCurrency
+import com.example.data.model.ReceiptDocumentKind
 import com.example.data.model.TransactionType
 import com.example.localization.AppLanguage
 import com.example.localization.BdtFormatter
@@ -76,7 +81,11 @@ fun ReceiptVoucherPreviewCard(
     isAiDetected: Boolean,
     language: AppLanguage,
     modifier: Modifier = Modifier,
-    showTransferOption: Boolean = false
+    showTransferOption: Boolean = false,
+    referenceType: String = "",
+    documentKind: ReceiptDocumentKind = ReceiptDocumentKind.RETAIL_DINING_EXPENSE,
+    onSelectDocumentKind: ((ReceiptDocumentKind) -> Unit)? = null,
+    invoiceOrReceiptNo: String = ""
 ) {
     val crystal = LocalCrystalColors.current
     val isBn = language.isBangla
@@ -196,6 +205,92 @@ fun ReceiptVoucherPreviewCard(
             }
         }
 
+        // Step-1 Detected Receipt Archetype Strip (Bank/Transfer vs Retail/Dining vs Sale/Income — manually overridable)
+        val docKindIcon = when (documentKind) {
+            ReceiptDocumentKind.BANK_TRANSFER_SLIP -> Icons.Filled.AccountBalance
+            ReceiptDocumentKind.RETAIL_DINING_EXPENSE -> Icons.AutoMirrored.Filled.ReceiptLong
+            ReceiptDocumentKind.SALE_INCOME_RECEIPT -> Icons.Filled.PointOfSale
+        }
+        Surface(
+            color = MaterialTheme.colorScheme.surface.copy(alpha = if (crystal.isDark) 0.50f else 0.74f),
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(0.8.dp, crystal.glassBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = docKindIcon,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = if (isBn) {
+                            "ধরণ: ${documentKind.badgeLabel(language)}"
+                        } else {
+                            "Detected: ${documentKind.badgeLabel(language)}"
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("receipt_detected_doc_kind_badge")
+                    )
+                }
+                if (onSelectDocumentKind != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ReceiptDocumentKind.entries.forEach { kind ->
+                            val isSelectedKind = kind == documentKind
+                            val chipShape = RoundedCornerShape(10.dp)
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .heightIn(min = 38.dp)
+                                    .clip(chipShape)
+                                    .background(
+                                        if (isSelectedKind) {
+                                            accentColor.copy(alpha = if (crystal.isDark) 0.24f else 0.14f)
+                                        } else {
+                                            Color.Transparent
+                                        }
+                                    )
+                                    .border(
+                                        width = if (isSelectedKind) 1.1.dp else 0.7.dp,
+                                        color = if (isSelectedKind) accentColor else crystal.glassBorder,
+                                        shape = chipShape
+                                    )
+                                    .clickable(role = Role.RadioButton) { onSelectDocumentKind(kind) }
+                                    .padding(horizontal = 6.dp, vertical = 5.dp)
+                                    .testTag("receipt_doc_kind_${kind.name}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = kind.shortTabLabel(language),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = if (isSelectedKind) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = if (isSelectedKind) accentColor else crystal.mutedText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Direction Selector Toggle: + Add to Card (Income), - Deduct from Card (Expense), and optional Transfer
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -270,12 +365,35 @@ fun ReceiptVoucherPreviewCard(
                 )
             }
             if (referenceId.isNotBlank()) {
+                val refKind = ReceiptVoucherMatcher.resolveReferenceKind(
+                    referenceId = referenceId,
+                    explicitType = referenceType,
+                    providerHint = detectedProviderHint
+                )
+                val formattedRef = ReceiptVoucherMatcher.formatReferencePreviewLabel(
+                    referenceId = referenceId,
+                    kind = refKind,
+                    language = language
+                )
+                if (formattedRef.isNotBlank()) {
+                    Text(
+                        text = formattedRef,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                        color = crystal.mutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("receipt_preview_reference_id")
+                    )
+                }
+            }
+            if (invoiceOrReceiptNo.isNotBlank()) {
                 Text(
-                    text = if (isBn) "রেফারেন্স / TrxID: $referenceId" else "Ref / TrxID: $referenceId",
+                    text = invoiceOrReceiptNo,
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
                     color = crystal.mutedText,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("receipt_preview_invoice_no")
                 )
             }
         }

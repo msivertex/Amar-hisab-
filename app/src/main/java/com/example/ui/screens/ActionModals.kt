@@ -2,10 +2,12 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.app.Activity
+import android.app.TimePickerDialog
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.speech.RecognizerIntent
+import android.text.format.DateFormat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -27,6 +29,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -49,7 +52,9 @@ import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.WarningAmber
@@ -96,6 +101,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.core.DevicePermissionsHelper
 import com.example.data.ai.LocalVoiceTransactionParser
@@ -110,12 +116,14 @@ import com.example.data.model.AppCurrency
 import com.example.data.model.BuiltInCategoriesCatalog
 import com.example.data.model.ExpenseCategory
 import com.example.data.model.ManagedCategoryItem
+import com.example.data.model.ReceiptDocumentKind
 import com.example.data.model.SmartAlert
 import com.example.data.model.TransactionType
 import com.example.localization.AppLanguage
 import com.example.localization.AppStrings
 import com.example.localization.BdtFormatter
 import com.example.ui.components.UnifiedCategoryPickerSection
+import com.example.ui.components.WalletSelectionPillGroup
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalCrystalColors
 import com.example.ui.viewmodel.ReceiptScanUiState
@@ -174,6 +182,12 @@ fun ReceiptScanSheet(
     var editableFee by remember { mutableStateOf("") }
     var includeFeeInTotal by remember { mutableStateOf(true) }
     var editableTransactionType by remember { mutableStateOf(TransactionType.EXPENSE) }
+    var editableDocumentKind by remember { mutableStateOf(ReceiptDocumentKind.RETAIL_DINING_EXPENSE) }
+    var editableSourceAccountHint by remember { mutableStateOf("") }
+    var editableDestinationAccountHint by remember { mutableStateOf("") }
+    var editableInvoiceNo by remember { mutableStateOf("") }
+    var editableSubcategory by remember { mutableStateOf("") }
+    var showFeeField by remember { mutableStateOf(false) }
     var editableCategory by remember { mutableStateOf(ExpenseCategory.OTHER) }
     var selectedManagedCategoryId by remember { mutableStateOf("exp_other") }
     var hasManualCategoryOverride by remember { mutableStateOf(false) }
@@ -188,6 +202,7 @@ fun ReceiptScanSheet(
     var detectedProviderHint by remember { mutableStateOf("") }
     var detectedDirectionKeyword by remember { mutableStateOf("") }
     var detectedReferenceId by remember { mutableStateOf("") }
+    var detectedReferenceType by remember { mutableStateOf("") }
     var selectedDateOption by remember { mutableStateOf(0) } // 0 = Today, 1 = Yesterday, 2 = Custom
     var selectedTimestamp by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var showDatePicker by remember { mutableStateOf(false) }
@@ -214,8 +229,20 @@ fun ReceiptScanSheet(
     val manualEntryButtonLabel = if (isBn) "ম্যানুয়ালি হিসাব যোগ করুন" else "Add Transaction Manually"
     val retryScanLabel = if (isBn) "আবার স্ক্যান করুন" else strings.retry
     val manualSectionTitle = if (isBn) "ম্যানুয়াল রসিদ / ভাউচার এন্ট্রি" else "Manual Receipt / Voucher Entry"
-    val dateFormatter = remember(language) {
-        SimpleDateFormat("dd MMM yyyy", if (isBn) Locale.forLanguageTag("bn-BD") else Locale.ENGLISH)
+    val activeTz = java.util.TimeZone.getDefault()
+    val is24Hour = DateFormat.is24HourFormat(context)
+    val dateFormatter = remember(language, activeTz.id) {
+        SimpleDateFormat("dd MMM yyyy", Locale.forLanguageTag(language.localeTag)).apply {
+            timeZone = activeTz
+        }
+    }
+    val timeFormatter = remember(language, activeTz.id, is24Hour) {
+        SimpleDateFormat(
+            if (is24Hour) "HH:mm" else "hh:mm a",
+            Locale.forLanguageTag(language.localeTag)
+        ).apply {
+            timeZone = activeTz
+        }
     }
 
     fun cleanupTempCaptures() {
@@ -256,52 +283,159 @@ fun ReceiptScanSheet(
             editableFee = if (res.feeAmount > 0.0) formatEditableDecimal(res.feeAmount) else ""
             includeFeeInTotal = res.feeAmount > 0.0 && res.transactionType == TransactionType.EXPENSE
             editableTransactionType = res.transactionType
+            val embeddedRef = if (res.referenceId.isBlank()) {
+                ReceiptVoucherMatcher.extractReferenceInfo(
+                    "${res.itemsSummary} ${res.narrationPurpose} ${res.merchantName}"
+                )
+            } else {
+                null
+            }
+            val effectiveRefId = res.referenceId.ifBlank { embeddedRef?.id.orEmpty() }
+            val effectiveRefType = res.referenceType.ifBlank { embeddedRef?.kind?.name.orEmpty() }
+            detectedCurrencyCode = ReceiptVoucherMatcher.normalizeCurrencyCode(res.currencyCode, defaultCurrencyCode)
+            detectedProviderHint = res.providerHint
+            detectedDirectionKeyword = res.detectedDirectionKeyword
+            detectedReferenceId = effectiveRefId
+            detectedReferenceType = effectiveRefType
+
+            val resolvedSourceHint = res.sourceAccountHint.ifBlank {
+                when {
+                    res.providerHint.isNotBlank() && res.accountLast4Hint.isNotBlank() ->
+                        "${res.providerHint} •••• ${res.accountLast4Hint}"
+                    res.accountLast4Hint.isNotBlank() -> "•••• ${res.accountLast4Hint}"
+                    else -> ""
+                }
+            }
+            editableSourceAccountHint = resolvedSourceHint
+            editableDestinationAccountHint = res.destinationAccountHint
+            editableInvoiceNo = res.invoiceOrReceiptNo
+
+            val effectiveDocumentKind = ReceiptVoucherMatcher.classifyReceiptDocumentKind(
+                rawText = "${res.merchantName} ${res.itemsSummary} ${res.narrationPurpose} ${res.purchasedItemsSummary} ${res.detectedDirectionKeyword} ${res.invoiceOrReceiptNo}",
+                transactionType = res.transactionType,
+                providerHint = res.providerHint,
+                referenceId = effectiveRefId,
+                sourceAccountHint = resolvedSourceHint,
+                destinationAccountHint = res.destinationAccountHint,
+                modelKindRaw = res.documentKind.name
+            )
+            editableDocumentKind = effectiveDocumentKind
+            showFeeField = res.feeAmount > 0.0 || effectiveDocumentKind == ReceiptDocumentKind.BANK_TRANSFER_SLIP
+
+            val refKind = ReceiptVoucherMatcher.resolveReferenceKind(
+                referenceId = effectiveRefId,
+                explicitType = effectiveRefType,
+                providerHint = res.providerHint,
+                contextText = "${res.itemsSummary} ${res.narrationPurpose}"
+            )
+            val cleanRefId = ReceiptVoucherMatcher.stripReferencePrefix(effectiveRefId)
+            val formattedRefTag = ReceiptVoucherMatcher.formatReferenceTag(effectiveRefId, refKind)
+            val cleanSummaryBody = res.itemsSummary.trim()
+            val cleanNarration = res.narrationPurpose.trim()
+            val cleanInvoice = res.invoiceOrReceiptNo.trim()
+            val cleanPurchasedItems = res.purchasedItemsSummary.trim()
+            editableSummary = buildString {
+                if (cleanRefId.isNotBlank() && formattedRefTag.isNotBlank() &&
+                    !cleanSummaryBody.contains(cleanRefId, ignoreCase = true)
+                ) {
+                    append(formattedRefTag)
+                }
+                if (cleanInvoice.isNotBlank() &&
+                    !contains(cleanInvoice, ignoreCase = true) &&
+                    !cleanSummaryBody.contains(cleanInvoice, ignoreCase = true)
+                ) {
+                    if (isNotEmpty()) append(" • ")
+                    append(cleanInvoice)
+                }
+                if (cleanSummaryBody.isNotBlank()) {
+                    if (isNotEmpty()) append(" • ")
+                    append(cleanSummaryBody)
+                } else {
+                    if (cleanNarration.isNotBlank() && !contains(cleanNarration, ignoreCase = true)) {
+                        if (isNotEmpty()) append(" • ")
+                        append(cleanNarration)
+                    }
+                    if (cleanPurchasedItems.isNotBlank() && !contains(cleanPurchasedItems, ignoreCase = true)) {
+                        if (isNotEmpty()) append(" • ")
+                        append(cleanPurchasedItems)
+                    }
+                }
+                if (isEmpty() && formattedRefTag.isNotBlank()) {
+                    append(formattedRefTag)
+                }
+            }
+
             val unifiedCat = UnifiedCategoryDetector.detectCategory(
-                text = "${res.merchantName} ${res.itemsSummary} ${res.detectedDirectionKeyword}",
+                text = listOf(
+                    res.merchantName,
+                    res.destinationAccountHint,
+                    res.narrationPurpose,
+                    res.purchasedItemsSummary,
+                    res.itemsSummary,
+                    editableSummary,
+                    res.detectedDirectionKeyword
+                ).filter { it.isNotBlank() }.joinToString(" "),
                 type = res.transactionType,
                 managedCategories = mergedAllCategories,
                 language = language
             )
-            val resolvedManaged = mergedAllCategories.firstOrNull {
-                it.id == res.managedCategoryId && it.type == res.transactionType
-            } ?: if (unifiedCat.isExactCustomMatch ||
-                (unifiedCat.managedCategory.id != "exp_other" && unifiedCat.managedCategory.id != "inc_other")
-            ) {
-                unifiedCat.managedCategory
-            } else {
-                BuiltInCategoriesCatalog.resolveForLegacy(res.transactionType, res.category, mergedAllCategories)
-                    ?: unifiedCat.managedCategory
+            val explicitManaged = mergedAllCategories.firstOrNull {
+                it.id == res.managedCategoryId &&
+                    it.type == res.transactionType &&
+                    it.isActive &&
+                    it.id != "exp_other" &&
+                    it.id != "inc_other"
+            }
+            val resolvedManaged = when {
+                unifiedCat.isExactCustomMatch -> unifiedCat.managedCategory
+                explicitManaged != null -> explicitManaged
+                unifiedCat.managedCategory.id != "exp_other" && unifiedCat.managedCategory.id != "inc_other" ->
+                    unifiedCat.managedCategory
+                else ->
+                    BuiltInCategoriesCatalog.resolveForLegacy(res.transactionType, res.category, mergedAllCategories)
+                        ?: unifiedCat.managedCategory
             }
             selectedManagedCategoryId = resolvedManaged.id
             editableCategory = resolvedManaged.legacyCategory ?: res.category
-            isCategoryAutoDetected = true
-            detectedCurrencyCode = ReceiptVoucherMatcher.normalizeCurrencyCode(res.currencyCode, defaultCurrencyCode)
-            detectedProviderHint = res.providerHint
-            detectedDirectionKeyword = res.detectedDirectionKeyword
-            detectedReferenceId = res.referenceId
-            editableSummary = buildString {
-                if (res.itemsSummary.isNotBlank()) append(res.itemsSummary)
-                if (res.referenceId.isNotBlank() && !res.itemsSummary.contains(res.referenceId, ignoreCase = true)) {
-                    if (isNotEmpty()) append(" • ")
-                    append("TrxID: ${res.referenceId}")
-                }
+            editableSubcategory = if (!resolvedManaged.isBuiltIn) {
+                resolvedManaged.label(language)
+            } else {
+                resolvedManaged.subcategories.firstOrNull()?.label(language).orEmpty()
             }
+            isCategoryAutoDetected = unifiedCat.isExactCustomMatch ||
+                (resolvedManaged.id != "exp_other" && resolvedManaged.id != "inc_other")
 
             // Auto-match detected wallet/MFS/bank/card (bKash, Nagad, Rocket, Bank/Last-4/Currency)
             val match = ReceiptVoucherMatcher.matchAccount(
                 accounts = accounts,
-                providerHint = res.providerHint,
+                providerHint = res.providerHint.ifBlank { resolvedSourceHint },
                 accountLast4Hint = res.accountLast4Hint,
                 currencyCode = detectedCurrencyCode ?: defaultCurrencyCode
             )
             matchedAccountResult = match
+            val matchedSourceId = match.account?.id ?: selectedAccountId
             match.account?.let { matchedAcc ->
                 selectedAccountId = matchedAcc.id
             }
 
-            // Apply detected receipt date if parsed
+            // Auto-match destination account on Bank/MFS transfer slips when destination matches another user wallet
+            if (res.destinationAccountHint.isNotBlank()) {
+                val destMatch = ReceiptVoucherMatcher.matchDestinationAccount(
+                    accounts = accounts,
+                    destinationHint = res.destinationAccountHint,
+                    excludeAccountId = matchedSourceId
+                )
+                if (destMatch != null) {
+                    selectedToAccountId = destMatch.id
+                }
+            }
+
+            // Apply detected receipt date & time if parsed (preserving time instead of 12:00 AM)
             val parsedMillis = res.timestampMillis
-                ?: ReceiptVoucherMatcher.parseReceiptTimestamp(res.dateLabel)
+                ?: ReceiptVoucherMatcher.parseReceiptTimestamp(
+                    dateLabel = res.dateLabel,
+                    fallbackMillis = selectedTimestamp
+                )
             if (parsedMillis != null) {
                 selectedTimestamp = parsedMillis
                 val nowCal = Calendar.getInstance()
@@ -320,10 +454,10 @@ fun ReceiptScanSheet(
         }
     }
 
-    // Live unified category auto-detection when merchant/details are edited manually
-    LaunchedEffect(editableMerchant, editableSummary, editableTransactionType, mergedAllCategories) {
+    // Live unified category auto-detection when merchant/details/destination are edited manually
+    LaunchedEffect(editableMerchant, editableSummary, editableDestinationAccountHint, editableTransactionType, mergedAllCategories) {
         if (hasManualCategoryOverride || editableTransactionType == TransactionType.TRANSFER) return@LaunchedEffect
-        val combined = "$editableMerchant $editableSummary".trim()
+        val combined = "$editableMerchant $editableDestinationAccountHint $editableSummary".trim()
         if (combined.length < 2) return@LaunchedEffect
         val detected = UnifiedCategoryDetector.detectCategory(
             text = combined,
@@ -415,7 +549,10 @@ fun ReceiptScanSheet(
                 TextButton(
                     onClick = {
                         pickerState.selectedDateMillis?.let { millis ->
-                            selectedTimestamp = millis
+                            selectedTimestamp = ReceiptVoucherMatcher.mergeUtcPickerDatePreservingLocalTime(
+                                utcPickerDateMillis = millis,
+                                existingLocalTimestampMillis = selectedTimestamp
+                            )
                             selectedDateOption = 2
                         }
                         showDatePicker = false
@@ -772,13 +909,15 @@ fun ReceiptScanSheet(
                     }
                 }
 
-                // Smart Confirmation Preview Card: Money In (+), Money Out (-), or Transfer, Auto-Matched Card, Balance Impact
+                // Smart Confirmation Preview Card: Step-1 Document Type + Money In/Out/Transfer + Auto-Matched Card
                 ReceiptVoucherPreviewCard(
                     transactionType = editableTransactionType,
                     onSelectTransactionType = { newType ->
                         editableTransactionType = newType
                         hasManualCategoryOverride = false
                         if (newType == TransactionType.TRANSFER) {
+                            editableDocumentKind = ReceiptDocumentKind.BANK_TRANSFER_SLIP
+                            showFeeField = true
                             editableCategory = ExpenseCategory.TRANSFER
                             selectedManagedCategoryId = "trf_wallet"
                             if (selectedToAccountId == selectedAccountId) {
@@ -787,14 +926,25 @@ fun ReceiptScanSheet(
                                 }
                             }
                         } else {
+                            if (newType == TransactionType.INCOME &&
+                                editableDocumentKind == ReceiptDocumentKind.RETAIL_DINING_EXPENSE
+                            ) {
+                                editableDocumentKind = ReceiptDocumentKind.SALE_INCOME_RECEIPT
+                            } else if (newType == TransactionType.EXPENSE &&
+                                editableDocumentKind == ReceiptDocumentKind.SALE_INCOME_RECEIPT
+                            ) {
+                                editableDocumentKind = ReceiptDocumentKind.RETAIL_DINING_EXPENSE
+                            }
                             val detected = UnifiedCategoryDetector.detectCategory(
-                                text = "$editableMerchant $editableSummary",
+                                text = "$editableMerchant $editableDestinationAccountHint $editableSummary",
                                 type = newType,
                                 managedCategories = mergedAllCategories,
                                 language = language
                             )
                             selectedManagedCategoryId = detected.managedCategory.id
                             editableCategory = detected.legacyCategory
+                            isCategoryAutoDetected = detected.isExactCustomMatch ||
+                                (detected.managedCategory.id != "exp_other" && detected.managedCategory.id != "inc_other")
                         }
                     },
                     primaryAmount = primaryAmountVal,
@@ -807,14 +957,114 @@ fun ReceiptScanSheet(
                     detectedDirectionKeyword = detectedDirectionKeyword,
                     detectedProviderHint = detectedProviderHint,
                     referenceId = detectedReferenceId,
+                    referenceType = detectedReferenceType,
                     isAiDetected = receiptState is ReceiptScanUiState.Success,
                     language = language,
-                    showTransferOption = onExecuteTransfer != null
+                    showTransferOption = onExecuteTransfer != null,
+                    documentKind = editableDocumentKind,
+                    onSelectDocumentKind = { pickedKind ->
+                        editableDocumentKind = pickedKind
+                        hasManualCategoryOverride = false
+                        when (pickedKind) {
+                            ReceiptDocumentKind.RETAIL_DINING_EXPENSE -> {
+                                editableTransactionType = TransactionType.EXPENSE
+                                showFeeField = feeVal > 0.0
+                            }
+                            ReceiptDocumentKind.SALE_INCOME_RECEIPT -> {
+                                editableTransactionType = TransactionType.INCOME
+                                showFeeField = feeVal > 0.0
+                            }
+                            ReceiptDocumentKind.BANK_TRANSFER_SLIP -> {
+                                showFeeField = true
+                            }
+                        }
+                        if (editableTransactionType != TransactionType.TRANSFER) {
+                            val detected = UnifiedCategoryDetector.detectCategory(
+                                text = "$editableMerchant $editableDestinationAccountHint $editableSummary",
+                                type = editableTransactionType,
+                                managedCategories = mergedAllCategories,
+                                language = language
+                            )
+                            selectedManagedCategoryId = detected.managedCategory.id
+                            editableCategory = detected.legacyCategory
+                            isCategoryAutoDetected = detected.isExactCustomMatch ||
+                                (detected.managedCategory.id != "exp_other" && detected.managedCategory.id != "inc_other")
+                        }
+                    },
+                    invoiceOrReceiptNo = editableInvoiceNo
                 )
+
+                val isBankSlipMode = editableDocumentKind == ReceiptDocumentKind.BANK_TRANSFER_SLIP ||
+                    editableTransactionType == TransactionType.TRANSFER
+                val isSaleIncomeMode = !isBankSlipMode &&
+                    editableDocumentKind == ReceiptDocumentKind.SALE_INCOME_RECEIPT &&
+                    editableTransactionType == TransactionType.INCOME
+
+                // Type-aware labels & hints (dynamically localized in active app language)
+                val walletSectionTitle = when {
+                    editableTransactionType == TransactionType.TRANSFER ->
+                        if (isBn) "উৎস ওয়ালেট / অ্যাকাউন্ট (From)" else "From Account / Source Wallet"
+                    editableTransactionType == TransactionType.INCOME ->
+                        if (isBn) "জমা হওয়ার ওয়ালেট / অ্যাকাউন্ট" else "Receiving Wallet / Account"
+                    isBankSlipMode ->
+                        if (isBn) "উৎস ওয়ালেট / অ্যাকাউন্ট" else "Source Wallet / Account"
+                    else ->
+                        if (isBn) "পেমেন্ট ওয়ালেট / কার্ড" else strings.selectWalletLabel
+                }
+                val amountFieldLabel = when {
+                    isSaleIncomeMode ->
+                        if (isBn) "মোট প্রাপ্ত পরিমাণ" else "Total Received Amount"
+                    !isBankSlipMode ->
+                        if (isBn) "সর্বমোট বিল / প্রদেয় পরিমাণ" else "Final Payable Total"
+                    else ->
+                        if (isBn) "মোট পরিমাণ" else strings.detectedAmount
+                }
+                val merchantFieldLabel = when {
+                    isSaleIncomeMode ->
+                        if (isBn) "ক্রেতা / গ্রাহক / প্রেরকের নাম" else "Buyer / Customer / Source"
+                    editableTransactionType == TransactionType.INCOME ->
+                        if (isBn) "প্রেরক / উৎস" else "Sender / Source"
+                    isBankSlipMode ->
+                        if (isBn) "ব্যাংক / প্রাপক / মাধ্যম" else "Bank / Recipient / Merchant"
+                    else ->
+                        if (isBn) "দোকান / রেস্টুরেন্টের নাম" else "Store / Restaurant Name"
+                }
+                val detailsFieldLabel = when {
+                    isSaleIncomeMode ->
+                        if (isBn) "বিক্রিত পণ্য / ইনভয়েস বিবরণ" else "Sold Items / Invoice Summary"
+                    !isBankSlipMode ->
+                        if (isBn) "পণ্য / বিলের বিবরণ ও রসিদ নং" else "Items Summary & Receipt / Invoice No."
+                    receiptState is ReceiptScanUiState.Success ->
+                        if (isBn) "বিবরণ / উদ্দেশ্য / রেফারেন্স / TrxID" else "Narration / Purpose / Ref / TrxID"
+                    else ->
+                        if (isBn) "নোট / রেফারেন্স / TrxID (ঐচ্ছিক)" else "Note / Ref / TrxID (Optional)"
+                }
+                val detailsFieldPlaceholder = when {
+                    isSaleIncomeMode ->
+                        if (isBn) "Invoice #INV-102 • বিক্রিত পণ্যের সংক্ষিপ্ত বিবরণ" else "Invoice #INV-102 • Sold items summary"
+                    !isBankSlipMode ->
+                        if (isBn) "Bill #402 • ২x কাচ্চি বিরিয়ানি, ২x বোরহানি..." else "Bill #402 • 2x Biryani, 2x Drinks..."
+                    else ->
+                        "Ref: OWS100139031117 / TrxID: ..."
+                }
+
+                // Step-2 Adaptive Field Group A: For Retail/Dining & Sale/Income, prioritize Merchant/Store or Buyer first
+                if (!isBankSlipMode) {
+                    OutlinedTextField(
+                        value = editableMerchant,
+                        onValueChange = { editableMerchant = it },
+                        label = { Text(merchantFieldLabel) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("receipt_merchant_input")
+                    )
+                }
 
                 // Wallet / Bank Card Selector
                 Text(
-                    text = "${strings.selectWalletLabel} (${activeCurrency.cleanBadgeLabel()})",
+                    text = walletSectionTitle,
                     style = MaterialTheme.typography.labelLarge
                 )
                 if (accounts.isEmpty()) {
@@ -857,39 +1107,97 @@ fun ReceiptScanSheet(
                         }
                     }
                 } else {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        accounts.forEach { acc ->
-                            val accCur = AppCurrency.fromCode(acc.currencyCode)
-                            val isAutoMatch = matchedAccountResult?.isAutoMatched == true &&
-                                matchedAccountResult?.account?.id == acc.id
-                            FilterChip(
-                                selected = selectedAccountId == acc.id,
-                                onClick = { selectedAccountId = acc.id },
-                                leadingIcon = if (isAutoMatch) {
-                                    {
-                                        Icon(
-                                            imageVector = Icons.Filled.CheckCircle,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                } else null,
-                                label = { Text("${acc.name} • ${accCur.cleanBadgeLabel()}") },
-                                modifier = Modifier.testTag("receipt_wallet_chip_${acc.id}")
+                    WalletSelectionPillGroup(
+                        accounts = accounts,
+                        allAccounts = accounts,
+                        selectedAccountId = selectedAccountId,
+                        language = language,
+                        testTagPrefix = "receipt_wallet_chip",
+                        autoMatchedAccountId = matchedAccountResult
+                            ?.takeIf { it.isAutoMatched }
+                            ?.account?.id,
+                        onSelectAccount = { acc -> selectedAccountId = acc.id }
+                    )
+                }
+
+                // Bank / Mobile Banking / Fund Transfer specific account & recipient fields (hidden on retail/dining/sales receipts)
+                if (isBankSlipMode) {
+                    if (editableSourceAccountHint.isNotBlank() || editableTransactionType == TransactionType.TRANSFER) {
+                        OutlinedTextField(
+                            value = editableSourceAccountHint,
+                            onValueChange = { editableSourceAccountHint = it },
+                            label = {
+                                Text(
+                                    if (isBn) "উৎস অ্যাকাউন্ট / কার্ড / নম্বর" else "Source Account / Card / Number"
+                                )
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("receipt_source_account_input")
+                        )
+                    }
+
+                    if (editableTransactionType == TransactionType.TRANSFER) {
+                        Text(
+                            text = if (isBn) "কোন অ্যাকাউন্টে (গন্তব্য / To)" else "To Account / Card",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        val destOptions = accounts.filter { it.id != selectedAccountId }
+                        if (destOptions.isEmpty()) {
+                            Text(
+                                text = if (isBn) {
+                                    "ট্রান্সফার করতে অন্তত ২টি অ্যাকাউন্ট প্রয়োজন।"
+                                } else {
+                                    "At least 2 accounts are needed for a transfer."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = crystal.warningAmber
+                            )
+                        } else {
+                            WalletSelectionPillGroup(
+                                accounts = destOptions,
+                                allAccounts = accounts,
+                                selectedAccountId = selectedToAccountId,
+                                language = language,
+                                testTagPrefix = "receipt_to_account",
+                                onSelectAccount = { acc -> selectedToAccountId = acc.id }
                             )
                         }
                     }
+
+                    OutlinedTextField(
+                        value = editableDestinationAccountHint,
+                        onValueChange = { editableDestinationAccountHint = it },
+                        label = {
+                            Text(
+                                if (isBn) {
+                                    "প্রাপক / গন্তব্য অ্যাকাউন্ট বা মোবাইল নম্বর (ঐচ্ছিক)"
+                                } else {
+                                    "Recipient / Destination Account or Number (Optional)"
+                                }
+                            )
+                        },
+                        placeholder = {
+                            Text(
+                                text = if (isBn) "ব্যাংক অ্যাকাউন্ট / বিকাশ / প্রাপকের নাম" else "Bank A/C, MFS number, or beneficiary",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("receipt_destination_input")
+                    )
                 }
 
                 OutlinedTextField(
                     value = editableAmount,
                     onValueChange = { input -> editableAmount = sanitizeDecimalInput(input) },
-                    label = { Text("${strings.detectedAmount} (${activeCurrency.cleanBadgeLabel()})") },
+                    label = { Text(amountFieldLabel) },
                     prefix = {
                         Text(
                             text = "${activeCurrency.code} ",
@@ -908,99 +1216,99 @@ fun ReceiptScanSheet(
                         .testTag("receipt_amount_input")
                 )
 
-                // Optional Fee / Charge field (bKash Cash Out, Send Money, Bank transfer charges)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = editableFee,
-                        onValueChange = { input -> editableFee = sanitizeDecimalInput(input) },
+                // Fee / Charge field: automatically shown on Bank/MFS slips or when a fee is detected; optional toggle on retail/sales
+                if (showFeeField || feeVal > 0.0) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = editableFee,
+                            onValueChange = { input -> editableFee = sanitizeDecimalInput(input) },
+                            label = {
+                                Text(
+                                    if (isBn) "ফি / চার্জ (যদি থাকে)" else "Fee / Charge (optional)"
+                                )
+                            },
+                            prefix = {
+                                Text(
+                                    text = "${activeCurrency.code} ",
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = crystal.mutedText
+                                )
+                            },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("receipt_fee_input")
+                        )
+
+                        if (feeVal > 0.0) {
+                            FilterChip(
+                                selected = includeFeeInTotal,
+                                onClick = { includeFeeInTotal = !includeFeeInTotal },
+                                label = {
+                                    Text(
+                                        if (isBn) "ফি যোগ" else "Add Fee",
+                                        maxLines = 1
+                                    )
+                                },
+                                modifier = Modifier.testTag("receipt_include_fee_toggle")
+                            )
+                        }
+                    }
+                } else {
+                    FilterChip(
+                        selected = false,
+                        onClick = { showFeeField = true },
+                        leadingIcon = {
+                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
                         label = {
-                            Text(
-                                if (isBn) "ফি / চার্জ (যদি থাকে)" else "Fee / Charge (optional)"
-                            )
+                            Text(if (isBn) "ফি / সার্ভিস চার্জ যোগ করুন" else "Add Fee / Service Charge")
                         },
-                        prefix = {
-                            Text(
-                                text = "${activeCurrency.code} ",
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = crystal.mutedText
-                            )
-                        },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.testTag("receipt_add_fee_toggle")
+                    )
+                }
+
+                if (isBankSlipMode) {
+                    OutlinedTextField(
+                        value = editableMerchant,
+                        onValueChange = { editableMerchant = it },
+                        label = { Text(merchantFieldLabel) },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
-                            .weight(1f)
-                            .testTag("receipt_fee_input")
+                            .fillMaxWidth()
+                            .testTag("receipt_merchant_input")
                     )
-
-                    if (feeVal > 0.0) {
-                        FilterChip(
-                            selected = includeFeeInTotal,
-                            onClick = { includeFeeInTotal = !includeFeeInTotal },
-                            label = {
-                                Text(
-                                    if (isBn) "ফি যোগ" else "Add Fee",
-                                    maxLines = 1
-                                )
-                            },
-                            modifier = Modifier.testTag("receipt_include_fee_toggle")
-                        )
-                    }
                 }
-
-                OutlinedTextField(
-                    value = editableMerchant,
-                    onValueChange = { editableMerchant = it },
-                    label = {
-                        Text(
-                            if (isBn) {
-                                if (editableTransactionType == TransactionType.INCOME) {
-                                    "প্রেরক / উৎস (Sender / Source)"
-                                } else {
-                                    "মার্চেন্ট / প্রাপক (Merchant / Recipient)"
-                                }
-                            } else {
-                                if (editableTransactionType == TransactionType.INCOME) {
-                                    "Sender / Source"
-                                } else {
-                                    strings.detectedMerchant
-                                }
-                            }
-                        )
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("receipt_merchant_input")
-                )
 
                 OutlinedTextField(
                     value = editableSummary,
                     onValueChange = { editableSummary = it },
-                    label = {
+                    label = { Text(detailsFieldLabel) },
+                    placeholder = {
                         Text(
-                            if (receiptState is ReceiptScanUiState.Success) {
-                                if (isBn) "বিবরণ / রেফারেন্স (TrxID)" else "Details / Reference (TrxID)"
-                            } else {
-                                strings.noteOptionalLabel
-                            }
+                            text = detailsFieldPlaceholder,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     },
+                    maxLines = 3,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("receipt_note_input")
                 )
 
-                // Date Picker Chips (Today / Yesterday / Pick Date)
+                // Date & Time Picker Chips (Today / Yesterday / Pick Date / Pick Time)
                 Text(text = strings.dateTimeLabel, style = MaterialTheme.typography.labelLarge)
                 Row(
                     modifier = Modifier
@@ -1014,7 +1322,13 @@ fun ReceiptScanSheet(
                         selected = selectedDateOption == 0,
                         onClick = {
                             selectedDateOption = 0
-                            selectedTimestamp = System.currentTimeMillis()
+                            val todayCal = Calendar.getInstance()
+                            selectedTimestamp = ReceiptVoucherMatcher.mergeLocalDatePreservingTime(
+                                year = todayCal.get(Calendar.YEAR),
+                                monthZeroBased = todayCal.get(Calendar.MONTH),
+                                dayOfMonth = todayCal.get(Calendar.DAY_OF_MONTH),
+                                existingTimestampMillis = selectedTimestamp
+                            )
                         },
                         label = { Text(strings.todayLabel) },
                         modifier = Modifier.testTag("receipt_date_today")
@@ -1023,9 +1337,15 @@ fun ReceiptScanSheet(
                         selected = selectedDateOption == 1,
                         onClick = {
                             selectedDateOption = 1
-                            selectedTimestamp = Calendar.getInstance().apply {
+                            val yesterdayCal = Calendar.getInstance().apply {
                                 add(Calendar.DAY_OF_MONTH, -1)
-                            }.timeInMillis
+                            }
+                            selectedTimestamp = ReceiptVoucherMatcher.mergeLocalDatePreservingTime(
+                                year = yesterdayCal.get(Calendar.YEAR),
+                                monthZeroBased = yesterdayCal.get(Calendar.MONTH),
+                                dayOfMonth = yesterdayCal.get(Calendar.DAY_OF_MONTH),
+                                existingTimestampMillis = selectedTimestamp
+                            )
                         },
                         label = { Text(strings.yesterdayLabel) },
                         modifier = Modifier.testTag("receipt_date_yesterday")
@@ -1051,43 +1371,37 @@ fun ReceiptScanSheet(
                         },
                         modifier = Modifier.testTag("receipt_date_custom")
                     )
+                    FilterChip(
+                        selected = true,
+                        onClick = {
+                            val cal = Calendar.getInstance().apply { timeInMillis = selectedTimestamp }
+                            TimePickerDialog(
+                                context,
+                                { _, hr, min ->
+                                    selectedTimestamp = ReceiptVoucherMatcher.mergeLocalTimePreservingDate(
+                                        hourOfDay = hr,
+                                        minute = min,
+                                        existingTimestampMillis = selectedTimestamp
+                                    )
+                                },
+                                cal.get(Calendar.HOUR_OF_DAY),
+                                cal.get(Calendar.MINUTE),
+                                is24Hour
+                            ).show()
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.Schedule,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = { Text(timeFormatter.format(Date(selectedTimestamp))) },
+                        modifier = Modifier.testTag("receipt_time_custom")
+                    )
                 }
 
-                if (editableTransactionType == TransactionType.TRANSFER) {
-                    Text(
-                        text = if (isBn) "কোন অ্যাকাউন্টে (To)" else "To Account / Card",
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                    val destOptions = accounts.filter { it.id != selectedAccountId }
-                    if (destOptions.isEmpty()) {
-                        Text(
-                            text = if (isBn) {
-                                "ট্রান্সফার করতে অন্তত ২টি অ্যাকাউন্ট প্রয়োজন।"
-                            } else {
-                                "At least 2 accounts are needed for a transfer."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = crystal.warningAmber
-                        )
-                    } else {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            destOptions.forEach { acc ->
-                                val accCur = AppCurrency.fromCode(acc.currencyCode)
-                                FilterChip(
-                                    selected = selectedToAccountId == acc.id,
-                                    onClick = { selectedToAccountId = acc.id },
-                                    label = { Text("${acc.name} • ${accCur.cleanBadgeLabel()}") },
-                                    modifier = Modifier.testTag("receipt_to_account_${acc.id}")
-                                )
-                            }
-                        }
-                    }
-                } else {
+                if (editableTransactionType != TransactionType.TRANSFER) {
                     UnifiedCategoryPickerSection(
                         transactionType = editableTransactionType,
                         categories = activeManagedCategories,
@@ -1105,9 +1419,29 @@ fun ReceiptScanSheet(
                             } else {
                                 ExpenseCategory.OTHER
                             }
+                            editableSubcategory = if (!picked.isBuiltIn) {
+                                picked.label(language)
+                            } else {
+                                picked.subcategories.firstOrNull()?.label(language).orEmpty()
+                            }
                         },
                         onAddCustomCategory = onAddCustomCategory
                     )
+
+                    if (isBankSlipMode && selectedManagedCategory != null && selectedManagedCategory.isBuiltIn &&
+                        selectedManagedCategory.subcategories.isNotEmpty()
+                    ) {
+                        OutlinedTextField(
+                            value = editableSubcategory,
+                            onValueChange = { editableSubcategory = it },
+                            label = { Text(strings.subcategoryLabel) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("receipt_subcategory_input")
+                        )
+                    }
                 }
 
                 val isTransferReceipt = editableTransactionType == TransactionType.TRANSFER
@@ -1159,11 +1493,24 @@ fun ReceiptScanSheet(
                     onClick = {
                         if (isReceiptInsufficient) return@Button
                         val managedLabel = selectedManagedCategory?.label(language).orEmpty()
+                        val finalSubcategoryLabel = when {
+                            selectedManagedCategory != null && !selectedManagedCategory.isBuiltIn -> managedLabel
+                            editableSubcategory.isNotBlank() -> editableSubcategory.trim()
+                            else -> managedLabel
+                        }
                         val finalTitle = editableMerchant.ifBlank {
                             managedLabel.ifBlank { editableCategory.label(language) }
                         }
                         val finalNote = buildString {
                             append(editableSummary.trim())
+                            val cleanDest = editableDestinationAccountHint.trim()
+                            if (isBankSlipMode && cleanDest.isNotBlank() &&
+                                !contains(cleanDest, ignoreCase = true) &&
+                                !finalTitle.contains(cleanDest, ignoreCase = true)
+                            ) {
+                                if (isNotEmpty()) append(" • ")
+                                append(if (isBn) "প্রাপক: $cleanDest" else "To: $cleanDest")
+                            }
                             if (feeVal > 0.0) {
                                 val feeTag = if (isBn) {
                                     "ফি: ${formatVoucherAmount(feeVal, activeCurrency.code, language)}"
@@ -1192,7 +1539,7 @@ fun ReceiptScanSheet(
                                     effectiveTotalVal,
                                     editableTransactionType,
                                     editableCategory,
-                                    managedLabel,
+                                    finalSubcategoryLabel,
                                     selectedAccountId,
                                     finalNote,
                                     selectedTimestamp
@@ -1919,34 +2266,22 @@ fun VoiceEntrySheet(
                                     color = crystal.warningAmber
                                 )
                             } else {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    accounts.forEach { acc ->
-                                        val accCur = AppCurrency.fromCode(acc.currencyCode)
-                                        FilterChip(
-                                            selected = selectedFromAccountId == acc.id,
-                                            onClick = {
-                                                selectedFromAccountId = acc.id
-                                                editableCurrencyCode = acc.currencyCode
-                                                if (isTransfer && selectedToAccountId == acc.id) {
-                                                    accounts.firstOrNull { it.id != acc.id }?.let {
-                                                        selectedToAccountId = it.id
-                                                    }
-                                                }
-                                            },
-                                            label = {
-                                                Text(
-                                                    "${AccountNameResolver.resolveAccountName(acc, language)} • ${accCur.cleanBadgeLabel()}"
-                                                )
-                                            },
-                                            modifier = Modifier.testTag("voice_from_account_${acc.id}")
-                                        )
+                                WalletSelectionPillGroup(
+                                    accounts = accounts,
+                                    allAccounts = accounts,
+                                    selectedAccountId = selectedFromAccountId,
+                                    language = language,
+                                    testTagPrefix = "voice_from_account",
+                                    onSelectAccount = { acc ->
+                                        selectedFromAccountId = acc.id
+                                        editableCurrencyCode = acc.currencyCode
+                                        if (isTransfer && selectedToAccountId == acc.id) {
+                                            accounts.firstOrNull { it.id != acc.id }?.let {
+                                                selectedToAccountId = it.id
+                                            }
+                                        }
                                     }
-                                }
+                                )
                             }
 
                             // Destination Account selector when TRANSFER
@@ -1967,26 +2302,14 @@ fun VoiceEntrySheet(
                                         color = crystal.warningAmber
                                     )
                                 } else {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        destinationOptions.forEach { acc ->
-                                            val accCur = AppCurrency.fromCode(acc.currencyCode)
-                                            FilterChip(
-                                                selected = selectedToAccountId == acc.id,
-                                                onClick = { selectedToAccountId = acc.id },
-                                                label = {
-                                                    Text(
-                                                        "${AccountNameResolver.resolveAccountName(acc, language)} • ${accCur.cleanBadgeLabel()}"
-                                                    )
-                                                },
-                                                modifier = Modifier.testTag("voice_to_account_${acc.id}")
-                                            )
-                                        }
-                                    }
+                                    WalletSelectionPillGroup(
+                                        accounts = destinationOptions,
+                                        allAccounts = accounts,
+                                        selectedAccountId = selectedToAccountId,
+                                        language = language,
+                                        testTagPrefix = "voice_to_account",
+                                        onSelectAccount = { acc -> selectedToAccountId = acc.id }
+                                    )
 
                                     if (fromAccount != null && toAccount != null && fromAccount.id != toAccount.id) {
                                         Surface(
@@ -2348,6 +2671,7 @@ fun NotificationsSheet(
                     val containerColor = if (alert.isWarning) crystal.warningAmberBg else crystal.glassSurfaceElevated
                     val accentColor = if (alert.isWarning) crystal.warningAmber else MaterialTheme.colorScheme.primary
                     val iconVector = when (alert.category) {
+                        com.example.notifications.NotificationCategory.VOICE_ALERT -> Icons.Filled.RecordVoiceOver
                         com.example.notifications.NotificationCategory.DAILY_REMINDER -> Icons.Filled.Alarm
                         com.example.notifications.NotificationCategory.DUE_LOAN -> Icons.AutoMirrored.Filled.EventNote
                         com.example.notifications.NotificationCategory.BUDGET_THRESHOLD -> Icons.Filled.WarningAmber
@@ -2427,14 +2751,28 @@ fun NotificationsSheet(
 @Composable
 fun EditProfileBudgetDialog(
     currentName: String,
-    currentBudget: Double,
+    activeCurrencyCodes: List<String>,
+    currentBudgetsByCurrency: Map<String, Double>,
     strings: AppStrings,
     onDismiss: () -> Unit,
-    onSave: (String, Double) -> Unit
+    onSave: (String, Map<String, Double>) -> Unit
 ) {
     val crystal = LocalCrystalColors.current
+    val resolvedCurrencies = remember(activeCurrencyCodes) {
+        activeCurrencyCodes
+            .map { AppCurrency.fromCode(it).code }
+            .distinct()
+            .ifEmpty { listOf(AppCurrency.BDT.code) }
+    }
     var name by remember { mutableStateOf(currentName) }
-    var budgetText by remember { mutableStateOf(currentBudget.toLong().toString()) }
+    var budgetInputs by remember(resolvedCurrencies, currentBudgetsByCurrency) {
+        mutableStateOf(
+            resolvedCurrencies.associateWith { code ->
+                val amount = currentBudgetsByCurrency[code] ?: 0.0
+                formatBudgetInputValue(amount, code)
+            }
+        )
+    }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedTextColor = MaterialTheme.colorScheme.onSurface,
@@ -2450,6 +2788,12 @@ fun EditProfileBudgetDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .widthIn(max = 420.dp)
+            .testTag("edit_profile_budget_dialog"),
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         titleContentColor = MaterialTheme.colorScheme.onSurface,
         textContentColor = MaterialTheme.colorScheme.onSurface,
@@ -2460,41 +2804,109 @@ fun EditProfileBudgetDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
                     label = { Text(strings.yourNameLabel) },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
-                    colors = fieldColors
+                    colors = fieldColors,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_profile_name_input")
                 )
-                OutlinedTextField(
-                    value = budgetText,
-                    onValueChange = { budgetText = it.filter { c -> c.isDigit() || c == '.' } },
-                    label = { Text(strings.monthlyBudgetInput) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = fieldColors
-                )
+                resolvedCurrencies.forEach { code ->
+                    val currency = AppCurrency.fromCode(code)
+                    val rawValue = budgetInputs[code].orEmpty()
+                    OutlinedTextField(
+                        value = rawValue,
+                        onValueChange = { incoming ->
+                            val sanitized = sanitizeBudgetDecimalInput(incoming)
+                            budgetInputs = budgetInputs.toMutableMap().apply { put(code, sanitized) }
+                        },
+                        label = { Text("${strings.monthlyBudget} (${currency.code})") },
+                        placeholder = {
+                            Text(
+                                text = if (currency.code.equals("KWD", ignoreCase = true)) "0.000" else "0",
+                                color = crystal.mutedText.copy(alpha = 0.7f)
+                            )
+                        },
+                        prefix = {
+                            Text(
+                                text = "${currency.code} ",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("edit_budget_input_$code")
+                    )
+                }
             }
         },
         confirmButton = {
             Button(
                 onClick = {
-                    val b = budgetText.toDoubleOrNull() ?: currentBudget
-                    onSave(name, b)
+                    val parsedBudgets = resolvedCurrencies.associateWith { code ->
+                        val text = budgetInputs[code].orEmpty().trim()
+                        if (text.isEmpty()) {
+                            0.0
+                        } else {
+                            text.toDoubleOrNull()?.coerceAtLeast(0.0)
+                                ?: (currentBudgetsByCurrency[code] ?: 0.0)
+                        }
+                    }
+                    onSave(name, parsedBudgets)
                     onDismiss()
-                }
+                },
+                modifier = Modifier.testTag("edit_profile_budget_save_button")
             ) {
                 Text(strings.saveChanges)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("edit_profile_budget_cancel_button")
+            ) {
                 Text(strings.cancel)
             }
         }
     )
+}
+
+private fun sanitizeBudgetDecimalInput(raw: String): String {
+    val sb = StringBuilder()
+    var hasDot = false
+    for (ch in raw) {
+        if (ch.isDigit()) {
+            sb.append(ch)
+        } else if (ch == '.' && !hasDot) {
+            hasDot = true
+            sb.append(ch)
+        }
+    }
+    return sb.toString()
+}
+
+private fun formatBudgetInputValue(amount: Double, currencyCode: String): String {
+    if (!amount.isFinite() || amount <= 0.0) return ""
+    val roundedLong = amount.toLong()
+    val hasFraction = kotlin.math.abs(amount - roundedLong.toDouble()) >= 0.0005
+    if (!hasFraction) return roundedLong.toString()
+    val decimals = if (AppCurrency.fromCode(currencyCode).decimalPlaces == 3) 3 else 2
+    return String.format(java.util.Locale.US, "%.${decimals}f", amount)
+        .trimEnd('0')
+        .trimEnd('.')
 }

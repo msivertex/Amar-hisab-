@@ -14,6 +14,8 @@ import androidx.core.app.NotificationManagerCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.core.DevicePermissionsHelper
+import com.example.core.RuntimeAudioAlertMode
+import com.example.core.RuntimeEnvironmentInfo
 import com.example.data.local.AccountEntity
 import com.example.data.local.LoanEntity
 import com.example.data.local.TransactionEntity
@@ -25,42 +27,98 @@ import com.example.localization.BdtFormatter
 import java.util.Calendar
 import java.util.TimeZone
 
+data class PersistedVoiceAlertSchedule(
+    val enabled: Boolean,
+    val nextTriggerAtMillis: Long,
+    val hour: Int,
+    val minute: Int,
+    val timeZoneId: String,
+    val languageCode: String,
+    val honorificCode: String
+)
+
+data class PendingVoiceAlert(
+    val dayKey: String,
+    val spokenText: String,
+    val languageCode: String,
+    val honorificCode: String,
+    val hourOfDay: Int,
+    val createdAtMillis: Long
+)
+
+data class ScheduledVoiceAlertOutcome(
+    val logEntry: NotificationLogItem?,
+    val spokenImmediately: Boolean,
+    val deferredForUnlockOrReturn: Boolean
+)
+
+data class AdaptiveVoiceAlertPolicy(
+    val audioMode: RuntimeAudioAlertMode,
+    val useAlarmClockScheduler: Boolean,
+    val useForegroundAlarmService: Boolean,
+    val deferSpeechWhenBackgroundBlocked: Boolean,
+    val deliveryHint: String
+)
+
 /**
  * Central Android notification manager and local-timezone scheduler for "আমার হিসাব" (Amar Hisab).
  *
- * Uses Google Play-compliant inexact Doze-safe alarms (`AlarmManager.setAndAllowWhileIdle`)
- * paired with `TIMEZONE_CHANGED` / `TIME_SET` / `BOOT_COMPLETED` rescheduling so all
- * reminders strictly follow each user's local device clock and timezone without requiring
- * restricted exact-alarm permissions.
+ * Uses native Android AlarmManager (`setExactAndAllowWhileIdle` when permitted, seamlessly falling
+ * back to Doze-safe `setAndAllowWhileIdle` without forcing extra permission screens) paired with
+ * `TIMEZONE_CHANGED` / `TIME_SET` / `BOOT_COMPLETED` rescheduling and persisted local schedule state.
  */
 object AmarHisabNotificationManager {
 
     private const val TAG = "AmarHisabNotifMgr"
 
+    const val CHANNEL_VOICE_ALERTS = "amar_hisab_voice_alerts_alarm_v2"
     const val CHANNEL_DAILY_REMINDER = "amar_hisab_daily_reminder_high"
     const val CHANNEL_DUES_REMINDERS = "amar_hisab_dues_reminders"
     const val CHANNEL_THRESHOLD_ALERTS = "amar_hisab_threshold_alerts"
 
+    const val ACTION_VOICE_ALERT_REMINDER = "com.example.action.VOICE_ALERT_REMINDER"
     const val ACTION_DAILY_LOGGING_REMINDER = "com.example.action.DAILY_LOGGING_REMINDER"
     const val ACTION_LOAN_DUE_REMINDER = "com.example.action.LOAN_DUE_REMINDER"
 
     const val EXTRA_NOTIFICATION_ROUTE = "extra_notification_route"
     const val EXTRA_LOAN_ID = "extra_loan_id"
     const val EXTRA_IS_DAY_BEFORE = "extra_is_day_before"
+    const val EXTRA_SPEAK_PENDING_VOICE_ALERT = "extra_speak_pending_voice_alert"
 
     private const val REQ_CODE_DAILY_REMINDER = 41001
+    private const val REQ_CODE_VOICE_ALERT_REMINDER = 41002
+    private const val REQ_CODE_VOICE_ALARM_SHOW = 41003
     private const val REQ_CODE_LOAN_DUE_BASE = 42000
     private const val REQ_CODE_LOAN_DAY_BEFORE_BASE = 46000
 
     private const val NOTIF_ID_DAILY_REMINDER = 51001
+    internal const val NOTIF_ID_VOICE_ALERT = 51002
     private const val NOTIF_ID_BUDGET_ALERT = 52001
     private const val NOTIF_ID_HIGH_SPEND = 52002
     private const val NOTIF_ID_CREDIT_BASE = 53000
     private const val NOTIF_ID_LOAN_BASE = 54000
 
+    private val pendingVoiceDeliveryInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+
     private const val PREFS_SCHEDULER = "amar_hisab_notif_scheduler_prefs"
     private const val KEY_SCHEDULED_LOAN_IDS = "scheduled_loan_ids"
     private const val KEY_DEDUP_PREFIX = "dedup_"
+    private const val KEY_VOICE_SPOKEN_DAY_PREFIX = "voice_alert_spoken_day_"
+
+    private const val KEY_VOICE_SCHEDULE_ENABLED = "voice_schedule_enabled"
+    private const val KEY_VOICE_SCHEDULE_NEXT_AT = "voice_schedule_next_at"
+    private const val KEY_VOICE_SCHEDULE_HOUR = "voice_schedule_hour"
+    private const val KEY_VOICE_SCHEDULE_MINUTE = "voice_schedule_minute"
+    private const val KEY_VOICE_SCHEDULE_TZ = "voice_schedule_tz"
+    private const val KEY_VOICE_SCHEDULE_LANG = "voice_schedule_lang"
+    private const val KEY_VOICE_SCHEDULE_HONORIFIC = "voice_schedule_honorific"
+
+    private const val KEY_PENDING_VOICE_DAY_KEY = "pending_voice_day_key"
+    private const val KEY_PENDING_VOICE_TEXT = "pending_voice_text"
+    private const val KEY_PENDING_VOICE_LANG = "pending_voice_lang"
+    private const val KEY_PENDING_VOICE_HONORIFIC = "pending_voice_honorific"
+    private const val KEY_PENDING_VOICE_HOUR = "pending_voice_hour"
+    private const val KEY_PENDING_VOICE_CREATED_AT = "pending_voice_created_at"
 
     fun ensureChannels(context: Context, language: AppLanguage = AppLanguage.BN) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -112,7 +170,25 @@ object AmarHisabNotificationManager {
             lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
         }
 
-        nm.createNotificationChannels(listOf(dailyChannel, duesChannel, thresholdChannel))
+        val voiceChannel = NotificationChannel(
+            CHANNEL_VOICE_ALERTS,
+            VoiceAlertScriptBuilder.featureTitle(language),
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = if (isBn) {
+                "অ্যালার্মের মতো নির্ধারিত সময়ে অ্যাপের ভাষায় ভয়েস রিমাইন্ডার ও নোটিফিকেশন (কোনো ব্যালেন্স ছাড়া)।"
+            } else {
+                "Alarm-style scheduled voice reminders and notifications in your active language without balances."
+            }
+            // Keep channel chime silent so the spoken Voice Alert plays clearly without overlapping tones
+            setSound(null, null)
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0L, 260L, 140L, 260L)
+            enableLights(true)
+            lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
+        }
+
+        nm.createNotificationChannels(listOf(voiceChannel, dailyChannel, duesChannel, thresholdChannel))
     }
 
     /**
@@ -128,6 +204,14 @@ object AmarHisabNotificationManager {
     ) {
         ensureChannels(context, prefs.language)
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+
+        // 0. Time-based Voice Alert Reminder (uses native AlarmManager + local schedule persistence)
+        syncVoiceAlertSchedule(
+            context = context,
+            prefs = prefs,
+            nowMillis = nowMillis,
+            timeZone = timeZone
+        )
 
         // 1. Daily Expense & Income Logging Reminder (default 9:00 PM / custom user local time)
         if (prefs.notifDailyReminderEnabled) {
@@ -405,6 +489,435 @@ object AmarHisabNotificationManager {
     }
 
     /**
+     * Activates or cancels the native Android AlarmManager Voice Alert schedule and persists
+     * schedule metadata locally so it survives app reloads, backgrounding, and device restarts.
+     */
+    fun syncVoiceAlertSchedule(
+        context: Context,
+        prefs: UserPrefs,
+        nowMillis: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): PersistedVoiceAlertSchedule? {
+        ensureChannels(context, prefs.language)
+        if (!prefs.voiceAlertEnabled) {
+            cancelVoiceAlertSchedule(context)
+            return null
+        }
+
+        val store = context.getSharedPreferences(PREFS_SCHEDULER, Context.MODE_PRIVATE)
+        val prevEnabled = store.getBoolean(KEY_VOICE_SCHEDULE_ENABLED, false)
+        val prevHour = store.getInt(KEY_VOICE_SCHEDULE_HOUR, -1)
+        val prevMinute = store.getInt(KEY_VOICE_SCHEDULE_MINUTE, -1)
+        val scheduleTimeChanged = !prevEnabled ||
+            prevHour != prefs.notifDailyReminderHour ||
+            prevMinute != prefs.notifDailyReminderMinute
+
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        val voiceTriggerAt = NotificationTimeCalculator.computeNextDailyReminderMillis(
+            nowMillis = nowMillis,
+            hour = prefs.notifDailyReminderHour,
+            minute = prefs.notifDailyReminderMinute,
+            timeZone = timeZone
+        )
+        if (alarmManager != null) {
+            val voicePi = buildVoiceAlertPendingIntent(context)
+            scheduleAlarmClockOrDozeSafe(context, alarmManager, voiceTriggerAt, voicePi)
+        }
+
+        val schedule = PersistedVoiceAlertSchedule(
+            enabled = true,
+            nextTriggerAtMillis = voiceTriggerAt,
+            hour = prefs.notifDailyReminderHour,
+            minute = prefs.notifDailyReminderMinute,
+            timeZoneId = timeZone.id,
+            languageCode = prefs.language.code,
+            honorificCode = prefs.voiceAlertHonorific.code
+        )
+        val editor = store.edit()
+            .putBoolean(KEY_VOICE_SCHEDULE_ENABLED, true)
+            .putLong(KEY_VOICE_SCHEDULE_NEXT_AT, schedule.nextTriggerAtMillis)
+            .putInt(KEY_VOICE_SCHEDULE_HOUR, schedule.hour)
+            .putInt(KEY_VOICE_SCHEDULE_MINUTE, schedule.minute)
+            .putString(KEY_VOICE_SCHEDULE_TZ, schedule.timeZoneId)
+            .putString(KEY_VOICE_SCHEDULE_LANG, schedule.languageCode)
+            .putString(KEY_VOICE_SCHEDULE_HONORIFIC, schedule.honorificCode)
+
+        // If user just enabled Voice Alert or changed the alarm time, clear today's spoken lock
+        // so the newly configured alarm time fires reliably today.
+        if (scheduleTimeChanged) {
+            val todayKey = NotificationTimeCalculator.localDayKey(nowMillis, timeZone)
+            editor.remove("$KEY_VOICE_SPOKEN_DAY_PREFIX$todayKey")
+        }
+        editor.apply()
+        return schedule
+    }
+
+    /**
+     * Cleanly cancels the scheduled Voice Alert alarm, clears persisted schedule and deferred
+     * queue, stops any running Voice Alert service/speech, and dismisses any active notification.
+     */
+    fun cancelVoiceAlertSchedule(context: Context) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        alarmManager?.cancel(buildVoiceAlertPendingIntent(context))
+        context.getSharedPreferences(PREFS_SCHEDULER, Context.MODE_PRIVATE).edit()
+            .remove(KEY_VOICE_SCHEDULE_ENABLED)
+            .remove(KEY_VOICE_SCHEDULE_NEXT_AT)
+            .remove(KEY_VOICE_SCHEDULE_HOUR)
+            .remove(KEY_VOICE_SCHEDULE_MINUTE)
+            .remove(KEY_VOICE_SCHEDULE_TZ)
+            .remove(KEY_VOICE_SCHEDULE_LANG)
+            .remove(KEY_VOICE_SCHEDULE_HONORIFIC)
+            .apply()
+        clearPendingVoiceAlert(context)
+        VoiceAlertAlarmService.stopIfRunning(context)
+        runCatching { NotificationManagerCompat.from(context).cancel(NOTIF_ID_VOICE_ALERT) }
+        VoiceAlertSpeaker.stopSpeaking()
+    }
+
+    fun getPersistedVoiceAlertSchedule(context: Context): PersistedVoiceAlertSchedule? {
+        val store = context.getSharedPreferences(PREFS_SCHEDULER, Context.MODE_PRIVATE)
+        if (!store.getBoolean(KEY_VOICE_SCHEDULE_ENABLED, false)) return null
+        val nextAt = store.getLong(KEY_VOICE_SCHEDULE_NEXT_AT, 0L)
+        if (nextAt <= 0L) return null
+        return PersistedVoiceAlertSchedule(
+            enabled = true,
+            nextTriggerAtMillis = nextAt,
+            hour = store.getInt(KEY_VOICE_SCHEDULE_HOUR, 21),
+            minute = store.getInt(KEY_VOICE_SCHEDULE_MINUTE, 0),
+            timeZoneId = store.getString(KEY_VOICE_SCHEDULE_TZ, TimeZone.getDefault().id)
+                ?: TimeZone.getDefault().id,
+            languageCode = store.getString(KEY_VOICE_SCHEDULE_LANG, AppLanguage.BN.code)
+                ?: AppLanguage.BN.code,
+            honorificCode = store.getString(KEY_VOICE_SCHEDULE_HONORIFIC, VoiceAlertHonorific.SIR.code)
+                ?: VoiceAlertHonorific.SIR.code
+        )
+    }
+
+    fun savePendingVoiceAlert(context: Context, pending: PendingVoiceAlert) {
+        context.getSharedPreferences(PREFS_SCHEDULER, Context.MODE_PRIVATE).edit()
+            .putString(KEY_PENDING_VOICE_DAY_KEY, pending.dayKey)
+            .putString(KEY_PENDING_VOICE_TEXT, pending.spokenText)
+            .putString(KEY_PENDING_VOICE_LANG, pending.languageCode)
+            .putString(KEY_PENDING_VOICE_HONORIFIC, pending.honorificCode)
+            .putInt(KEY_PENDING_VOICE_HOUR, pending.hourOfDay)
+            .putLong(KEY_PENDING_VOICE_CREATED_AT, pending.createdAtMillis)
+            .apply()
+    }
+
+    fun getPendingVoiceAlert(context: Context): PendingVoiceAlert? {
+        val store = context.getSharedPreferences(PREFS_SCHEDULER, Context.MODE_PRIVATE)
+        val dayKey = store.getString(KEY_PENDING_VOICE_DAY_KEY, null) ?: return null
+        val spokenText = store.getString(KEY_PENDING_VOICE_TEXT, null) ?: return null
+        return PendingVoiceAlert(
+            dayKey = dayKey,
+            spokenText = spokenText,
+            languageCode = store.getString(KEY_PENDING_VOICE_LANG, AppLanguage.BN.code)
+                ?: AppLanguage.BN.code,
+            honorificCode = store.getString(KEY_PENDING_VOICE_HONORIFIC, VoiceAlertHonorific.SIR.code)
+                ?: VoiceAlertHonorific.SIR.code,
+            hourOfDay = store.getInt(KEY_PENDING_VOICE_HOUR, 21),
+            createdAtMillis = store.getLong(KEY_PENDING_VOICE_CREATED_AT, 0L)
+        )
+    }
+
+    fun clearPendingVoiceAlert(context: Context) {
+        context.getSharedPreferences(PREFS_SCHEDULER, Context.MODE_PRIVATE).edit()
+            .remove(KEY_PENDING_VOICE_DAY_KEY)
+            .remove(KEY_PENDING_VOICE_TEXT)
+            .remove(KEY_PENDING_VOICE_LANG)
+            .remove(KEY_PENDING_VOICE_HONORIFIC)
+            .remove(KEY_PENDING_VOICE_HOUR)
+            .remove(KEY_PENDING_VOICE_CREATED_AT)
+            .apply()
+    }
+
+    /**
+     * Handles a scheduled AlarmManager Voice Alert trigger like an alarm across locked screens
+     * and other-app usage (e.g., YouTube / Facebook):
+     * - Always posts a high-priority, lockscreen-visible alarm notification when notifications are permitted.
+     * - Immediately speaks in the active app language using the selected Sir/Madam voice on the
+     *   alarm audio stream (`USAGE_ALARM`) with transient audio focus — even while the screen is
+     *   locked or another media app is active.
+     * - If the OS, an active call, or audio focus restriction blocks immediate speech, keeps the
+     *   notification visible and queues a [PendingVoiceAlert] without marking the day as spoken so
+     *   it speaks automatically upon unlock, notification tap, or returning to the app, then clears.
+     */
+    suspend fun handleScheduledVoiceAlertTrigger(
+        context: Context,
+        prefs: UserPrefs,
+        loggedToday: Boolean = false,
+        nowMillis: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): ScheduledVoiceAlertOutcome {
+        if (!prefs.voiceAlertEnabled || !prefs.hasCompletedWelcome) {
+            return ScheduledVoiceAlertOutcome(
+                logEntry = null,
+                spokenImmediately = false,
+                deferredForUnlockOrReturn = false
+            )
+        }
+        val dayKey = NotificationTimeCalculator.localDayKey(nowMillis, timeZone)
+        if (loggedToday || wasVoiceAlertSpokenForDay(context, dayKey)) {
+            return ScheduledVoiceAlertOutcome(
+                logEntry = null,
+                spokenImmediately = false,
+                deferredForUnlockOrReturn = false
+            )
+        }
+
+        val (voiceMessage, logEntry) = postVoiceAlertReminder(
+            context = context,
+            prefs = prefs,
+            nowMillis = nowMillis,
+            timeZone = timeZone
+        )
+
+        val audioAllowed = VoiceAlertSpeaker.canDeliverImmediateAudio(context)
+        val spoken = if (audioAllowed) {
+            VoiceAlertSpeaker.speakOnce(
+                context = context,
+                text = voiceMessage.spokenText,
+                language = prefs.language,
+                honorific = prefs.voiceAlertHonorific,
+                alarmPriority = true
+            )
+        } else {
+            false
+        }
+
+        return if (spoken) {
+            markVoiceAlertSpokenForDay(context, dayKey)
+            clearPendingVoiceAlert(context)
+            ScheduledVoiceAlertOutcome(
+                logEntry = logEntry,
+                spokenImmediately = true,
+                deferredForUnlockOrReturn = false
+            )
+        } else {
+            val hourOfDay = Calendar.getInstance(timeZone).apply {
+                timeInMillis = nowMillis
+            }.get(Calendar.HOUR_OF_DAY)
+            savePendingVoiceAlert(
+                context = context,
+                pending = PendingVoiceAlert(
+                    dayKey = dayKey,
+                    spokenText = voiceMessage.spokenText,
+                    languageCode = prefs.language.code,
+                    honorificCode = prefs.voiceAlertHonorific.code,
+                    hourOfDay = hourOfDay,
+                    createdAtMillis = nowMillis
+                )
+            )
+            ScheduledVoiceAlertOutcome(
+                logEntry = logEntry,
+                spokenImmediately = false,
+                deferredForUnlockOrReturn = true
+            )
+        }
+    }
+
+    /**
+     * Speaks any queued deferred [PendingVoiceAlert] (or a missed due scheduled alert whose
+     * persisted trigger time has already passed) once the device is unlocked, the notification
+     * is tapped, or the user returns to the app — then clears the queue and marks the day spoken
+     * so it never repeats endlessly.
+     */
+    suspend fun deliverPendingVoiceAlertIfReady(
+        context: Context,
+        prefs: UserPrefs,
+        nowMillis: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): Boolean {
+        if (!prefs.voiceAlertEnabled || !prefs.hasCompletedWelcome) {
+            clearPendingVoiceAlert(context)
+            return false
+        }
+        if (VoiceAlertSpeaker.isDeviceLocked(context)) return false
+        if (!pendingVoiceDeliveryInFlight.compareAndSet(false, true)) return false
+
+        return try {
+            val todayKey = NotificationTimeCalculator.localDayKey(nowMillis, timeZone)
+            val pending = getPendingVoiceAlert(context)
+            if (pending != null) {
+                val isStale = pending.createdAtMillis > 0L && (nowMillis - pending.createdAtMillis) > 86_400_000L
+                if (isStale || wasVoiceAlertSpokenForDay(context, pending.dayKey)) {
+                    clearPendingVoiceAlert(context)
+                    return false
+                }
+                val hourOfDay = Calendar.getInstance(timeZone).apply {
+                    timeInMillis = nowMillis
+                }.get(Calendar.HOUR_OF_DAY)
+                val freshMessage = VoiceAlertScriptBuilder.buildReminder(
+                    language = prefs.language,
+                    honorific = prefs.voiceAlertHonorific,
+                    hourOfDay = hourOfDay
+                )
+                val spoken = VoiceAlertSpeaker.speakOnce(
+                    context = context,
+                    text = freshMessage.spokenText,
+                    language = prefs.language,
+                    honorific = prefs.voiceAlertHonorific,
+                    alarmPriority = true
+                )
+                if (spoken) {
+                    markVoiceAlertSpokenForDay(context, pending.dayKey)
+                    clearPendingVoiceAlert(context)
+                }
+                return spoken
+            }
+
+            // Missed-alarm safety net: if the OS delayed/dropped the alarm while backgrounded
+            // and the persisted schedule trigger time has already passed today without being spoken,
+            // deliver notification + voice once now and advance the schedule.
+            val persisted = getPersistedVoiceAlertSchedule(context)
+            if (persisted != null && persisted.enabled && nowMillis >= persisted.nextTriggerAtMillis) {
+                val dueDayKey = NotificationTimeCalculator.localDayKey(persisted.nextTriggerAtMillis, timeZone)
+                if (dueDayKey == todayKey && !wasVoiceAlertSpokenForDay(context, dueDayKey)) {
+                    val outcome = handleScheduledVoiceAlertTrigger(
+                        context = context,
+                        prefs = prefs,
+                        loggedToday = false,
+                        nowMillis = nowMillis,
+                        timeZone = timeZone
+                    )
+                    syncVoiceAlertSchedule(
+                        context = context,
+                        prefs = prefs,
+                        nowMillis = nowMillis + 60_000L,
+                        timeZone = timeZone
+                    )
+                    return outcome.spokenImmediately
+                }
+            }
+            false
+        } finally {
+            pendingVoiceDeliveryInFlight.set(false)
+        }
+    }
+
+    /**
+     * Builds the high-priority, lockscreen-visible alarm notification used for both
+     * [VoiceAlertAlarmService.startForeground] and direct notification posting.
+     */
+    fun buildVoiceAlertNotification(
+        context: Context,
+        prefs: UserPrefs,
+        message: VoiceAlertMessage
+    ): android.app.Notification {
+        ensureChannels(context, prefs.language)
+        val launchIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_NOTIFICATION_ROUTE, NotificationActionRoute.QUICK_ADD_TX.name)
+            putExtra(EXTRA_SPEAK_PENDING_VOICE_ALERT, true)
+        }
+        val contentPendingIntent = PendingIntent.getActivity(
+            context,
+            NOTIF_ID_VOICE_ALERT,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val largeIconBitmap = NotificationVisualProvider.resolveNotificationLargeIcon(
+            context = context,
+            rawAvatarUrl = prefs.effectiveAvatarUrl,
+            allowNetworkFetch = false
+        )
+        val builder = NotificationCompat.Builder(context, CHANNEL_VOICE_ALERTS)
+            .setSmallIcon(R.drawable.ic_notif_amar_hisab)
+            .setColor(NotificationVisualProvider.BRAND_ACCENT_COLOR)
+            .setContentTitle(message.title)
+            .setContentText(message.body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message.body))
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setSound(null)
+            .setVibrate(longArrayOf(0L, 260L, 140L, 260L))
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(true)
+            .setContentIntent(contentPendingIntent)
+
+        if (largeIconBitmap != null) {
+            builder.setLargeIcon(largeIconBitmap)
+        }
+        return builder.build()
+    }
+
+    /**
+     * Synchronously builds a lightweight localized foreground notification from persisted schedule
+     * metadata so [VoiceAlertAlarmService] promotes to foreground immediately inside [onStartCommand].
+     */
+    fun buildQuickForegroundVoiceAlertNotification(context: Context): android.app.Notification {
+        val persisted = getPersistedVoiceAlertSchedule(context)
+        val lang = AppLanguage.fromCode(persisted?.languageCode)
+        val honorific = VoiceAlertHonorific.fromCode(persisted?.honorificCode)
+        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val message = VoiceAlertScriptBuilder.buildReminder(
+            language = lang,
+            honorific = honorific,
+            hourOfDay = hour
+        )
+        return buildVoiceAlertNotification(
+            context = context,
+            prefs = UserPrefs(language = lang, voiceAlertHonorific = honorific),
+            message = message
+        )
+    }
+
+    /**
+     * Builds and delivers a privacy-safe, app-language time-of-day Voice Alert notification.
+     * Never exposes balances or sensitive financial data, so it is safe on lock screens while
+     * keeping App Lock completely enforced upon tap.
+     */
+    @SuppressLint("MissingPermission")
+    fun postVoiceAlertReminder(
+        context: Context,
+        prefs: UserPrefs,
+        nowMillis: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): Pair<VoiceAlertMessage, NotificationLogItem> {
+        ensureChannels(context, prefs.language)
+        val cal = Calendar.getInstance(timeZone).apply { timeInMillis = nowMillis }
+        val hourOfDay = cal.get(Calendar.HOUR_OF_DAY)
+        val message = VoiceAlertScriptBuilder.buildReminder(
+            language = prefs.language,
+            honorific = prefs.voiceAlertHonorific,
+            hourOfDay = hourOfDay
+        )
+        if (DevicePermissionsHelper.isNotificationGranted(context)) {
+            val notification = buildVoiceAlertNotification(
+                context = context,
+                prefs = prefs,
+                message = message
+            )
+            runCatching {
+                NotificationManagerCompat.from(context).notify(NOTIF_ID_VOICE_ALERT, notification)
+            }.onFailure { e ->
+                Log.w(TAG, "Unable to post voice alert notification", e)
+            }
+        }
+        val dayKey = NotificationTimeCalculator.localDayKey(nowMillis, timeZone)
+        val logItem = NotificationLogItem(
+            id = "voice_alert_${dayKey}_${message.dayPart.name}",
+            title = message.title,
+            body = message.body,
+            category = NotificationCategory.VOICE_ALERT,
+            route = NotificationActionRoute.QUICK_ADD_TX,
+            timestampMillis = nowMillis,
+            isWarning = false
+        )
+        return message to logItem
+    }
+
+    fun wasVoiceAlertSpokenForDay(context: Context, dayKey: String): Boolean {
+        val store = context.getSharedPreferences(PREFS_SCHEDULER, Context.MODE_PRIVATE)
+        return store.getBoolean("$KEY_VOICE_SPOKEN_DAY_PREFIX$dayKey", false)
+    }
+
+    fun markVoiceAlertSpokenForDay(context: Context, dayKey: String) {
+        val store = context.getSharedPreferences(PREFS_SCHEDULER, Context.MODE_PRIVATE)
+        store.edit().putBoolean("$KEY_VOICE_SPOKEN_DAY_PREFIX$dayKey", true).apply()
+    }
+
+    /**
      * Builds and delivers a Due-Date or 1-Day-Before reminder for an unsettled loan/due
      * in its exact currency (`BDT`, `KD`, `SAR`, `AED`, etc.).
      */
@@ -475,7 +988,8 @@ object AmarHisabNotificationManager {
         body: String,
         route: NotificationActionRoute,
         avatarUrl: String? = null,
-        allowNetworkAvatarFetch: Boolean = false
+        allowNetworkAvatarFetch: Boolean = false,
+        speakPendingVoiceAlert: Boolean = false
     ): Boolean {
         ensureChannels(context)
         if (!DevicePermissionsHelper.isNotificationGranted(context)) {
@@ -484,6 +998,9 @@ object AmarHisabNotificationManager {
         val launchIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_NOTIFICATION_ROUTE, route.name)
+            if (speakPendingVoiceAlert) {
+                putExtra(EXTRA_SPEAK_PENDING_VOICE_ALERT, true)
+            }
         }
         val contentPendingIntent = PendingIntent.getActivity(
             context,
@@ -527,6 +1044,49 @@ object AmarHisabNotificationManager {
 
     fun clearDedupStateForTesting(context: Context) {
         context.getSharedPreferences(PREFS_SCHEDULER, Context.MODE_PRIVATE).edit().clear().apply()
+    }
+
+    /**
+     * Schedules Voice Alerts using [AlarmManager.setAlarmClock] whenever exact alarms are permitted
+     * so Android treats the trigger like a real alarm (waking Doze & locked screens reliably and
+     * permitting foreground audio delivery over other apps like YouTube/Facebook). Gracefully falls
+     * back to [AlarmManager.setAndAllowWhileIdle] without forcing separate permission screens.
+     */
+    @SuppressLint("ScheduleExactAlarm")
+    private fun scheduleAlarmClockOrDozeSafe(
+        context: Context,
+        alarmManager: AlarmManager,
+        triggerAtMillis: Long,
+        pendingIntent: PendingIntent
+    ) {
+        val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching { alarmManager.canScheduleExactAlarms() }.getOrDefault(false)
+        } else {
+            true
+        }
+        if (canExact) {
+            val scheduledAsAlarmClock = runCatching {
+                val showIntent = PendingIntent.getActivity(
+                    context,
+                    REQ_CODE_VOICE_ALARM_SHOW,
+                    Intent(context, MainActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        putExtra(EXTRA_NOTIFICATION_ROUTE, NotificationActionRoute.QUICK_ADD_TX.name)
+                        putExtra(EXTRA_SPEAK_PENDING_VOICE_ALERT, true)
+                    },
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                alarmManager.setAlarmClock(
+                    AlarmManager.AlarmClockInfo(triggerAtMillis, showIntent),
+                    pendingIntent
+                )
+                true
+            }.onFailure { e ->
+                Log.w(TAG, "setAlarmClock unavailable; falling back to Doze-safe alarm", e)
+            }.getOrDefault(false)
+            if (scheduledAsAlarmClock) return
+        }
+        scheduleDozeSafeAlarm(alarmManager, triggerAtMillis, pendingIntent)
     }
 
     @SuppressLint("ScheduleExactAlarm")
@@ -579,6 +1139,18 @@ object AmarHisabNotificationManager {
         }
     }
 
+    private fun buildVoiceAlertPendingIntent(context: Context): PendingIntent {
+        val intent = Intent(context, AmarHisabNotificationReceiver::class.java).apply {
+            action = ACTION_VOICE_ALERT_REMINDER
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            REQ_CODE_VOICE_ALERT_REMINDER,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
     private fun buildDailyReminderPendingIntent(context: Context): PendingIntent {
         val intent = Intent(context, AmarHisabNotificationReceiver::class.java).apply {
             action = ACTION_DAILY_LOGGING_REMINDER
@@ -589,6 +1161,42 @@ object AmarHisabNotificationManager {
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+    }
+
+    fun resolveAdaptiveVoiceAlertPolicy(
+        runtimeEnv: RuntimeEnvironmentInfo,
+        language: AppLanguage = AppLanguage.BN
+    ): AdaptiveVoiceAlertPolicy {
+        return when (runtimeEnv.audioAlertMode) {
+            RuntimeAudioAlertMode.NATIVE_ALARM_SERVICE -> AdaptiveVoiceAlertPolicy(
+                audioMode = RuntimeAudioAlertMode.NATIVE_ALARM_SERVICE,
+                useAlarmClockScheduler = true,
+                useForegroundAlarmService = true,
+                deferSpeechWhenBackgroundBlocked = true,
+                deliveryHint = runtimeEnv.voiceDeliveryHint(language)
+            )
+            RuntimeAudioAlertMode.TV_ALERT_BANNER -> AdaptiveVoiceAlertPolicy(
+                audioMode = RuntimeAudioAlertMode.TV_ALERT_BANNER,
+                useAlarmClockScheduler = false,
+                useForegroundAlarmService = false,
+                deferSpeechWhenBackgroundBlocked = true,
+                deliveryHint = runtimeEnv.voiceDeliveryHint(language)
+            )
+            RuntimeAudioAlertMode.DESKTOP_NOTIFICATION_AUDIO -> AdaptiveVoiceAlertPolicy(
+                audioMode = RuntimeAudioAlertMode.DESKTOP_NOTIFICATION_AUDIO,
+                useAlarmClockScheduler = true,
+                useForegroundAlarmService = true,
+                deferSpeechWhenBackgroundBlocked = true,
+                deliveryHint = runtimeEnv.voiceDeliveryHint(language)
+            )
+            RuntimeAudioAlertMode.BROWSER_AUDIO_QUEUE -> AdaptiveVoiceAlertPolicy(
+                audioMode = RuntimeAudioAlertMode.BROWSER_AUDIO_QUEUE,
+                useAlarmClockScheduler = false,
+                useForegroundAlarmService = false,
+                deferSpeechWhenBackgroundBlocked = true,
+                deliveryHint = runtimeEnv.voiceDeliveryHint(language)
+            )
+        }
     }
 
     private fun buildLoanReminderPendingIntent(

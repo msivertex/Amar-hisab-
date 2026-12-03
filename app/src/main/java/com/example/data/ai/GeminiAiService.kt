@@ -5,6 +5,7 @@ import android.util.Base64
 import com.example.BuildConfig
 import com.example.data.model.ExpenseCategory
 import com.example.data.model.GroundingSource
+import com.example.data.model.ReceiptDocumentKind
 import com.example.data.model.ReceiptScanResult
 import com.example.data.model.SearchGroundingResult
 import com.example.data.model.TransactionType
@@ -69,7 +70,8 @@ class GeminiAiService(
 
     suspend fun analyzeReceiptImage(
         bitmap: Bitmap,
-        language: AppLanguage
+        language: AppLanguage,
+        customCategoryHints: List<String> = emptyList()
     ): ReceiptScanResult {
         val apiKey = resolveApiKey()
         val scaledBitmap = scaleBitmapForUpload(bitmap, maxDim = 1440)
@@ -80,19 +82,39 @@ class GeminiAiService(
         }
 
         val langInstruction = if (language == AppLanguage.BN) {
-            "Respond with merchantName and itemsSummary in concise Bangla (or keep English proper store names if printed in English)."
+            "Respond with merchantName in concise Bangla (or keep English proper store/restaurant/bank/customer names if printed in English). Keep exact printed Narration/Remarks/Period/Deduction phrases (e.g., '01 Nov - 30 Nov 2026, 10% Govt Ded') and purchased/sold item names intact."
         } else {
-            "Respond with merchantName and itemsSummary in concise English."
+            "Respond with merchantName and itemsSummary in concise English, keeping exact printed Narration/Remarks/Period/Deduction phrases and purchased/sold item names intact."
+        }
+        val customCatContext = if (customCategoryHints.isNotEmpty()) {
+            "User custom categories: ${customCategoryHints.take(12).joinToString(", ")}. "
+        } else {
+            ""
         }
 
         val promptText =
-            "Analyze this financial receipt, POS slip, bank transfer slip, or mobile wallet screenshot (bKash, Nagad, Rocket, Upay, Kuwait/GCC/International/Bangladesh bank apps) in Bangla or English. " +
-                "FOCUS PRIMARILY ON: (1) Exact Final/Grand TOTAL Amount (amountBdt, preserving decimals like 58.50 or 12.250 — prefer Grand Total / Net Total / Total Paid / সর্বমোট over subtotals or item prices) and (2) Currency (currencyCode: KWD for KD/KWD, BDT for ৳/Tk/BDT, SAR, EUR, AED, QAR, MYR, GBP, USD, INR). " +
-                "Also classify transactionType carefully: " +
-                "INCOME (+) when keywords like Cash In, Received Money, Add Money, Remittance, Deposit, Credit, ক্যাশ ইন, or জমা appear; " +
-                "EXPENSE (-) when keywords like Send Money, Payment, Cash Out, Pay Bill, Mobile Recharge, Transfer, SALE, Debit, সেন্ড মানি, পেমেন্ট, or ক্যাশ আউট appear. " +
-                "Extract separate fee/charge in feeAmount if shown, merchantName, itemsSummary, providerName (e.g., bKash, Nagad, Rocket, Trust Bank, DBBL, City Bank, KFH, NBK, Al Rajhi), last 4 digits of account/card in accountLast4 if visible, TrxID/reference in referenceId, printed date in dateLabel (YYYY-MM-DD when possible), and detectedActionKeyword. " +
-                "Return ONLY valid JSON with keys: merchantName, amountBdt (number), feeAmount (number), currencyCode, transactionType (INCOME or EXPENSE), detectedActionKeyword, providerName, accountLast4, referenceId, category (FOOD_DINING|GROCERIES|RENT_UTILITIES|TRANSPORT|SHOPPING|HEALTH|ENTERTAINMENT|SALARY_INCOME|OTHER), dateLabel, itemsSummary. " +
+            "Analyze this financial receipt, restaurant/retail bill, sales invoice, bank transfer slip, or mobile wallet screenshot (bKash, Nagad, Rocket, Upay, Kuwait/GCC/International/Bangladesh banks) in Bangla or English using a 2-step workflow: " +
+                "STEP 1 — Classify documentKind & transactionType: " +
+                "(a) BANK_TRANSFER_SLIP: bank transfer, remittance, mobile banking send/receive, debit advice, govt deduction slip. Set transactionType to TRANSFER (for own-account/fund transfer), INCOME (for Cash In, Received Money, Add Money, Remittance credit, Salary deposit), or EXPENSE (for Send Money, Cash Out, Pay Bill, Deduction, Govt Ded, কর্তন). " +
+                "(b) RETAIL_DINING_EXPENSE: restaurant/cafe bill, grocery/supermarket receipt, pharmacy/retail/shopping POS slip (even if card terminal prints 'SALE'). Always set transactionType to EXPENSE. " +
+                "(c) SALE_INCOME_RECEIPT: business sales invoice, sold-to/customer receipt, payment received from buyer/client, salary slip. Set transactionType to INCOME. " +
+                "STEP 2 — Extract exact fields thoroughly: " +
+                "- amountBdt: EXACT Final Payable / Grand Total amount (preserving decimals like 58.50 or 12.250). NEVER pick intermediate item lines, subtotals, discounts, or change due when a final total exists. " +
+                "- currencyCode: 3-letter code (KWD for KD/KWD, BDT for ৳/Tk/BDT, SAR, EUR, AED, QAR, MYR, GBP, USD, INR). " +
+                "- feeAmount: separate transfer/service fee if shown (0 if none). " +
+                "- merchantName: Store/Restaurant name for retail/dining; Buyer/Customer/Payer name for sales/income; Bank/Merchant/Recipient for bank slips. " +
+                "- sourceAccountHint: source wallet/account/card/number if printed on bank/MFS slip (e.g. 'KFH Salary •••• 4321'). " +
+                "- destinationAccountHint: destination/recipient account/card/mobile number/name if printed on bank/MFS slip. " +
+                "- narrationPurpose: printed Narration / Remarks / Purpose / Period / Deduction text (e.g. '01 Nov - 30 Nov 2026, 10% Govt Ded', 'Eid Gift', 'Donation'). " +
+                "- invoiceOrReceiptNo: receipt/bill/invoice number for retail or sales receipts (e.g. 'Bill #402', 'Invoice #INV-8841'). " +
+                "- purchasedItemsSummary: concise comma-separated summary of purchased or sold items (e.g. '2x Kacchi Biryani, 2x Borhani'). " +
+                "- providerName: bank or wallet provider (bKash, Nagad, Rocket, KFH, NBK, DBBL, Trust Bank, City Bank, Al Rajhi, etc.). " +
+                "- accountLast4: last 4 digits of card/account if visible. " +
+                "- referenceId & referenceType: exact TrxID (referenceType='TRX_ID') or Reference No (referenceType='REF'). NEVER leave blank when printed and NEVER force TrxID on a Reference No. " +
+                "- dateLabel: exact printed date AND time (YYYY-MM-DD HH:mm:ss or YYYY-MM-DD HH:mm when time is printed, preserving 24h hours like 14:23:56; YYYY-MM-DD only when no time exists). " +
+                "- itemsSummary: concise combined summary including narrationPurpose or purchasedItemsSummary. " +
+                customCatContext +
+                "Return ONLY valid JSON with keys: documentKind (BANK_TRANSFER_SLIP|RETAIL_DINING_EXPENSE|SALE_INCOME_RECEIPT), transactionType (EXPENSE|INCOME|TRANSFER), merchantName, amountBdt (number), feeAmount (number), currencyCode, detectedActionKeyword, providerName, accountLast4, sourceAccountHint, destinationAccountHint, narrationPurpose, invoiceOrReceiptNo, purchasedItemsSummary, referenceId, referenceType (TRX_ID or REF), category (FOOD_DINING|GROCERIES|RENT_UTILITIES|TRANSPORT|SHOPPING|HEALTH|ENTERTAINMENT|SALARY_INCOME|TRANSFER|OTHER), dateLabel, itemsSummary. " +
                 langInstruction
 
         val body = JSONObject().apply {
@@ -141,19 +163,64 @@ class GeminiAiService(
         val detectedKeyword = json.optString("detectedActionKeyword", "").trim()
         val providerHint = json.optString("providerName", "").trim()
         val last4Hint = json.optString("accountLast4", "").trim()
-        val referenceId = json.optString("referenceId", "").trim()
+        val sourceAccountHint = json.optString("sourceAccountHint", "").trim()
+        val destinationAccountHint = json.optString("destinationAccountHint", "").trim()
+        val narrationPurpose = json.optString("narrationPurpose", "").trim()
+        val invoiceOrReceiptNo = json.optString("invoiceOrReceiptNo", "").trim()
+        val purchasedItemsSummary = json.optString("purchasedItemsSummary", "").trim()
+        val referenceId = ReceiptVoucherMatcher.stripReferencePrefix(json.optString("referenceId", "").trim())
+        val rawReferenceType = json.optString("referenceType", "").trim()
+        val rawSummary = json.optString("itemsSummary", "").trim()
+        val resolvedRefKind = ReceiptVoucherMatcher.resolveReferenceKind(
+            referenceId = referenceId,
+            explicitType = rawReferenceType,
+            providerHint = providerHint,
+            contextText = "$rawSummary $narrationPurpose"
+        )
         val dateLabel = json.optString("dateLabel", "Today").ifBlank { "Today" }
-        val summary = json.optString("itemsSummary", "").trim()
 
         val txType = ReceiptVoucherMatcher.classifyTransactionDirection(
             detectedKeyword = detectedKeyword,
             merchantName = merchant,
-            itemsSummary = summary,
+            itemsSummary = "$rawSummary $narrationPurpose $purchasedItemsSummary",
             modelTypeRaw = json.optString("transactionType", "EXPENSE")
         )
+        val documentKind = ReceiptVoucherMatcher.classifyReceiptDocumentKind(
+            rawText = "$merchant $rawSummary $narrationPurpose $purchasedItemsSummary $detectedKeyword $invoiceOrReceiptNo",
+            transactionType = txType,
+            providerHint = providerHint,
+            referenceId = referenceId,
+            sourceAccountHint = sourceAccountHint,
+            destinationAccountHint = destinationAccountHint,
+            modelKindRaw = json.optString("documentKind", "")
+        )
+
+        val combinedSummary = buildString {
+            if (invoiceOrReceiptNo.isNotBlank() && !rawSummary.contains(invoiceOrReceiptNo, ignoreCase = true)) {
+                append(invoiceOrReceiptNo)
+            }
+            if (narrationPurpose.isNotBlank() && !rawSummary.contains(narrationPurpose, ignoreCase = true)) {
+                if (isNotEmpty()) append(" • ")
+                append(narrationPurpose)
+            }
+            if (rawSummary.isNotBlank()) {
+                if (isNotEmpty()) append(" • ")
+                append(rawSummary)
+            } else if (purchasedItemsSummary.isNotBlank()) {
+                if (isNotEmpty()) append(" • ")
+                append(purchasedItemsSummary)
+            }
+        }
+
         val catName = json.optString("category", "OTHER")
         val parsedCategory = runCatching { ExpenseCategory.valueOf(catName) }
-            .getOrDefault(if (txType == TransactionType.INCOME) ExpenseCategory.SALARY_INCOME else ExpenseCategory.OTHER)
+            .getOrDefault(
+                when (txType) {
+                    TransactionType.INCOME -> ExpenseCategory.SALARY_INCOME
+                    TransactionType.TRANSFER -> ExpenseCategory.TRANSFER
+                    TransactionType.EXPENSE -> ExpenseCategory.OTHER
+                }
+            )
         val finalCategory = if (txType == TransactionType.INCOME && parsedCategory == ExpenseCategory.OTHER) {
             ExpenseCategory.SALARY_INCOME
         } else {
@@ -166,15 +233,22 @@ class GeminiAiService(
             amountBdt = amount,
             category = finalCategory,
             dateLabel = dateLabel,
-            itemsSummary = summary,
+            itemsSummary = combinedSummary,
             transactionType = txType,
             feeAmount = fee,
             currencyCode = normalizedCurrency,
             providerHint = providerHint,
             accountLast4Hint = last4Hint,
             referenceId = referenceId,
+            referenceType = if (referenceId.isNotBlank()) resolvedRefKind.name else "",
             timestampMillis = parsedTimestamp,
-            detectedDirectionKeyword = detectedKeyword
+            detectedDirectionKeyword = detectedKeyword,
+            documentKind = documentKind,
+            sourceAccountHint = sourceAccountHint,
+            destinationAccountHint = destinationAccountHint,
+            narrationPurpose = narrationPurpose,
+            invoiceOrReceiptNo = invoiceOrReceiptNo,
+            purchasedItemsSummary = purchasedItemsSummary
         )
     }
 

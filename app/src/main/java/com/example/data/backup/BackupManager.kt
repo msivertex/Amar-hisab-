@@ -16,6 +16,7 @@ import com.example.data.model.LoanType
 import com.example.data.model.StartOfWeek
 import com.example.data.model.TransactionType
 import com.example.localization.AppLanguage
+import com.example.notifications.VoiceAlertHonorific
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -39,6 +40,13 @@ object BackupManager {
             put("preferences", JSONObject().apply {
                 put("userName", prefs.userName)
                 put("monthlyBudget", prefs.monthlyBudget)
+                put("monthlyBudgetsByCurrency", JSONObject().apply {
+                    prefs.monthlyBudgetsByCurrency.forEach { (code, amount) ->
+                        if (amount.isFinite() && amount >= 0.0) {
+                            put(code, amount)
+                        }
+                    }
+                })
                 put("language", prefs.language.code)
                 put("isDarkTheme", prefs.isDarkTheme)
                 put("enableSubcategories", prefs.enableSubcategories)
@@ -49,6 +57,9 @@ object BackupManager {
                 put("userCountryCode", prefs.userCountryCode)
                 put("managedCategoriesJson", BuiltInCategoriesCatalog.encodeOverridesToJson(prefs.managedCategoryOverrides))
                 put("deletedCategoryIds", prefs.deletedCategoryIds.joinToString(","))
+                put("accountOrder", prefs.accountOrder.joinToString(","))
+                put("voiceAlertEnabled", prefs.voiceAlertEnabled)
+                put("voiceAlertHonorific", prefs.voiceAlertHonorific.code)
             })
 
             put("accounts", JSONArray().apply {
@@ -98,6 +109,7 @@ object BackupManager {
                         put("dueDateMillis", goal.dueDateMillis ?: JSONObject.NULL)
                         put("colorArgb", goal.colorArgb)
                         put("createdAt", goal.createdAt)
+                        put("currencyCode", goal.currencyCode)
                     })
                 }
             })
@@ -218,7 +230,8 @@ object BackupManager {
                 savedAmount = o.getDouble("savedAmount"),
                 dueDateMillis = if (o.isNull("dueDateMillis")) null else o.optLong("dueDateMillis"),
                 colorArgb = o.optLong("colorArgb", 0xFF10B981L),
-                createdAt = o.optLong("createdAt", System.currentTimeMillis())
+                createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                currencyCode = o.optString("currencyCode", "BDT").ifBlank { "BDT" }
             )
         }
 
@@ -279,6 +292,23 @@ object BackupManager {
             if (mainCur.isNotBlank()) prefsRepo.setMainCurrency(mainCur)
             val secCur = p.optString("secondaryCurrencyCode", "")
             prefsRepo.setSecondaryCurrency(secCur)
+            p.optJSONObject("monthlyBudgetsByCurrency")?.let { budgetObj ->
+                val restoredBudgets = mutableMapOf<String, Double>()
+                val keys = budgetObj.keys()
+                while (keys.hasNext()) {
+                    val code = keys.next()
+                    val amount = budgetObj.optDouble(code, Double.NaN)
+                    if (amount.isFinite() && amount >= 0.0) {
+                        restoredBudgets[code] = amount
+                    }
+                }
+                if (restoredBudgets.isNotEmpty()) {
+                    prefsRepo.updateProfileAndCurrencyBudgets(
+                        userName = p.optString("userName", ""),
+                        budgetsByCurrency = restoredBudgets
+                    )
+                }
+            }
             val countryCode = p.optString("userCountryCode", "")
             if (countryCode.isNotBlank()) prefsRepo.setUserCountryCode(countryCode)
             if (p.has("managedCategoriesJson") || p.has("deletedCategoryIds")) {
@@ -290,6 +320,21 @@ object BackupManager {
                     .filter { it.isNotBlank() }
                     .toSet()
                 prefsRepo.restoreManagedCategories(restoredOverrides, restoredDeleted)
+            }
+            if (p.has("accountOrder")) {
+                val restoredOrder = p.optString("accountOrder", "")
+                    .split(",")
+                    .mapNotNull { it.trim().toLongOrNull() }
+                    .distinct()
+                prefsRepo.setAccountOrder(restoredOrder)
+            }
+            if (p.has("voiceAlertEnabled")) {
+                prefsRepo.setVoiceAlertEnabled(p.optBoolean("voiceAlertEnabled", false))
+            }
+            if (p.has("voiceAlertHonorific")) {
+                prefsRepo.setVoiceAlertHonorific(
+                    VoiceAlertHonorific.fromCode(p.optString("voiceAlertHonorific", "SIR"))
+                )
             }
         }
 

@@ -10,6 +10,8 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.core.AppCredentialMode
+import com.example.core.AppPinSecurityManager
 import com.example.core.ProfilePhotoUrlNormalizer
 import com.example.data.model.AppColourTheme
 import com.example.data.model.AppCountry
@@ -24,8 +26,10 @@ import com.example.data.model.ManagedCategoryItem
 import com.example.data.model.StartOfWeek
 import com.example.data.model.TransactionType
 import com.example.localization.AppLanguage
+import com.example.notifications.VoiceAlertHonorific
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import org.json.JSONObject
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "amar_hisab_prefs")
 
@@ -35,6 +39,7 @@ data class UserPrefs(
     val themeMode: AppThemeMode = AppThemeMode.LIGHT,
     val colourTheme: AppColourTheme = AppColourTheme.SKY_CYAN,
     val monthlyBudget: Double = 0.0,
+    val monthlyBudgetsByCurrency: Map<String, Double> = emptyMap(),
     val userName: String = "",
     val userEmail: String = "",
     val userAvatarUrl: String = "",
@@ -53,10 +58,20 @@ data class UserPrefs(
     val notifLoanReminders: Boolean = true,
     val appLockEnabled: Boolean = false,
     val appLockPin: String = "",
+    val appLockCredentialHash: String = "",
+    val appLockCredentialMode: String = "PIN",
+    val securityQuestionNicknameHash: String = "",
+    val securityQuestionFavPersonHash: String = "",
+    val securityQuestionFavPlaceHash: String = "",
+    val appLockFailedAttempts: Int = 0,
+    val appLockLockoutUntilMillis: Long = 0L,
+    val recoveryFailedAttempts: Int = 0,
+    val recoveryLockoutUntilMillis: Long = 0L,
     val biometricUnlockEnabled: Boolean = false,
     val homeSectionOrder: List<HomeSectionId> = HomeSectionId.entries,
     val hiddenHomeSections: Set<HomeSectionId> = emptySet(),
     val homeLayoutStyle: HomeLayoutStyle = HomeLayoutStyle.WALLET_STACK,
+    val accountOrder: List<Long> = emptyList(),
     val categoryOrderExpense: List<String> = emptyList(),
     val categoryOrderIncome: List<String> = emptyList(),
     val categoryOrderTransfer: List<String> = emptyList(),
@@ -69,6 +84,8 @@ data class UserPrefs(
     val notifDailyReminderEnabled: Boolean = true,
     val notifDailyReminderHour: Int = 21,
     val notifDailyReminderMinute: Int = 0,
+    val voiceAlertEnabled: Boolean = false,
+    val voiceAlertHonorific: VoiceAlertHonorific = VoiceAlertHonorific.SIR,
     val notifLoanDayBeforeEnabled: Boolean = true,
     val notifLoanReminderHour: Int = 10,
     val notifLoanReminderMinute: Int = 0,
@@ -90,6 +107,30 @@ data class UserPrefs(
     val secondaryCurrency: AppCurrency?
         get() = AppCurrency.fromCodeOrNull(secondaryCurrencyCode)
             ?.takeIf { it != mainCurrency }
+
+    fun monthlyBudgetFor(currencyCode: String): Double {
+        val normalized = AppCurrency.fromCode(currencyCode).code
+        val mapped = monthlyBudgetsByCurrency[normalized]
+        if (mapped != null) return mapped.coerceAtLeast(0.0)
+        return if (normalized == mainCurrency.code) monthlyBudget.coerceAtLeast(0.0) else 0.0
+    }
+
+    val hasAppCredentialConfigured: Boolean
+        get() = appLockEnabled && (
+            appLockCredentialHash.isNotBlank() ||
+                appLockPin.length >= 4
+            )
+
+    val isLegacyFourDigitPin: Boolean
+        get() = appLockCredentialHash.isBlank() && appLockPin.length == 4
+
+    val credentialModeEnum: AppCredentialMode
+        get() = AppCredentialMode.fromStorage(appLockCredentialMode)
+
+    val hasSecurityQuestionsConfigured: Boolean
+        get() = securityQuestionNicknameHash.isNotBlank() &&
+            securityQuestionFavPersonHash.isNotBlank() &&
+            securityQuestionFavPlaceHash.isNotBlank()
 
     val isLaunchLockActive: Boolean
         get() = appLockEnabled || biometricUnlockEnabled
@@ -121,6 +162,7 @@ class UserPreferencesRepository(private val context: Context) {
         val LANGUAGE = stringPreferencesKey("language_code")
         val IS_DARK_THEME = booleanPreferencesKey("is_dark_theme")
         val MONTHLY_BUDGET = doublePreferencesKey("monthly_budget")
+        val MONTHLY_BUDGETS_BY_CURRENCY = stringPreferencesKey("monthly_budgets_by_currency")
         val USER_NAME = stringPreferencesKey("user_name")
         val USER_EMAIL = stringPreferencesKey("user_email")
         val USER_AVATAR_URL = stringPreferencesKey("user_avatar_url")
@@ -139,10 +181,21 @@ class UserPreferencesRepository(private val context: Context) {
         val NOTIF_LOAN = booleanPreferencesKey("notif_loan_reminders")
         val APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
         val APP_LOCK_PIN = stringPreferencesKey("app_lock_pin")
+        val APP_LOCK_CREDENTIAL_HASH = stringPreferencesKey("app_lock_credential_hash")
+        val APP_LOCK_CREDENTIAL_MODE = stringPreferencesKey("app_lock_credential_mode")
+        val SECURITY_Q_NICKNAME_HASH = stringPreferencesKey("security_q_nickname_hash")
+        val SECURITY_Q_FAV_PERSON_HASH = stringPreferencesKey("security_q_fav_person_hash")
+        val SECURITY_Q_FAV_PLACE_HASH = stringPreferencesKey("security_q_fav_place_hash")
+        val APP_LOCK_FAILED_ATTEMPTS = intPreferencesKey("app_lock_failed_attempts")
+        val APP_LOCK_LOCKOUT_UNTIL = longPreferencesKey("app_lock_lockout_until_millis")
+        val RECOVERY_FAILED_ATTEMPTS = intPreferencesKey("recovery_failed_attempts")
+        val RECOVERY_LOCKOUT_UNTIL = longPreferencesKey("recovery_lockout_until_millis")
         val BIOMETRIC_UNLOCK_ENABLED = booleanPreferencesKey("biometric_unlock_enabled")
         val HOME_SECTION_ORDER = stringPreferencesKey("home_section_order")
+        val HOME_SECTION_ORDER_VERSION = intPreferencesKey("home_section_order_version")
         val HIDDEN_HOME_SECTIONS = stringPreferencesKey("hidden_home_sections")
         val HOME_LAYOUT_STYLE = stringPreferencesKey("home_layout_style")
+        val ACCOUNT_CARD_ORDER = stringPreferencesKey("account_card_order")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val COLOUR_THEME = stringPreferencesKey("colour_theme")
         val CATEGORY_ORDER_EXPENSE = stringPreferencesKey("category_order_expense")
@@ -157,6 +210,8 @@ class UserPreferencesRepository(private val context: Context) {
         val NOTIF_DAILY_ENABLED = booleanPreferencesKey("notif_daily_reminder_enabled")
         val NOTIF_DAILY_HOUR = intPreferencesKey("notif_daily_reminder_hour")
         val NOTIF_DAILY_MINUTE = intPreferencesKey("notif_daily_reminder_minute")
+        val VOICE_ALERT_ENABLED = booleanPreferencesKey("voice_alert_enabled")
+        val VOICE_ALERT_HONORIFIC = stringPreferencesKey("voice_alert_honorific")
         val NOTIF_LOAN_DAY_BEFORE = booleanPreferencesKey("notif_loan_day_before_enabled")
         val NOTIF_LOAN_HOUR = intPreferencesKey("notif_loan_reminder_hour")
         val NOTIF_LOAN_MINUTE = intPreferencesKey("notif_loan_reminder_minute")
@@ -178,14 +233,20 @@ class UserPreferencesRepository(private val context: Context) {
             runCatching { StartOfWeek.valueOf(name) }.getOrNull()
         } ?: StartOfWeek.SATURDAY
 
-        val orderedSections = prefs[Keys.HOME_SECTION_ORDER]
+        val orderVersion = prefs[Keys.HOME_SECTION_ORDER_VERSION] ?: 1
+        val rawOrderedSections = prefs[Keys.HOME_SECTION_ORDER]
             ?.split(",")
             ?.mapNotNull { runCatching { HomeSectionId.valueOf(it) }.getOrNull() }
             ?.let { list ->
                 val missing = HomeSectionId.entries.filterNot { it in list }
                 list + missing
             }
-            ?: HomeSectionId.entries
+        val orderedSections = when {
+            rawOrderedSections == null -> HomeSectionId.entries
+            orderVersion < HOME_SECTION_ORDER_SCHEMA_VERSION &&
+                rawOrderedSections == HomeSectionId.LEGACY_DEFAULT_ORDER -> HomeSectionId.entries
+            else -> rawOrderedSections
+        }
 
         val hiddenSections = prefs[Keys.HIDDEN_HOME_SECTIONS]
             ?.split(",")
@@ -217,6 +278,7 @@ class UserPreferencesRepository(private val context: Context) {
             themeMode = themeMode,
             colourTheme = colourTheme,
             monthlyBudget = prefs[Keys.MONTHLY_BUDGET] ?: 0.0,
+            monthlyBudgetsByCurrency = decodeCurrencyBudgets(prefs[Keys.MONTHLY_BUDGETS_BY_CURRENCY] ?: ""),
             userName = (prefs[Keys.USER_NAME] ?: "").let { stored ->
                 if (authMode == AuthMode.GUEST && stored == "Tahmid Hasan") "" else stored
             },
@@ -237,10 +299,24 @@ class UserPreferencesRepository(private val context: Context) {
             notifLoanReminders = prefs[Keys.NOTIF_LOAN] ?: true,
             appLockEnabled = prefs[Keys.APP_LOCK_ENABLED] ?: false,
             appLockPin = prefs[Keys.APP_LOCK_PIN] ?: "",
+            appLockCredentialHash = prefs[Keys.APP_LOCK_CREDENTIAL_HASH] ?: "",
+            appLockCredentialMode = prefs[Keys.APP_LOCK_CREDENTIAL_MODE] ?: AppCredentialMode.PIN.name,
+            securityQuestionNicknameHash = prefs[Keys.SECURITY_Q_NICKNAME_HASH] ?: "",
+            securityQuestionFavPersonHash = prefs[Keys.SECURITY_Q_FAV_PERSON_HASH] ?: "",
+            securityQuestionFavPlaceHash = prefs[Keys.SECURITY_Q_FAV_PLACE_HASH] ?: "",
+            appLockFailedAttempts = prefs[Keys.APP_LOCK_FAILED_ATTEMPTS] ?: 0,
+            appLockLockoutUntilMillis = prefs[Keys.APP_LOCK_LOCKOUT_UNTIL] ?: 0L,
+            recoveryFailedAttempts = prefs[Keys.RECOVERY_FAILED_ATTEMPTS] ?: 0,
+            recoveryLockoutUntilMillis = prefs[Keys.RECOVERY_LOCKOUT_UNTIL] ?: 0L,
             biometricUnlockEnabled = prefs[Keys.BIOMETRIC_UNLOCK_ENABLED] ?: false,
             homeSectionOrder = orderedSections,
             hiddenHomeSections = hiddenSections,
             homeLayoutStyle = homeLayoutStyle,
+            accountOrder = prefs[Keys.ACCOUNT_CARD_ORDER]
+                ?.split(",")
+                ?.mapNotNull { it.trim().toLongOrNull() }
+                ?.distinct()
+                ?: emptyList(),
             categoryOrderExpense = prefs[Keys.CATEGORY_ORDER_EXPENSE]
                 ?.split(",")
                 ?.filter { it.isNotBlank() }
@@ -270,6 +346,8 @@ class UserPreferencesRepository(private val context: Context) {
             notifDailyReminderEnabled = prefs[Keys.NOTIF_DAILY_ENABLED] ?: true,
             notifDailyReminderHour = (prefs[Keys.NOTIF_DAILY_HOUR] ?: 21).coerceIn(0, 23),
             notifDailyReminderMinute = (prefs[Keys.NOTIF_DAILY_MINUTE] ?: 0).coerceIn(0, 59),
+            voiceAlertEnabled = prefs[Keys.VOICE_ALERT_ENABLED] ?: false,
+            voiceAlertHonorific = VoiceAlertHonorific.fromCode(prefs[Keys.VOICE_ALERT_HONORIFIC]),
             notifLoanDayBeforeEnabled = prefs[Keys.NOTIF_LOAN_DAY_BEFORE] ?: true,
             notifLoanReminderHour = (prefs[Keys.NOTIF_LOAN_HOUR] ?: 10).coerceIn(0, 23),
             notifLoanReminderMinute = (prefs[Keys.NOTIF_LOAN_MINUTE] ?: 0).coerceIn(0, 59),
@@ -324,7 +402,49 @@ class UserPreferencesRepository(private val context: Context) {
     suspend fun updateProfileAndBudget(userName: String, monthlyBudget: Double) {
         context.dataStore.edit { prefs ->
             if (userName.isNotBlank()) prefs[Keys.USER_NAME] = userName.trim()
-            if (monthlyBudget > 0.0) prefs[Keys.MONTHLY_BUDGET] = monthlyBudget
+            if (monthlyBudget > 0.0) {
+                prefs[Keys.MONTHLY_BUDGET] = monthlyBudget
+                val mainCode = AppCurrency.fromCode(prefs[Keys.MAIN_CURRENCY_CODE]).code
+                val existing = decodeCurrencyBudgets(prefs[Keys.MONTHLY_BUDGETS_BY_CURRENCY] ?: "").toMutableMap()
+                existing[mainCode] = monthlyBudget
+                prefs[Keys.MONTHLY_BUDGETS_BY_CURRENCY] = encodeCurrencyBudgets(existing)
+            }
+        }
+    }
+
+    suspend fun updateProfileAndCurrencyBudgets(
+        userName: String,
+        budgetsByCurrency: Map<String, Double>
+    ) {
+        context.dataStore.edit { prefs ->
+            if (userName.isNotBlank()) prefs[Keys.USER_NAME] = userName.trim()
+            val merged = decodeCurrencyBudgets(prefs[Keys.MONTHLY_BUDGETS_BY_CURRENCY] ?: "").toMutableMap()
+            budgetsByCurrency.forEach { (rawCode, rawAmount) ->
+                if (rawAmount.isFinite()) {
+                    val code = AppCurrency.fromCode(rawCode).code
+                    merged[code] = rawAmount.coerceAtLeast(0.0)
+                }
+            }
+            prefs[Keys.MONTHLY_BUDGETS_BY_CURRENCY] = encodeCurrencyBudgets(merged)
+            val mainCode = AppCurrency.fromCode(prefs[Keys.MAIN_CURRENCY_CODE]).code
+            merged[mainCode]?.let { mainBudget ->
+                prefs[Keys.MONTHLY_BUDGET] = mainBudget.coerceAtLeast(0.0)
+            }
+        }
+    }
+
+    suspend fun updateCurrencyMonthlyBudget(currencyCode: String, budget: Double) {
+        if (!budget.isFinite()) return
+        val normalizedCode = AppCurrency.fromCode(currencyCode).code
+        val safeBudget = budget.coerceAtLeast(0.0)
+        context.dataStore.edit { prefs ->
+            val merged = decodeCurrencyBudgets(prefs[Keys.MONTHLY_BUDGETS_BY_CURRENCY] ?: "").toMutableMap()
+            merged[normalizedCode] = safeBudget
+            prefs[Keys.MONTHLY_BUDGETS_BY_CURRENCY] = encodeCurrencyBudgets(merged)
+            val mainCode = AppCurrency.fromCode(prefs[Keys.MAIN_CURRENCY_CODE]).code
+            if (normalizedCode == mainCode) {
+                prefs[Keys.MONTHLY_BUDGET] = safeBudget
+            }
         }
     }
 
@@ -419,7 +539,9 @@ class UserPreferencesRepository(private val context: Context) {
     suspend fun resetUserScopedPrefsForAccountSwitch() {
         context.dataStore.edit { prefs ->
             prefs[Keys.MONTHLY_BUDGET] = 0.0
+            prefs[Keys.MONTHLY_BUDGETS_BY_CURRENCY] = ""
             prefs[Keys.DEFAULT_ACCOUNT_ID] = 0L
+            prefs[Keys.ACCOUNT_CARD_ORDER] = ""
             prefs[Keys.NOTIFICATION_LOG_JSON] = ""
             prefs[Keys.DRIVE_PENDING_SYNC] = false
             prefs[Keys.DRIVE_FOLDER_LINKED] = false
@@ -513,7 +635,15 @@ class UserPreferencesRepository(private val context: Context) {
     suspend fun setMainCurrency(currencyCode: String) {
         val normalized = AppCurrency.fromCode(currencyCode).code
         context.dataStore.edit { prefs ->
+            val previousMain = AppCurrency.fromCode(prefs[Keys.MAIN_CURRENCY_CODE]).code
+            val budgets = decodeCurrencyBudgets(prefs[Keys.MONTHLY_BUDGETS_BY_CURRENCY] ?: "").toMutableMap()
+            val legacyMainBudget = prefs[Keys.MONTHLY_BUDGET] ?: 0.0
+            if (previousMain !in budgets && legacyMainBudget > 0.0) {
+                budgets[previousMain] = legacyMainBudget
+            }
             prefs[Keys.MAIN_CURRENCY_CODE] = normalized
+            prefs[Keys.MONTHLY_BUDGETS_BY_CURRENCY] = encodeCurrencyBudgets(budgets)
+            prefs[Keys.MONTHLY_BUDGET] = budgets[normalized] ?: 0.0
             // If user picked the same currency as secondary, clear secondary so they don't duplicate
             if (prefs[Keys.SECONDARY_CURRENCY_CODE]?.equals(normalized, ignoreCase = true) == true) {
                 prefs[Keys.SECONDARY_CURRENCY_CODE] = ""
@@ -560,6 +690,18 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setVoiceAlertEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.VOICE_ALERT_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setVoiceAlertHonorific(honorific: VoiceAlertHonorific) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.VOICE_ALERT_HONORIFIC] = honorific.code
+        }
+    }
+
     suspend fun setLoanDayBeforeEnabled(enabled: Boolean) {
         context.dataStore.edit { prefs ->
             prefs[Keys.NOTIF_LOAN_DAY_BEFORE] = enabled
@@ -603,7 +745,103 @@ class UserPreferencesRepository(private val context: Context) {
     suspend fun setAppLock(enabled: Boolean, pin: String) {
         context.dataStore.edit { prefs ->
             prefs[Keys.APP_LOCK_ENABLED] = enabled
-            if (pin.length == 4) prefs[Keys.APP_LOCK_PIN] = pin
+            if (enabled && pin.length in 4..AppPinSecurityManager.MAX_PIN_LENGTH && pin.all { it.isDigit() }) {
+                prefs[Keys.APP_LOCK_CREDENTIAL_HASH] = AppPinSecurityManager.hashSecret(pin)
+                prefs[Keys.APP_LOCK_CREDENTIAL_MODE] = AppCredentialMode.PIN.name
+                prefs[Keys.APP_LOCK_PIN] = ""
+                prefs[Keys.APP_LOCK_FAILED_ATTEMPTS] = 0
+                prefs[Keys.APP_LOCK_LOCKOUT_UNTIL] = 0L
+            }
+        }
+    }
+
+    suspend fun setupAppCredentialWithSecurityQuestions(
+        credential: String,
+        mode: AppCredentialMode,
+        childhoodNickname: String,
+        favouritePerson: String,
+        favouritePlace: String
+    ) {
+        require(AppPinSecurityManager.validateCredential(credential, mode)) {
+            "Invalid app PIN or password"
+        }
+        val credentialHash = AppPinSecurityManager.hashSecret(credential)
+        val q1Hash = AppPinSecurityManager.hashSecurityAnswer(childhoodNickname)
+        val q2Hash = AppPinSecurityManager.hashSecurityAnswer(favouritePerson)
+        val q3Hash = AppPinSecurityManager.hashSecurityAnswer(favouritePlace)
+
+        context.dataStore.edit { prefs ->
+            prefs[Keys.APP_LOCK_ENABLED] = true
+            prefs[Keys.APP_LOCK_PIN] = "" // Never store plaintext PIN
+            prefs[Keys.APP_LOCK_CREDENTIAL_HASH] = credentialHash
+            prefs[Keys.APP_LOCK_CREDENTIAL_MODE] = mode.name
+            prefs[Keys.SECURITY_Q_NICKNAME_HASH] = q1Hash
+            prefs[Keys.SECURITY_Q_FAV_PERSON_HASH] = q2Hash
+            prefs[Keys.SECURITY_Q_FAV_PLACE_HASH] = q3Hash
+            prefs[Keys.APP_LOCK_FAILED_ATTEMPTS] = 0
+            prefs[Keys.APP_LOCK_LOCKOUT_UNTIL] = 0L
+            prefs[Keys.RECOVERY_FAILED_ATTEMPTS] = 0
+            prefs[Keys.RECOVERY_LOCKOUT_UNTIL] = 0L
+        }
+    }
+
+    /**
+     * Resets the App PIN / Password after all 3 security questions have been verified.
+     * Preserves all financial records (wallets, transactions, budgets, goals, dues) untouched.
+     */
+    suspend fun resetAppCredentialAfterRecovery(
+        newCredential: String,
+        mode: AppCredentialMode
+    ) {
+        require(AppPinSecurityManager.validateCredential(newCredential, mode)) {
+            "Invalid replacement app PIN or password"
+        }
+        val credentialHash = AppPinSecurityManager.hashSecret(newCredential)
+        context.dataStore.edit { prefs ->
+            prefs[Keys.APP_LOCK_ENABLED] = true
+            prefs[Keys.APP_LOCK_PIN] = ""
+            prefs[Keys.APP_LOCK_CREDENTIAL_HASH] = credentialHash
+            prefs[Keys.APP_LOCK_CREDENTIAL_MODE] = mode.name
+            prefs[Keys.APP_LOCK_FAILED_ATTEMPTS] = 0
+            prefs[Keys.APP_LOCK_LOCKOUT_UNTIL] = 0L
+            prefs[Keys.RECOVERY_FAILED_ATTEMPTS] = 0
+            prefs[Keys.RECOVERY_LOCKOUT_UNTIL] = 0L
+        }
+    }
+
+    suspend fun recordAppLockFailedAttempt(nowMillis: Long = System.currentTimeMillis()) {
+        context.dataStore.edit { prefs ->
+            val prev = prefs[Keys.APP_LOCK_FAILED_ATTEMPTS] ?: 0
+            val update = AppPinSecurityManager.computeAppLockFailureCooldown(prev, nowMillis)
+            prefs[Keys.APP_LOCK_FAILED_ATTEMPTS] = update.failedAttempts
+            if (update.lockoutUntilMillis > 0L) {
+                prefs[Keys.APP_LOCK_LOCKOUT_UNTIL] = update.lockoutUntilMillis
+            }
+        }
+    }
+
+    suspend fun clearAppLockFailures() {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.APP_LOCK_FAILED_ATTEMPTS] = 0
+            prefs[Keys.APP_LOCK_LOCKOUT_UNTIL] = 0L
+        }
+    }
+
+    suspend fun recordRecoveryFailedAttempt(nowMillis: Long = System.currentTimeMillis()) {
+        context.dataStore.edit { prefs ->
+            val prev = prefs[Keys.RECOVERY_FAILED_ATTEMPTS] ?: 0
+            val update = AppPinSecurityManager.computeRecoveryFailureCooldown(prev, nowMillis)
+            prefs[Keys.RECOVERY_FAILED_ATTEMPTS] = update.failedAttempts
+            if (update.lockoutUntilMillis > 0L) {
+                prefs[Keys.RECOVERY_LOCKOUT_UNTIL] = update.lockoutUntilMillis
+            }
+        }
+    }
+
+    suspend fun clearRecoveryFailures() {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.RECOVERY_FAILED_ATTEMPTS] = 0
+            prefs[Keys.RECOVERY_LOCKOUT_UNTIL] = 0L
         }
     }
 
@@ -621,7 +859,14 @@ class UserPreferencesRepository(private val context: Context) {
         context.dataStore.edit { prefs ->
             prefs[Keys.HOME_LAYOUT_STYLE] = layoutStyle.name
             prefs[Keys.HOME_SECTION_ORDER] = order.joinToString(",") { it.name }
+            prefs[Keys.HOME_SECTION_ORDER_VERSION] = HOME_SECTION_ORDER_SCHEMA_VERSION
             prefs[Keys.HIDDEN_HOME_SECTIONS] = hidden.joinToString(",") { it.name }
+        }
+    }
+
+    suspend fun setAccountOrder(orderedIds: List<Long>) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.ACCOUNT_CARD_ORDER] = orderedIds.distinct().joinToString(",")
         }
     }
 
@@ -701,5 +946,39 @@ class UserPreferencesRepository(private val context: Context) {
             prefs.remove(Keys.DELETED_CATEGORY_IDS)
             prefs[Keys.CATEGORY_SORT_MODE] = CategorySortMode.DEFAULT.name
         }
+    }
+
+    private fun encodeCurrencyBudgets(map: Map<String, Double>): String {
+        if (map.isEmpty()) return ""
+        val obj = JSONObject()
+        map.entries
+            .sortedBy { it.key }
+            .forEach { (rawCode, amount) ->
+                if (amount.isFinite() && amount >= 0.0) {
+                    obj.put(AppCurrency.fromCode(rawCode).code, amount)
+                }
+            }
+        return obj.toString()
+    }
+
+    private fun decodeCurrencyBudgets(raw: String): Map<String, Double> {
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            val out = linkedMapOf<String, Double>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val value = obj.optDouble(key, Double.NaN)
+                if (value.isFinite() && value >= 0.0) {
+                    out[AppCurrency.fromCode(key).code] = value
+                }
+            }
+            out.toMap()
+        }.getOrDefault(emptyMap())
+    }
+
+    companion object {
+        private const val HOME_SECTION_ORDER_SCHEMA_VERSION = 2
     }
 }

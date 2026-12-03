@@ -3,6 +3,7 @@ package com.example.notifications
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.PowerManager
 import android.util.Log
 import com.example.data.local.AppDatabase
 import com.example.data.local.UserPreferencesRepository
@@ -36,6 +37,57 @@ class AmarHisabNotificationReceiver : BroadcastReceiver() {
                 val localTz = TimeZone.getDefault()
 
                 when (action) {
+                    AmarHisabNotificationManager.ACTION_VOICE_ALERT_REMINDER -> {
+                        if (prefs.voiceAlertEnabled && prefs.hasCompletedWelcome) {
+                            // Prefer foreground mediaPlayback service so Android never kills TTS
+                            // while locked or while another media app (YouTube/Facebook) is active.
+                            val startedService = VoiceAlertAlarmService.startScheduledDelivery(appContext)
+                            if (!startedService) {
+                                val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                                val wl = runCatching {
+                                    pm?.newWakeLock(
+                                        PowerManager.PARTIAL_WAKE_LOCK,
+                                        "amar_hisab:voice_alert_rx_wl"
+                                    )?.apply {
+                                        setReferenceCounted(false)
+                                        acquire(15_000L)
+                                    }
+                                }.getOrNull()
+                                try {
+                                    val outcome = AmarHisabNotificationManager.handleScheduledVoiceAlertTrigger(
+                                        context = appContext,
+                                        prefs = prefs,
+                                        loggedToday = false,
+                                        nowMillis = nowMillis,
+                                        timeZone = localTz
+                                    )
+                                    outcome.logEntry?.let { entry ->
+                                        prefsRepo.appendNotificationLogEntry(entry)
+                                    }
+                                } finally {
+                                    runCatching { if (wl?.isHeld == true) wl.release() }
+                                }
+                                val loans = db.loanDao().getAllLoansOnce()
+                                AmarHisabNotificationManager.scheduleAllReminders(
+                                    context = appContext,
+                                    prefs = prefs,
+                                    loans = loans,
+                                    nowMillis = nowMillis + 60_000L,
+                                    timeZone = localTz
+                                )
+                            }
+                        } else {
+                            val loans = db.loanDao().getAllLoansOnce()
+                            AmarHisabNotificationManager.scheduleAllReminders(
+                                context = appContext,
+                                prefs = prefs,
+                                loans = loans,
+                                nowMillis = nowMillis + 60_000L,
+                                timeZone = localTz
+                            )
+                        }
+                    }
+
                     AmarHisabNotificationManager.ACTION_DAILY_LOGGING_REMINDER -> {
                         if (prefs.notifDailyReminderEnabled && prefs.hasCompletedWelcome) {
                             val transactions = db.transactionDao().getAllTransactionsOnce()

@@ -13,6 +13,7 @@ import com.example.data.model.AccountType
 import com.example.data.model.ExpenseCategory
 import com.example.data.model.LoanType
 import com.example.data.model.TransactionType
+import com.example.data.model.TransferConversionCalculator
 import com.example.data.model.TransferNoteCodec
 import kotlinx.coroutines.flow.Flow
 
@@ -98,7 +99,9 @@ class FinanceRepository(val db: AppDatabase) {
         amount: Double,
         note: String,
         timestamp: Long = System.currentTimeMillis(),
-        conversionRate: Double = 1.0
+        conversionRate: Double = 1.0,
+        adjustmentPercent: Double = 0.0,
+        fixedAdjustmentAmount: Double = 0.0
     ): Boolean {
         if (amount <= 0.0 || !amount.isFinite() || fromAccountId == toAccountId) return false
         return db.withTransaction {
@@ -107,12 +110,15 @@ class FinanceRepository(val db: AppDatabase) {
             if (AccountBalanceGuard.isInsufficientForDeduction(fromAcc, amount)) {
                 return@withTransaction false
             }
-            val effectiveRate = if (fromAcc.currencyCode.equals(toAcc.currencyCode, ignoreCase = true)) {
-                1.0
-            } else {
-                conversionRate.takeIf { it > 0.0 } ?: 1.0
-            }
-            val creditedAmount = amount * effectiveRate
+            val breakdown = TransferConversionCalculator.calculate(
+                sourceAmount = amount,
+                sourceCurrencyCode = fromAcc.currencyCode,
+                destCurrencyCode = toAcc.currencyCode,
+                exchangeRate = conversionRate,
+                adjustmentPercent = adjustmentPercent,
+                fixedAdjustmentAmount = fixedAdjustmentAmount
+            )
+            val creditedAmount = breakdown.finalCreditedAmount
 
             val updatedFromBalance = if (fromAcc.type == AccountType.CREDIT_CARD) {
                 AccountBalanceGuard.clampNonNegative(fromAcc.balance + amount)
@@ -139,8 +145,10 @@ class FinanceRepository(val db: AppDatabase) {
                 userNote = note,
                 sourceCurrencyCode = fromAcc.currencyCode,
                 destCurrencyCode = toAcc.currencyCode,
-                exchangeRate = effectiveRate,
-                receivedAmount = creditedAmount
+                exchangeRate = breakdown.exchangeRate,
+                receivedAmount = breakdown.finalCreditedAmount,
+                adjustmentPercent = breakdown.adjustmentPercent,
+                fixedAdjustmentAmount = breakdown.fixedAdjustmentAmount
             )
 
             transactionDao.insertTransaction(
@@ -183,7 +191,7 @@ class FinanceRepository(val db: AppDatabase) {
                 val dest = accountDao.getAccountById(tx.toAccountId)
                 if (dest != null) {
                     val parsedTransfer = TransferNoteCodec.parse(tx, dest)
-                    val destReversalAmount = if (parsedTransfer != null && parsedTransfer.isCrossCurrency && parsedTransfer.isRecordedRate) {
+                    val destReversalAmount = if (parsedTransfer != null && parsedTransfer.isRecordedRate) {
                         parsedTransfer.receivedAmount
                     } else {
                         tx.amount
@@ -200,50 +208,269 @@ class FinanceRepository(val db: AppDatabase) {
         }
     }
 
+    suspend fun updateTransaction(
+        transactionId: Long,
+        title: String,
+        amount: Double,
+        type: TransactionType,
+        category: ExpenseCategory,
+        subcategory: String = "",
+        accountId: Long,
+        note: String = "",
+        timestamp: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (amount <= 0.0 || !amount.isFinite() || type == TransactionType.TRANSFER) return false
+        return db.withTransaction {
+            val oldTx = transactionDao.getTransactionById(transactionId) ?: return@withTransaction false
+            val workingAccounts = linkedMapOf<Long, AccountEntity>()
+
+            suspend fun loadAccount(id: Long): AccountEntity? {
+                return workingAccounts[id] ?: accountDao.getAccountById(id)?.also {
+                    workingAccounts[id] = it
+                }
+            }
+
+            // 1. Reverse previous transaction's balance effect in memory
+            loadAccount(oldTx.accountId)?.let { oldSource ->
+                val restored = when (oldTx.type) {
+                    TransactionType.EXPENSE, TransactionType.TRANSFER ->
+                        if (oldSource.type == AccountType.CREDIT_CARD) AccountBalanceGuard.deductOrZero(oldSource.balance, oldTx.amount)
+                        else AccountBalanceGuard.clampNonNegative(AccountBalanceGuard.clampNonNegative(oldSource.balance) + oldTx.amount)
+                    TransactionType.INCOME ->
+                        if (oldSource.type == AccountType.CREDIT_CARD) AccountBalanceGuard.clampNonNegative(oldSource.balance + oldTx.amount)
+                        else AccountBalanceGuard.deductOrZero(oldSource.balance, oldTx.amount)
+                }
+                workingAccounts[oldSource.id] = oldSource.copy(balance = restored)
+            }
+            if (oldTx.type == TransactionType.TRANSFER && oldTx.toAccountId != null) {
+                loadAccount(oldTx.toAccountId)?.let { oldDest ->
+                    val parsedOld = TransferNoteCodec.parse(oldTx, oldDest)
+                    val destReversalAmount = if (parsedOld != null && parsedOld.isRecordedRate) {
+                        parsedOld.receivedAmount
+                    } else {
+                        oldTx.amount
+                    }
+                    val restoredDest = if (oldDest.type == AccountType.CREDIT_CARD) {
+                        AccountBalanceGuard.clampNonNegative(oldDest.balance + destReversalAmount)
+                    } else {
+                        AccountBalanceGuard.deductOrZero(oldDest.balance, destReversalAmount)
+                    }
+                    workingAccounts[oldDest.id] = oldDest.copy(balance = restoredDest)
+                }
+            }
+
+            // 2. Validate & apply new transaction effect against restored balances
+            val targetAcc = loadAccount(accountId) ?: return@withTransaction false
+            if (type == TransactionType.EXPENSE &&
+                AccountBalanceGuard.isInsufficientForDeduction(targetAcc, amount)
+            ) {
+                return@withTransaction false
+            }
+
+            val updatedBalance = when {
+                targetAcc.type == AccountType.CREDIT_CARD && type == TransactionType.EXPENSE ->
+                    AccountBalanceGuard.clampNonNegative(targetAcc.balance + amount)
+                targetAcc.type == AccountType.CREDIT_CARD && type == TransactionType.INCOME ->
+                    AccountBalanceGuard.deductOrZero(targetAcc.balance, amount)
+                type == TransactionType.EXPENSE ->
+                    AccountBalanceGuard.deductOrZero(targetAcc.balance, amount)
+                type == TransactionType.INCOME ->
+                    AccountBalanceGuard.clampNonNegative(AccountBalanceGuard.clampNonNegative(targetAcc.balance) + amount)
+                else -> AccountBalanceGuard.clampNonNegative(targetAcc.balance)
+            }
+            workingAccounts[targetAcc.id] = targetAcc.copy(balance = updatedBalance)
+
+            // 3. Commit updated accounts and transaction row atomically
+            workingAccounts.values.forEach { accountDao.updateAccount(it) }
+            transactionDao.updateTransaction(
+                oldTx.copy(
+                    title = title.trim(),
+                    amount = amount,
+                    type = type,
+                    category = category,
+                    subcategory = subcategory.trim(),
+                    accountId = accountId,
+                    toAccountId = null,
+                    note = note.trim(),
+                    timestamp = timestamp,
+                    currencyCode = targetAcc.currencyCode
+                )
+            )
+            true
+        }
+    }
+
+    suspend fun updateTransferTransaction(
+        transactionId: Long,
+        fromAccountId: Long,
+        toAccountId: Long,
+        amount: Double,
+        note: String,
+        timestamp: Long = System.currentTimeMillis(),
+        conversionRate: Double = 1.0,
+        adjustmentPercent: Double = 0.0,
+        fixedAdjustmentAmount: Double = 0.0
+    ): Boolean {
+        if (amount <= 0.0 || !amount.isFinite() || fromAccountId == toAccountId) return false
+        return db.withTransaction {
+            val oldTx = transactionDao.getTransactionById(transactionId) ?: return@withTransaction false
+            val workingAccounts = linkedMapOf<Long, AccountEntity>()
+
+            suspend fun loadAccount(id: Long): AccountEntity? {
+                return workingAccounts[id] ?: accountDao.getAccountById(id)?.also {
+                    workingAccounts[id] = it
+                }
+            }
+
+            // 1. Reverse previous transaction's balance effect in memory
+            loadAccount(oldTx.accountId)?.let { oldSource ->
+                val restored = when (oldTx.type) {
+                    TransactionType.EXPENSE, TransactionType.TRANSFER ->
+                        if (oldSource.type == AccountType.CREDIT_CARD) AccountBalanceGuard.deductOrZero(oldSource.balance, oldTx.amount)
+                        else AccountBalanceGuard.clampNonNegative(AccountBalanceGuard.clampNonNegative(oldSource.balance) + oldTx.amount)
+                    TransactionType.INCOME ->
+                        if (oldSource.type == AccountType.CREDIT_CARD) AccountBalanceGuard.clampNonNegative(oldSource.balance + oldTx.amount)
+                        else AccountBalanceGuard.deductOrZero(oldSource.balance, oldTx.amount)
+                }
+                workingAccounts[oldSource.id] = oldSource.copy(balance = restored)
+            }
+            if (oldTx.type == TransactionType.TRANSFER && oldTx.toAccountId != null) {
+                loadAccount(oldTx.toAccountId)?.let { oldDest ->
+                    val parsedOld = TransferNoteCodec.parse(oldTx, oldDest)
+                    val destReversalAmount = if (parsedOld != null && parsedOld.isRecordedRate) {
+                        parsedOld.receivedAmount
+                    } else {
+                        oldTx.amount
+                    }
+                    val restoredDest = if (oldDest.type == AccountType.CREDIT_CARD) {
+                        AccountBalanceGuard.clampNonNegative(oldDest.balance + destReversalAmount)
+                    } else {
+                        AccountBalanceGuard.deductOrZero(oldDest.balance, destReversalAmount)
+                    }
+                    workingAccounts[oldDest.id] = oldDest.copy(balance = restoredDest)
+                }
+            }
+
+            // 2. Validate & apply updated transfer
+            val fromAcc = loadAccount(fromAccountId) ?: return@withTransaction false
+            val toAcc = loadAccount(toAccountId) ?: return@withTransaction false
+            if (AccountBalanceGuard.isInsufficientForDeduction(fromAcc, amount)) {
+                return@withTransaction false
+            }
+
+            val breakdown = TransferConversionCalculator.calculate(
+                sourceAmount = amount,
+                sourceCurrencyCode = fromAcc.currencyCode,
+                destCurrencyCode = toAcc.currencyCode,
+                exchangeRate = conversionRate,
+                adjustmentPercent = adjustmentPercent,
+                fixedAdjustmentAmount = fixedAdjustmentAmount
+            )
+            val creditedAmount = breakdown.finalCreditedAmount
+
+            val updatedFromBalance = if (fromAcc.type == AccountType.CREDIT_CARD) {
+                AccountBalanceGuard.clampNonNegative(fromAcc.balance + amount)
+            } else {
+                AccountBalanceGuard.deductOrZero(fromAcc.balance, amount)
+            }
+            val updatedToBalance = if (toAcc.type == AccountType.CREDIT_CARD) {
+                AccountBalanceGuard.deductOrZero(toAcc.balance, creditedAmount)
+            } else {
+                AccountBalanceGuard.clampNonNegative(AccountBalanceGuard.clampNonNegative(toAcc.balance) + creditedAmount)
+            }
+            workingAccounts[fromAcc.id] = fromAcc.copy(balance = updatedFromBalance)
+            workingAccounts[toAcc.id] = toAcc.copy(balance = updatedToBalance)
+
+            val allAccounts = accountDao.getAllAccountsOnce()
+            val routeTitle = AccountNameResolver.formatTransferRouteTitle(
+                fromAccount = fromAcc,
+                toAccount = toAcc,
+                allAccounts = allAccounts
+            )
+            val transferNote = TransferNoteCodec.encode(
+                userNote = note,
+                sourceCurrencyCode = fromAcc.currencyCode,
+                destCurrencyCode = toAcc.currencyCode,
+                exchangeRate = breakdown.exchangeRate,
+                receivedAmount = breakdown.finalCreditedAmount,
+                adjustmentPercent = breakdown.adjustmentPercent,
+                fixedAdjustmentAmount = breakdown.fixedAdjustmentAmount
+            )
+
+            // 3. Commit atomically
+            workingAccounts.values.forEach { accountDao.updateAccount(it) }
+            transactionDao.updateTransaction(
+                oldTx.copy(
+                    title = routeTitle,
+                    amount = amount,
+                    type = TransactionType.TRANSFER,
+                    category = ExpenseCategory.TRANSFER,
+                    subcategory = "Wallet Transfer",
+                    accountId = fromAccountId,
+                    toAccountId = toAccountId,
+                    note = transferNote,
+                    timestamp = timestamp,
+                    currencyCode = fromAcc.currencyCode
+                )
+            )
+            true
+        }
+    }
+
     suspend fun addSavingsGoal(
         name: String,
         targetAmount: Double,
         dueDateMillis: Long?,
-        colorArgb: Long
+        colorArgb: Long,
+        currencyCode: String = "BDT"
     ) {
         if (name.isBlank() || targetAmount <= 0.0) return
+        val normalizedCurrency = com.example.data.model.AppCurrency.fromCode(currencyCode).code
         goalDao.insertGoal(
             SavingsGoalEntity(
                 name = name.trim(),
                 targetAmount = targetAmount,
                 savedAmount = 0.0,
                 dueDateMillis = dueDateMillis,
-                colorArgb = colorArgb
+                colorArgb = colorArgb,
+                currencyCode = normalizedCurrency
             )
         )
     }
 
-    suspend fun fundGoalFromWallet(goal: SavingsGoalEntity, amount: Double, walletId: Long): Boolean {
+    suspend fun fundGoalFromWallet(
+        goal: SavingsGoalEntity,
+        amount: Double,
+        walletId: Long,
+        conversionRate: Double = 1.0
+    ): Boolean {
         if (amount <= 0.0 || !amount.isFinite()) return false
+        val safeRate = if (conversionRate.isFinite() && conversionRate > 0.0) conversionRate else 1.0
+        val walletDebitAmount = amount * safeRate
         return db.withTransaction {
             val account = accountDao.getAccountById(walletId) ?: return@withTransaction false
-            if (AccountBalanceGuard.isInsufficientForDeduction(account, amount)) {
+            if (AccountBalanceGuard.isInsufficientForDeduction(account, walletDebitAmount)) {
                 return@withTransaction false
             }
             val newSaved = (goal.savedAmount + amount).coerceAtMost(goal.targetAmount)
             goalDao.updateGoal(goal.copy(savedAmount = newSaved))
 
             val updatedBalance = if (account.type == AccountType.CREDIT_CARD) {
-                AccountBalanceGuard.clampNonNegative(account.balance + amount)
+                AccountBalanceGuard.clampNonNegative(account.balance + walletDebitAmount)
             } else {
-                AccountBalanceGuard.deductOrZero(account.balance, amount)
+                AccountBalanceGuard.deductOrZero(account.balance, walletDebitAmount)
             }
             accountDao.updateAccount(account.copy(balance = updatedBalance))
 
             transactionDao.insertTransaction(
                 TransactionEntity(
                     title = "Goal: ${goal.name}",
-                    amount = amount,
+                    amount = walletDebitAmount,
                     type = TransactionType.EXPENSE,
                     category = ExpenseCategory.OTHER,
                     subcategory = "Savings Contribution",
                     accountId = walletId,
-                    note = "Funded savings goal from ${account.name}",
+                    note = "Funded savings goal (${goal.currencyCode}) from ${account.name}",
                     currencyCode = account.currencyCode
                 )
             )
@@ -361,12 +588,21 @@ class FinanceRepository(val db: AppDatabase) {
 
     suspend fun deleteLoan(loanId: Long) = loanDao.deleteLoanById(loanId)
 
-    suspend fun upsertCategoryBudget(category: ExpenseCategory, limitAmount: Double) {
-        if (limitAmount <= 0.0) return
+    suspend fun upsertCategoryBudget(
+        category: ExpenseCategory,
+        limitAmount: Double,
+        currencyCode: String? = null
+    ) {
+        if (!limitAmount.isFinite() || limitAmount < 0.0) return
+        val key = if (currencyCode.isNullOrBlank()) {
+            category.name
+        } else {
+            com.example.data.model.CategoryBudgetKeyCodec.encode(category, currencyCode)
+        }
         categoryBudgetDao.upsertCategoryBudget(
             CategoryBudgetEntity(
-                categoryName = category.name,
-                limitAmount = limitAmount
+                categoryName = key,
+                limitAmount = limitAmount.coerceAtLeast(0.0)
             )
         )
     }

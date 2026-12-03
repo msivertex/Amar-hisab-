@@ -57,6 +57,9 @@ import com.example.data.model.AppThemeMode
 import com.example.data.model.AuthMode
 import com.example.data.model.CategorySortMode
 import com.example.data.model.CategorySpend
+import com.example.data.model.CurrencyBudgetSummary
+import com.example.data.model.CurrencyNetWorthSummary
+import com.example.data.model.CurrencyStreakSummary
 import com.example.data.model.DailyTrendPoint
 import com.example.data.model.ExpenseCategory
 import com.example.data.model.HomeLayoutStyle
@@ -64,6 +67,7 @@ import com.example.data.model.HomeSectionId
 import com.example.data.model.InsightTimeFilter
 import com.example.data.model.LoanType
 import com.example.data.model.ManagedCategoryItem
+import com.example.data.model.MultiCurrencyBudgetStreakCalculator
 import com.example.data.model.NetWorthSummary
 import com.example.data.model.ReceiptScanResult
 import com.example.data.model.SearchGroundingResult
@@ -89,6 +93,9 @@ import com.example.notifications.NotificationActionRoute
 import com.example.notifications.NotificationCategory
 import com.example.notifications.NotificationLogItem
 import com.example.notifications.NotificationTimeCalculator
+import com.example.notifications.VoiceAlertHonorific
+import com.example.notifications.VoiceAlertScriptBuilder
+import com.example.notifications.VoiceAlertSpeaker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -127,7 +134,13 @@ data class AnalyticsSnapshot(
     val savingsRatePercent: Int? = null,
     val topCategory: CategorySpend? = null,
     val transactionCount: Int = 0,
-    val incomeBreakdown: List<CategorySpend> = emptyList()
+    val incomeBreakdown: List<CategorySpend> = emptyList(),
+    val investmentProfitInPeriod: Double = 0.0,
+    val investmentProfitByCurrencyInPeriod: Map<String, Double> = emptyMap(),
+    val capitalAllocatedInPeriod: Double = 0.0,
+    val totalInvestedCapital: Double = 0.0,
+    val cumulativeInvestmentProfit: Double = 0.0,
+    val cumulativeInvestmentProfitByCurrency: Map<String, Double> = emptyMap()
 )
 
 data class MainUiState(
@@ -140,6 +153,10 @@ data class MainUiState(
     val categoryBudgets: List<CategoryBudgetEntity> = emptyList(),
     val totalLiquidBalance: Double = 0.0,
     val liquidBalancesByCurrency: Map<String, Double> = emptyMap(),
+    val totalInvestedCapital: Double = 0.0,
+    val investedBalancesByCurrency: Map<String, Double> = emptyMap(),
+    val investmentProfitByAccountId: Map<Long, Double> = emptyMap(),
+    val totalInvestmentProfit: Double = 0.0,
     val netWorth: NetWorthSummary = NetWorthSummary(),
     val spentThisMonth: Double = 0.0,
     val incomeThisMonth: Double = 0.0,
@@ -147,6 +164,11 @@ data class MainUiState(
     val todaySpend: Double = 0.0,
     val streakDays: Int = 0,
     val topCategories: List<CategorySpend> = emptyList(),
+    val activeCurrencyCodes: List<String> = emptyList(),
+    val currencyBudgetSummaries: List<CurrencyBudgetSummary> = emptyList(),
+    val currencyStreakSummaries: List<CurrencyStreakSummary> = emptyList(),
+    val currencyNetWorthSummaries: List<CurrencyNetWorthSummary> = emptyList(),
+    val categorySpentByCurrency: Map<String, Map<ExpenseCategory, Double>> = emptyMap(),
     val categorySpentMap: Map<ExpenseCategory, Double> = emptyMap(),
     val smartAlerts: List<SmartAlert> = emptyList(),
     val selectedTab: AppTab = AppTab.HOME,
@@ -335,6 +357,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     private val _pendingDashboardLayout = MutableStateFlow<PendingDashboardLayout?>(null)
+    private val _pendingAccountOrder = MutableStateFlow<List<Long>?>(null)
 
     private val screenNavFlow = combine(
         _selectedTab,
@@ -386,22 +409,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         RuntimeOverlayState(timeCtx, snapshot, dismissed)
     }
 
-    val uiState: StateFlow<MainUiState> = combine(
+    private val effectivePrefsFlow = combine(
         prefsRepo.userPrefs,
         _pendingDashboardLayout,
-        dbFlow,
-        navAndFilterFlow,
-        timeAndMarketFlow
-    ) { prefs, pendingLayout, dbData, nav, runtime ->
-        val effectivePrefs = if (pendingLayout != null) {
-            prefs.copy(
+        _pendingAccountOrder
+    ) { prefs, pendingLayout, pendingAccountOrder ->
+        var resolved = prefs
+        if (pendingLayout != null) {
+            resolved = resolved.copy(
                 homeLayoutStyle = pendingLayout.layoutStyle,
                 homeSectionOrder = pendingLayout.order,
                 hiddenHomeSections = pendingLayout.hidden
             )
-        } else {
-            prefs
         }
+        if (pendingAccountOrder != null) {
+            resolved = resolved.copy(accountOrder = pendingAccountOrder)
+        }
+        resolved
+    }
+
+    val uiState: StateFlow<MainUiState> = combine(
+        effectivePrefsFlow,
+        dbFlow,
+        navAndFilterFlow,
+        timeAndMarketFlow
+    ) { effectivePrefs, dbData, nav, runtime ->
         buildMainUiState(
             prefs = effectivePrefs,
             dbData = dbData,
@@ -475,6 +507,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         old.first.notifDailyReminderEnabled == new.first.notifDailyReminderEnabled &&
                         old.first.notifDailyReminderHour == new.first.notifDailyReminderHour &&
                         old.first.notifDailyReminderMinute == new.first.notifDailyReminderMinute &&
+                        old.first.voiceAlertEnabled == new.first.voiceAlertEnabled &&
+                        old.first.voiceAlertHonorific == new.first.voiceAlertHonorific &&
                         old.first.notifLoanReminders == new.first.notifLoanReminders &&
                         old.first.notifLoanDayBeforeEnabled == new.first.notifLoanDayBeforeEnabled &&
                         old.first.notifLoanReminderHour == new.first.notifLoanReminderHour &&
@@ -620,6 +654,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateProfileAndBudget(name: String, budget: Double) = viewModelScope.launch {
         prefsRepo.updateProfileAndBudget(name, budget)
+        scheduleCentralFirestoreSync()
+    }
+
+    fun updateProfileAndCurrencyBudgets(
+        name: String,
+        budgetsByCurrency: Map<String, Double>
+    ) = viewModelScope.launch {
+        prefsRepo.updateProfileAndCurrencyBudgets(name, budgetsByCurrency)
+        scheduleCentralFirestoreSync()
+    }
+
+    fun updateCurrencyMonthlyBudget(currencyCode: String, budget: Double) = viewModelScope.launch {
+        prefsRepo.updateCurrencyMonthlyBudget(currencyCode, budget)
         scheduleCentralFirestoreSync()
     }
 
@@ -1357,6 +1404,90 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         prefsRepo.setHighSpendAlertConfig(enabled)
     }
 
+    private val voiceAlertSpeakInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    fun setVoiceAlertEnabled(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.setVoiceAlertEnabled(enabled)
+        val appContext = getApplication<Application>()
+        val tz = systemClockMonitor.timeContext.value.timeZone
+        runCatching {
+            if (enabled) {
+                AmarHisabNotificationManager.syncVoiceAlertSchedule(
+                    context = appContext,
+                    prefs = uiState.value.prefs.copy(voiceAlertEnabled = true),
+                    nowMillis = System.currentTimeMillis(),
+                    timeZone = tz
+                )
+            } else {
+                AmarHisabNotificationManager.cancelVoiceAlertSchedule(appContext)
+            }
+        }.onFailure { e ->
+            Log.w(TAG, "Immediate voice alert schedule sync failed", e)
+        }
+    }
+
+    fun setVoiceAlertHonorific(honorific: VoiceAlertHonorific) = viewModelScope.launch {
+        prefsRepo.setVoiceAlertHonorific(honorific)
+        val currentPrefs = uiState.value.prefs
+        if (currentPrefs.voiceAlertEnabled) {
+            runCatching {
+                AmarHisabNotificationManager.syncVoiceAlertSchedule(
+                    context = getApplication(),
+                    prefs = currentPrefs.copy(voiceAlertHonorific = honorific),
+                    nowMillis = System.currentTimeMillis(),
+                    timeZone = systemClockMonitor.timeContext.value.timeZone
+                )
+            }
+        }
+    }
+
+    fun onNotificationPermissionUpdated(granted: Boolean) = viewModelScope.launch {
+        if (!granted) return@launch
+        val state = uiState.value
+        runCatching {
+            AmarHisabNotificationManager.ensureChannels(getApplication(), state.prefs.language)
+            AmarHisabNotificationManager.scheduleAllReminders(
+                context = getApplication(),
+                prefs = state.prefs,
+                loans = state.loans,
+                nowMillis = System.currentTimeMillis(),
+                timeZone = systemClockMonitor.timeContext.value.timeZone
+            )
+        }.onFailure { e ->
+            Log.w(TAG, "Resync after notification permission update skipped", e)
+        }
+    }
+
+    /**
+     * Speaks any queued deferred Voice Alert (or a missed due scheduled alert whose trigger time
+     * has already passed) once the device and app are unlocked, then clears the queue so it never
+     * repeats endlessly. Never fires early before the scheduled alarm time.
+     */
+    fun triggerInAppVoiceAlertIfDue(forceSpeakPending: Boolean = false) = viewModelScope.launch(Dispatchers.IO) {
+        val state = uiState.value
+        val prefs = state.prefs
+        val appContext = getApplication<Application>()
+        if (!prefs.voiceAlertEnabled || !prefs.hasCompletedWelcome) {
+            AmarHisabNotificationManager.clearPendingVoiceAlert(appContext)
+            return@launch
+        }
+        if (VoiceAlertSpeaker.isDeviceLocked(appContext)) return@launch
+        if (!voiceAlertSpeakInFlight.compareAndSet(false, true)) return@launch
+
+        try {
+            val nowMillis = System.currentTimeMillis()
+            val tz = systemClockMonitor.timeContext.value.timeZone
+            AmarHisabNotificationManager.deliverPendingVoiceAlertIfReady(
+                context = appContext,
+                prefs = prefs,
+                nowMillis = nowMillis,
+                timeZone = tz
+            )
+        } finally {
+            voiceAlertSpeakInFlight.set(false)
+        }
+    }
+
     fun clearNotificationHistory() = viewModelScope.launch {
         val currentSignatures = uiState.value.smartAlerts.map { alertSignature(it) }
         if (currentSignatures.isNotEmpty()) {
@@ -1374,6 +1505,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else if (!uiState.value.prefs.biometricUnlockEnabled) {
             _isAppUnlocked.value = true
         }
+    }
+
+    fun setupAppCredentialWithSecurityQuestions(
+        credential: String,
+        mode: com.example.core.AppCredentialMode,
+        childhoodNickname: String,
+        favouritePerson: String,
+        favouritePlace: String
+    ) = viewModelScope.launch {
+        prefsRepo.setupAppCredentialWithSecurityQuestions(
+            credential = credential,
+            mode = mode,
+            childhoodNickname = childhoodNickname,
+            favouritePerson = favouritePerson,
+            favouritePlace = favouritePlace
+        )
+        _isAppUnlocked.value = true
+    }
+
+    fun resetAppCredentialAfterRecovery(
+        newCredential: String,
+        mode: com.example.core.AppCredentialMode
+    ) = viewModelScope.launch {
+        prefsRepo.resetAppCredentialAfterRecovery(newCredential, mode)
+        _isAppUnlocked.value = true
+    }
+
+    fun recordAppLockFailedAttempt() = viewModelScope.launch {
+        prefsRepo.recordAppLockFailedAttempt()
+    }
+
+    fun clearAppLockFailures() = viewModelScope.launch {
+        prefsRepo.clearAppLockFailures()
+    }
+
+    fun recordRecoveryFailedAttempt() = viewModelScope.launch {
+        prefsRepo.recordRecoveryFailedAttempt()
+    }
+
+    fun clearRecoveryFailures() = viewModelScope.launch {
+        prefsRepo.clearRecoveryFailures()
     }
 
     fun setBiometricUnlock(enabled: Boolean) = viewModelScope.launch {
@@ -1460,7 +1632,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteAccount(accountId: Long) = viewModelScope.launch {
         repository.deleteAccount(accountId)
+        val currentOrder = uiState.value.prefs.accountOrder
+        if (accountId in currentOrder) {
+            val pruned = currentOrder.filterNot { it == accountId }
+            _pendingAccountOrder.value = pruned
+            prefsRepo.setAccountOrder(pruned)
+            _pendingAccountOrder.value = null
+        }
         viewModelScope.launch(Dispatchers.IO) { firestoreRepo.deleteAccountDoc(accountId) }
+    }
+
+    fun updateAccountOrder(orderedIds: List<Long>) = viewModelScope.launch {
+        val clean = orderedIds.distinct()
+        _pendingAccountOrder.value = clean
+        try {
+            prefsRepo.setAccountOrder(clean)
+        } finally {
+            if (_pendingAccountOrder.value == clean) {
+                _pendingAccountOrder.value = null
+            }
+        }
     }
 
     fun addTransaction(
@@ -1544,7 +1735,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         amount: Double,
         note: String,
         timestamp: Long = System.currentTimeMillis(),
-        customConversionRate: Double? = null
+        customConversionRate: Double? = null,
+        adjustmentPercent: Double = 0.0,
+        fixedAdjustmentAmount: Double = 0.0
     ) = viewModelScope.launch {
         val currentAccounts = uiState.value.accounts
         val fromCode = currentAccounts.firstOrNull { it.id == fromAccountId }?.currencyCode ?: "BDT"
@@ -1561,7 +1754,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             amount = amount,
             note = note,
             timestamp = timestamp,
-            conversionRate = conversionRate
+            conversionRate = conversionRate,
+            adjustmentPercent = adjustmentPercent,
+            fixedAdjustmentAmount = fixedAdjustmentAmount
         )
         if (!transferred) return@launch
         scheduleCentralFirestoreSync()
@@ -1573,15 +1768,87 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         scheduleCentralFirestoreSync()
     }
 
-    fun addSavingsGoal(name: String, target: Double, dueDateMillis: Long?, colorArgb: Long) =
-        viewModelScope.launch {
-            repository.addSavingsGoal(name, target, dueDateMillis, colorArgb)
-            scheduleCentralFirestoreSync()
+    fun updateTransaction(
+        transactionId: Long,
+        title: String,
+        amount: Double,
+        type: TransactionType,
+        category: ExpenseCategory,
+        accountId: Long,
+        subcategory: String = "",
+        note: String = "",
+        timestamp: Long = System.currentTimeMillis()
+    ) = viewModelScope.launch {
+        val updated = repository.updateTransaction(
+            transactionId = transactionId,
+            title = title,
+            amount = amount,
+            type = type,
+            category = category,
+            subcategory = subcategory,
+            accountId = accountId,
+            note = note,
+            timestamp = timestamp
+        )
+        if (!updated) return@launch
+        scheduleCentralFirestoreSync()
+    }
+
+    fun updateTransferTransaction(
+        transactionId: Long,
+        fromAccountId: Long,
+        toAccountId: Long,
+        amount: Double,
+        note: String,
+        timestamp: Long = System.currentTimeMillis(),
+        customConversionRate: Double? = null,
+        adjustmentPercent: Double = 0.0,
+        fixedAdjustmentAmount: Double = 0.0
+    ) = viewModelScope.launch {
+        val currentAccounts = uiState.value.accounts
+        val fromCode = currentAccounts.firstOrNull { it.id == fromAccountId }?.currencyCode ?: "BDT"
+        val toCode = currentAccounts.firstOrNull { it.id == toAccountId }?.currencyCode ?: fromCode
+        val conversionRate = if (fromCode.equals(toCode, ignoreCase = true)) {
+            1.0
+        } else {
+            customConversionRate?.takeIf { it > 0.0 && it.isFinite() }
+                ?: marketSyncState.value.snapshot.convertCurrencyCode(1.0, fromCode, toCode)
         }
+        val updated = repository.updateTransferTransaction(
+            transactionId = transactionId,
+            fromAccountId = fromAccountId,
+            toAccountId = toAccountId,
+            amount = amount,
+            note = note,
+            timestamp = timestamp,
+            conversionRate = conversionRate,
+            adjustmentPercent = adjustmentPercent,
+            fixedAdjustmentAmount = fixedAdjustmentAmount
+        )
+        if (!updated) return@launch
+        scheduleCentralFirestoreSync()
+    }
+
+    fun addSavingsGoal(
+        name: String,
+        target: Double,
+        dueDateMillis: Long?,
+        colorArgb: Long,
+        currencyCode: String = uiState.value.prefs.mainCurrencyCode
+    ) = viewModelScope.launch {
+        repository.addSavingsGoal(name, target, dueDateMillis, colorArgb, currencyCode)
+        scheduleCentralFirestoreSync()
+    }
 
     fun fundGoalFromWallet(goal: SavingsGoalEntity, amount: Double, walletId: Long) =
         viewModelScope.launch {
-            val funded = repository.fundGoalFromWallet(goal, amount, walletId)
+            val targetAcc = uiState.value.accounts.firstOrNull { it.id == walletId }
+            val rate = if (targetAcc != null && !targetAcc.currencyCode.equals(goal.currencyCode, ignoreCase = true)) {
+                marketSyncState.value.snapshot.convertCurrencyCode(1.0, goal.currencyCode, targetAcc.currencyCode)
+            } else {
+                1.0
+            }
+            val funded = repository.fundGoalFromWallet(goal, amount, walletId, conversionRate = rate)
             if (!funded) return@launch
             scheduleCentralFirestoreSync()
         }
@@ -1627,8 +1894,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) { firestoreRepo.deleteLoanDoc(loanId) }
     }
 
-    fun upsertCategoryBudget(category: ExpenseCategory, limitAmount: Double) = viewModelScope.launch {
-        repository.upsertCategoryBudget(category, limitAmount)
+    fun upsertCategoryBudget(
+        category: ExpenseCategory,
+        limitAmount: Double,
+        currencyCode: String = uiState.value.prefs.mainCurrencyCode
+    ) = viewModelScope.launch {
+        repository.upsertCategoryBudget(category, limitAmount, currencyCode)
         scheduleCentralFirestoreSync()
     }
 
@@ -1778,6 +2049,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     BackupManager.clearAllFinancialData(db)
                     firestoreRepo.clearAllUserSubcollections()
                 }
+                _pendingAccountOrder.value = null
+                prefsRepo.setAccountOrder(emptyList())
                 _backupStatus.value = BackupMessage(successMessage)
             } catch (e: Exception) {
                 Log.e(TAG, "Clear all financial data failed", e)
@@ -1826,10 +2099,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 deletedIds = snapshot.prefs.deletedCategoryIds
             )
 
+            val customCategoryHints = mergedCategories
+                .filter { !it.isBuiltIn && it.isActive }
+                .map { it.label(lang) }
+                .filter { it.isNotBlank() }
+
             // 1. Try cloud Gemini Vision AI first (when online)
             val aiResult = if (connectivityMonitor.refreshNow()) {
                 try {
-                    aiService.analyzeReceiptImage(bitmap, lang)
+                    aiService.analyzeReceiptImage(bitmap, lang, customCategoryHints)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -1842,7 +2120,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             if (aiResult != null && aiResult.amountBdt > 0.0) {
                 val unified = com.example.data.ai.UnifiedCategoryDetector.detectCategory(
-                    text = "${aiResult.merchantName} ${aiResult.itemsSummary} ${aiResult.detectedDirectionKeyword}",
+                    text = listOf(
+                        aiResult.merchantName,
+                        aiResult.destinationAccountHint,
+                        aiResult.narrationPurpose,
+                        aiResult.purchasedItemsSummary,
+                        aiResult.itemsSummary,
+                        aiResult.detectedDirectionKeyword,
+                        aiResult.providerHint
+                    ).filter { it.isNotBlank() }.joinToString(" "),
                     type = aiResult.transactionType,
                     managedCategories = mergedCategories,
                     language = lang
@@ -2481,9 +2767,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         marketSnapshot: MarketSnapshot = MarketSnapshot.defaultReference(),
         dismissedAlertSignatures: Set<String> = emptySet()
     ): MainUiState {
-        val accounts = dbData.accounts.map { acc ->
+        val clampedAccounts = dbData.accounts.map { acc ->
             val clamped = com.example.data.model.AccountBalanceGuard.clampNonNegative(acc.balance)
             if (clamped == acc.balance) acc else acc.copy(balance = clamped)
+        }
+        val accounts = if (prefs.accountOrder.isEmpty()) {
+            clampedAccounts
+        } else {
+            val orderIndex = prefs.accountOrder.withIndex().associate { (idx, id) -> id to idx }
+            clampedAccounts.sortedBy { orderIndex[it.id] ?: Int.MAX_VALUE }
         }
         val transactions = dbData.transactions
         val activeTz = timeContext.timeZone
@@ -2493,13 +2785,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             marketSnapshot.convertCurrencyCode(amount, currencyCode, mainCurCode)
 
         val liquidBalancesByCurrency: Map<String, Double> = accounts
-            .filter { it.type != AccountType.CREDIT_CARD }
+            .filter { it.type.isLiquid }
             .groupBy { AppCurrency.fromCode(it.currencyCode).code }
             .mapValues { (_, list) -> list.sumOf { it.balance.coerceAtLeast(0.0) } }
 
-        val assets = accounts
-            .filter { it.type != AccountType.CREDIT_CARD }
+        val totalLiquid = accounts
+            .filter { it.type.isLiquid }
             .sumOf { toMainCurrency(it.balance.coerceAtLeast(0.0), it.currencyCode) }
+
+        val investedBalancesByCurrency = com.example.data.model.InvestmentMetricsCalculator
+            .investedBalancesByCurrency(accounts)
+        val totalInvestedCapital = com.example.data.model.InvestmentMetricsCalculator
+            .totalInvestedCapitalInMain(accounts, mainCurCode, marketSnapshot)
+        val investmentProfitByAccountId = com.example.data.model.InvestmentMetricsCalculator
+            .earnedProfitByAccountId(accounts, transactions, marketSnapshot)
+        val totalInvestmentProfit = com.example.data.model.InvestmentMetricsCalculator
+            .totalInvestmentProfitInMain(transactions, mainCurCode, marketSnapshot)
+
+        val assets = totalLiquid + totalInvestedCapital
         val liabilities = accounts
             .filter { it.type == AccountType.CREDIT_CARD }
             .sumOf { toMainCurrency(it.balance.coerceAtLeast(0.0), it.currencyCode) }
@@ -2568,14 +2871,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .sortedByDescending { it.amount }
             .take(3)
 
+        val activeCurrencyCodes = MultiCurrencyBudgetStreakCalculator.resolvePlanActiveCurrencyCodes(
+            prefs = prefs,
+            accounts = accounts,
+            transactions = transactions,
+            loans = dbData.loans,
+            goals = dbData.goals,
+            timeContext = timeContext
+        )
+        val homeActiveCurrencies = MultiCurrencyBudgetStreakCalculator.resolveActiveCurrencyCodes(
+            prefs = prefs,
+            accounts = accounts,
+            transactions = transactions,
+            timeContext = timeContext
+        )
+        val currencyBudgetSummaries = MultiCurrencyBudgetStreakCalculator.computeBudgetSummaries(
+            activeCurrencyCodes = homeActiveCurrencies,
+            prefs = prefs,
+            monthTransactions = monthTx
+        )
+        val currencyStreakSummaries = MultiCurrencyBudgetStreakCalculator.computeStreakSummaries(
+            activeCurrencyCodes = homeActiveCurrencies,
+            prefs = prefs,
+            allTransactions = transactions,
+            monthTransactions = monthTx,
+            timeContext = timeContext
+        )
+        val currencyNetWorthSummaries = MultiCurrencyBudgetStreakCalculator.computeNetWorthSummaries(
+            activeCurrencyCodes = activeCurrencyCodes,
+            accounts = accounts,
+            loans = dbData.loans
+        )
+        val categorySpentByCurrency = MultiCurrencyBudgetStreakCalculator.computeCategorySpentByCurrency(
+            monthTransactions = monthTx
+        )
+
         val analytics = computeAnalytics(
+            accounts = accounts,
             transactions = transactions,
             filter = nav.filter,
             monthOffset = nav.monthOffset,
             startOfWeek = prefs.startOfWeek,
             timeContext = timeContext,
             mainCurrencyCode = mainCurCode,
-            marketSnapshot = marketSnapshot
+            marketSnapshot = marketSnapshot,
+            totalInvestedCapital = totalInvestedCapital,
+            cumulativeInvestmentProfit = totalInvestmentProfit
         )
 
         val alerts = buildSmartAlerts(
@@ -2597,8 +2938,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             goals = dbData.goals,
             loans = dbData.loans,
             categoryBudgets = dbData.categoryBudgets,
-            totalLiquidBalance = assets,
+            totalLiquidBalance = totalLiquid,
             liquidBalancesByCurrency = liquidBalancesByCurrency,
+            totalInvestedCapital = totalInvestedCapital,
+            investedBalancesByCurrency = investedBalancesByCurrency,
+            investmentProfitByAccountId = investmentProfitByAccountId,
+            totalInvestmentProfit = totalInvestmentProfit,
             netWorth = NetWorthSummary(assets, liabilities),
             spentThisMonth = spentThisMonth,
             incomeThisMonth = incomeThisMonth,
@@ -2606,6 +2951,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             todaySpend = todaySpend,
             streakDays = if (transactions.isEmpty()) 0 else streak.coerceAtLeast(1),
             topCategories = topCategories,
+            activeCurrencyCodes = activeCurrencyCodes,
+            currencyBudgetSummaries = currencyBudgetSummaries,
+            currencyStreakSummaries = currencyStreakSummaries,
+            currencyNetWorthSummaries = currencyNetWorthSummaries,
+            categorySpentByCurrency = categorySpentByCurrency,
             categorySpentMap = catSpentMap,
             smartAlerts = alerts,
             selectedTab = nav.tab,
@@ -2620,13 +2970,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun computeAnalytics(
+        accounts: List<AccountEntity>,
         transactions: List<TransactionEntity>,
         filter: InsightTimeFilter,
         monthOffset: Int,
         startOfWeek: StartOfWeek,
         timeContext: DeviceTimeContext,
         mainCurrencyCode: String = "BDT",
-        marketSnapshot: MarketSnapshot = MarketSnapshot.defaultReference()
+        marketSnapshot: MarketSnapshot = MarketSnapshot.defaultReference(),
+        totalInvestedCapital: Double = 0.0,
+        cumulativeInvestmentProfit: Double = 0.0
     ): AnalyticsSnapshot {
         val activeTz = timeContext.timeZone
         val startCal = Calendar.getInstance(activeTz).apply {
@@ -2772,6 +3125,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val avg = if (pointsWithPeak.isNotEmpty()) pointsWithPeak.sumOf { it.amount } / pointsWithPeak.size else 0.0
 
+        val accountsById = accounts.associateBy { it.id }
+        val investmentProfitInPeriod = com.example.data.model.InvestmentMetricsCalculator
+            .totalInvestmentProfitInMain(periodTx, mainCurrencyCode, marketSnapshot)
+        val investmentProfitByCurrencyInPeriod = com.example.data.model.InvestmentMetricsCalculator
+            .investmentProfitByCurrency(accounts, periodTx, marketSnapshot)
+        val cumulativeInvestmentProfitByCurrency = com.example.data.model.InvestmentMetricsCalculator
+            .investmentProfitByCurrency(accounts, transactions, marketSnapshot)
+        val capitalAllocatedInPeriod = com.example.data.model.InvestmentMetricsCalculator
+            .capitalAllocatedInMain(periodTx, accountsById, mainCurrencyCode, marketSnapshot)
+
         return AnalyticsSnapshot(
             periodLabel = periodLabel,
             totalIncome = totalIncome,
@@ -2787,7 +3150,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             savingsRatePercent = savingsRatePercent,
             topCategory = breakdown.firstOrNull(),
             transactionCount = periodTx.size,
-            incomeBreakdown = incomeBreakdown
+            incomeBreakdown = incomeBreakdown,
+            investmentProfitInPeriod = investmentProfitInPeriod,
+            investmentProfitByCurrencyInPeriod = investmentProfitByCurrencyInPeriod,
+            capitalAllocatedInPeriod = capitalAllocatedInPeriod,
+            totalInvestedCapital = totalInvestedCapital,
+            cumulativeInvestmentProfit = cumulativeInvestmentProfit,
+            cumulativeInvestmentProfitByCurrency = cumulativeInvestmentProfitByCurrency
         )
     }
 

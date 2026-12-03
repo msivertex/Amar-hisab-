@@ -42,8 +42,10 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BusinessCenter
 import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EventNote
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.LocalFireDepartment
@@ -108,9 +110,12 @@ import com.example.data.model.AccountNameResolver
 import com.example.data.model.AccountType
 import com.example.data.model.AppCurrency
 import com.example.data.model.AuthMode
+import com.example.data.model.CurrencyBudgetSummary
+import com.example.data.model.CurrencyStreakSummary
 import com.example.data.model.HomeLayoutStyle
 import com.example.data.model.HomeSectionId
 import com.example.data.model.LoanType
+import com.example.data.model.MultiCurrencyBudgetStreakCalculator
 import com.example.data.model.TransactionType
 import com.example.data.model.TransferNoteCodec
 import com.example.localization.AppLanguage
@@ -122,6 +127,7 @@ import com.example.ui.components.CashWalletCompactCard
 import com.example.ui.components.CategoryIconBadge
 import com.example.ui.components.CrystalCard
 import com.example.ui.components.CurrencyAmountText
+import com.example.ui.components.InvestmentBusinessCompactCard
 import com.example.ui.components.UserProfileAvatar
 import com.example.ui.components.resolveAccountCardGradient
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -136,6 +142,7 @@ import com.example.ui.theme.SkyCyanBright
 import com.example.ui.theme.SkyCyanPrimary
 import com.example.ui.viewmodel.MainUiState
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -168,11 +175,23 @@ fun HomeDashboardScreen(
     val secondaryCur = state.prefs.secondaryCurrency
     val marketSnapshot = marketSyncState.snapshot
     val haptic = LocalHapticFeedback.current
+    val appHaptics = com.example.core.LocalAppHaptics.current
+    val hapticContext = androidx.compose.ui.platform.LocalContext.current
+    val hapticView = androidx.compose.ui.platform.LocalView.current
     val hapticsEnabled = state.prefs.hapticFeedbackEnabled
 
     fun triggerHaptic() {
-        if (hapticsEnabled) {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        if (!hapticsEnabled) return
+        if (appHaptics !== com.example.core.NoOpAppHapticController) {
+            appHaptics.trigger(com.example.core.HapticStyle.LIGHT_TAP)
+        } else {
+            com.example.core.DeviceHapticEngine.vibrate(
+                context = hapticContext,
+                view = hapticView,
+                composeHaptic = haptic,
+                style = com.example.core.HapticStyle.LIGHT_TAP,
+                enabled = true
+            )
         }
     }
 
@@ -194,25 +213,95 @@ fun HomeDashboardScreen(
             secondaryCurrency = secondaryCur
         )
     }
-    val mainCurrencyBalance = homeCurrencyBalances.firstOrNull()?.amount ?: 0.0
-    val mainCurrencyLiabilities = remember(state.accounts, mainCurCode) {
-        val mainNormalized = AppCurrency.fromCode(mainCurCode).code
-        state.accounts
-            .filter {
-                it.type == AccountType.CREDIT_CARD &&
-                    AppCurrency.fromCode(it.currencyCode).code == mainNormalized
+    val resolvedBudgetSummaries = remember(
+        state.currencyBudgetSummaries,
+        state.prefs,
+        state.accounts,
+        state.transactions,
+        state.spentThisMonth,
+        state.topCategories,
+        state.deviceTimeContext
+    ) {
+        if (state.currencyBudgetSummaries.isNotEmpty()) {
+            state.currencyBudgetSummaries
+        } else if (state.accounts.isNotEmpty() || state.transactions.isNotEmpty() || state.prefs.secondaryCurrency != null) {
+            val activeCodes = MultiCurrencyBudgetStreakCalculator.resolveActiveCurrencyCodes(
+                prefs = state.prefs,
+                accounts = state.accounts,
+                transactions = state.transactions,
+                timeContext = state.deviceTimeContext
+            )
+            val tz = state.deviceTimeContext.timeZone
+            val nowCal = Calendar.getInstance(tz).apply { timeInMillis = state.deviceTimeContext.epochMillis }
+            val month = nowCal.get(Calendar.MONTH)
+            val year = nowCal.get(Calendar.YEAR)
+            val monthTx = state.transactions.filter { tx ->
+                val txCal = Calendar.getInstance(tz).apply { timeInMillis = tx.timestamp }
+                txCal.get(Calendar.MONTH) == month && txCal.get(Calendar.YEAR) == year
             }
-            .sumOf { it.balance.coerceAtLeast(0.0) }
+            MultiCurrencyBudgetStreakCalculator.computeBudgetSummaries(
+                activeCurrencyCodes = activeCodes,
+                prefs = state.prefs,
+                monthTransactions = monthTx
+            )
+        } else {
+            listOf(
+                CurrencyBudgetSummary(
+                    currencyCode = AppCurrency.fromCode(mainCurCode).code,
+                    spentThisMonth = state.spentThisMonth,
+                    monthlyBudget = state.prefs.monthlyBudgetFor(mainCurCode),
+                    topCategories = state.topCategories
+                )
+            )
+        }
     }
-    val hasMultiCurrencyAccounts = remember(state.accounts, mainCurCode) {
-        val mainNormalized = AppCurrency.fromCode(mainCurCode).code
-        state.accounts.any { AppCurrency.fromCode(it.currencyCode).code != mainNormalized }
+    val resolvedStreakSummaries = remember(
+        state.currencyStreakSummaries,
+        state.prefs,
+        state.accounts,
+        state.transactions,
+        state.todaySpend,
+        state.dailyAverageSpend,
+        state.streakDays,
+        state.deviceTimeContext
+    ) {
+        if (state.currencyStreakSummaries.isNotEmpty()) {
+            state.currencyStreakSummaries
+        } else if (state.accounts.isNotEmpty() || state.transactions.isNotEmpty() || state.prefs.secondaryCurrency != null) {
+            val activeCodes = MultiCurrencyBudgetStreakCalculator.resolveActiveCurrencyCodes(
+                prefs = state.prefs,
+                accounts = state.accounts,
+                transactions = state.transactions,
+                timeContext = state.deviceTimeContext
+            )
+            val tz = state.deviceTimeContext.timeZone
+            val nowCal = Calendar.getInstance(tz).apply { timeInMillis = state.deviceTimeContext.epochMillis }
+            val month = nowCal.get(Calendar.MONTH)
+            val year = nowCal.get(Calendar.YEAR)
+            val monthTx = state.transactions.filter { tx ->
+                val txCal = Calendar.getInstance(tz).apply { timeInMillis = tx.timestamp }
+                txCal.get(Calendar.MONTH) == month && txCal.get(Calendar.YEAR) == year
+            }
+            MultiCurrencyBudgetStreakCalculator.computeStreakSummaries(
+                activeCurrencyCodes = activeCodes,
+                prefs = state.prefs,
+                allTransactions = state.transactions,
+                monthTransactions = monthTx,
+                timeContext = state.deviceTimeContext
+            )
+        } else {
+            listOf(
+                CurrencyStreakSummary(
+                    currencyCode = AppCurrency.fromCode(mainCurCode).code,
+                    todaySpend = state.todaySpend,
+                    dailyAverageSpend = state.dailyAverageSpend,
+                    streakDays = state.streakDays,
+                    hasExpenseActivity = state.transactions.isNotEmpty()
+                )
+            )
+        }
     }
-    val displayNetWorth = if (hasMultiCurrencyAccounts) {
-        mainCurrencyBalance - mainCurrencyLiabilities
-    } else {
-        state.netWorth.netWorth
-    }
+    val displayNetWorth = state.netWorth.netWorth
 
     Box(
         modifier = Modifier.fillMaxSize(),
@@ -261,13 +350,18 @@ fun HomeDashboardScreen(
                         val useUnifiedSummaryCard =
                             state.prefs.homeLayoutStyle == HomeLayoutStyle.BALANCE_CARD ||
                                 homeCurrencyBalances.size > 2
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("home_section_SUMMARY")
+                        ) {
                         key(state.prefs.homeLayoutStyle, useUnifiedSummaryCard) {
                             if (useUnifiedSummaryCard) {
                                 HeroBalanceSummaryCard(
                                     currencyBalances = homeCurrencyBalances,
                                     incomeThisMonth = state.incomeThisMonth,
                                     spentThisMonth = state.spentThisMonth,
-                                    monthlyBudget = state.prefs.monthlyBudget,
+                                    monthlyBudget = state.prefs.monthlyBudgetFor(mainCurCode),
                                     netWorth = displayNetWorth,
                                     dailyAverage = state.dailyAverageSpend,
                                     language = lang,
@@ -474,10 +568,16 @@ fun HomeDashboardScreen(
                                 }
                             }
                         }
+                        }
                     }
 
                     HomeSectionId.SHORTCUTS -> {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("home_section_SHORTCUTS"),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
                             Text(
                                 text = strings.quickActions,
                                 style = MaterialTheme.typography.titleSmall,
@@ -537,6 +637,11 @@ fun HomeDashboardScreen(
                     }
 
                     HomeSectionId.WALLETS -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("home_section_WALLETS")
+                        ) {
                         key(state.prefs.homeLayoutStyle) {
                             if (state.prefs.homeLayoutStyle == HomeLayoutStyle.BALANCE_CARD) {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -571,6 +676,7 @@ fun HomeDashboardScreen(
                                         accounts = state.accounts,
                                         language = lang,
                                         strings = strings,
+                                        investmentProfitByAccountId = state.investmentProfitByAccountId,
                                         onOpenAllAccounts = {
                                             triggerHaptic()
                                             onOpenAllAccounts()
@@ -586,6 +692,7 @@ fun HomeDashboardScreen(
                                     accounts = state.accounts,
                                     language = lang,
                                     strings = strings,
+                                    investmentProfitByAccountId = state.investmentProfitByAccountId,
                                     onCardSwitched = { triggerHaptic() },
                                     onOpenAllAccounts = {
                                         triggerHaptic()
@@ -598,33 +705,35 @@ fun HomeDashboardScreen(
                                 )
                             }
                         }
+                        }
                     }
 
                     HomeSectionId.BUDGET -> {
                         MonthlyBudgetCard(
-                            spent = state.spentThisMonth,
-                            budget = state.prefs.monthlyBudget,
-                            topCategories = state.topCategories,
+                            summaries = resolvedBudgetSummaries,
                             language = lang,
                             strings = strings,
-                            currencyCode = mainCurCode,
-                            onEditBudget = onOpenProfileEdit
+                            onEditBudget = {
+                                triggerHaptic()
+                                onOpenProfileEdit()
+                            }
                         )
                     }
 
                     HomeSectionId.STREAK -> {
                         SpendingStreakCard(
-                            streakDays = state.streakDays,
-                            todaySpend = state.todaySpend,
-                            dailyAvg = state.dailyAverageSpend,
+                            summaries = resolvedStreakSummaries,
                             language = lang,
-                            strings = strings,
-                            currencyCode = mainCurCode
+                            strings = strings
                         )
                     }
 
                     HomeSectionId.RECENT -> {
-                        CrystalCard(modifier = Modifier.fillMaxWidth()) {
+                        CrystalCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("home_section_RECENT")
+                        ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -840,7 +949,7 @@ fun HomeDashboardScreen(
                                                 modifier = Modifier.weight(1f)
                                             )
                                             Text(
-                                                text = "${BdtFormatter.format(goal.savedAmount, lang)} / ${BdtFormatter.format(goal.targetAmount, lang)}",
+                                                text = "${BdtFormatter.formatCurrency(goal.savedAmount, goal.currencyCode, lang)} / ${BdtFormatter.formatCurrency(goal.targetAmount, goal.currencyCode, lang)}",
                                                 style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
                                                 color = MaterialTheme.colorScheme.primary
                                             )
@@ -976,6 +1085,7 @@ fun HomeDashboardScreen(
                                 language = lang,
                                 marketSyncState = marketSyncState,
                                 strings = strings,
+                                modifier = Modifier.testTag("home_section_LIVE_MARKET"),
                                 onClick = {
                                     triggerHaptic()
                                     onOpenLiveMarket()
@@ -992,6 +1102,7 @@ fun HomeDashboardScreen(
                         language = lang,
                         marketSyncState = marketSyncState,
                         strings = strings,
+                        modifier = Modifier.testTag("home_section_LIVE_MARKET"),
                         onClick = {
                             triggerHaptic()
                             onOpenLiveMarket()
@@ -1021,7 +1132,8 @@ private fun HomeTopHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp),
+            .padding(vertical = 4.dp)
+            .testTag("home_section_HEADER"),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1205,7 +1317,7 @@ private fun resolveHomeCurrencyBalances(
     val totalsMap: Map<String, Double> = when {
         liquidBalancesByCurrency.isNotEmpty() -> liquidBalancesByCurrency
         accounts.isNotEmpty() -> accounts
-            .filter { it.type != AccountType.CREDIT_CARD }
+            .filter { it.type.isLiquid }
             .groupBy { AppCurrency.fromCode(it.currencyCode).code }
             .mapValues { (_, list) -> list.sumOf { it.balance.coerceAtLeast(0.0) } }
         else -> emptyMap()
@@ -1945,6 +2057,7 @@ private fun CompactWalletStrip(
     accounts: List<AccountEntity>,
     language: AppLanguage,
     strings: AppStrings,
+    investmentProfitByAccountId: Map<Long, Double> = emptyMap(),
     onOpenAllAccounts: () -> Unit,
     onOpenAddAccount: () -> Unit = onOpenAllAccounts
 ) {
@@ -1983,6 +2096,17 @@ private fun CompactWalletStrip(
                     )
                     return@items
                 }
+                if (account.type == AccountType.INVESTMENT) {
+                    InvestmentBusinessCompactCard(
+                        account = account,
+                        cardWidth = cardWidth,
+                        language = language,
+                        strings = strings,
+                        earnedProfit = investmentProfitByAccountId[account.id] ?: 0.0,
+                        onClick = onOpenAllAccounts
+                    )
+                    return@items
+                }
                 val gradientColors = resolveAccountCardGradient(account)
                 val shadowTint = gradientColors.first()
                 val cardShape = RoundedCornerShape(22.dp)
@@ -1991,6 +2115,7 @@ private fun CompactWalletStrip(
                     AccountType.CREDIT_CARD -> strings.dashboard.cardTypeCredit
                     AccountType.MFS -> strings.dashboard.cardTypeMfs
                     AccountType.CASH -> strings.dashboard.cardTypeCash
+                    AccountType.INVESTMENT -> strings.dashboard.cardTypeInvestment
                 }
                 val subLabel = if (
                     account.bankOrProvider.isNotBlank() &&
@@ -2001,7 +2126,10 @@ private fun CompactWalletStrip(
                 } else {
                     cardTypeLabel
                 }
-                val last4 = account.accountNumberLast4.takeLast(4).ifBlank { "1947" }
+                val last4 = account.accountNumberLast4
+                    .filter { it.isLetterOrDigit() }
+                    .takeLast(4)
+                    .ifBlank { account.accountNumberLast4.takeLast(4).ifBlank { "1947" } }
                 val showMaskedDigits = account.type != AccountType.CASH
 
                 Box(
@@ -2081,6 +2209,7 @@ private fun CompactWalletStrip(
                                             AccountType.CREDIT_CARD -> Icons.Filled.CreditCard
                                             AccountType.MFS -> Icons.Filled.PhoneAndroid
                                             AccountType.CASH -> Icons.Filled.Payments
+                                            AccountType.INVESTMENT -> Icons.Filled.BusinessCenter
                                         },
                                         contentDescription = cardTypeLabel,
                                         tint = Color.White,
@@ -2197,6 +2326,7 @@ private fun StackedWalletCarousel(
     accounts: List<AccountEntity>,
     language: AppLanguage,
     strings: AppStrings,
+    investmentProfitByAccountId: Map<Long, Double> = emptyMap(),
     onCardSwitched: () -> Unit = {},
     onOpenAllAccounts: () -> Unit,
     onOpenAddAccount: () -> Unit = onOpenAllAccounts
@@ -2348,6 +2478,7 @@ private fun StackedWalletCarousel(
                                     compact = true,
                                     isPeekingBackground = isPeeking,
                                     elevation = layerElevation,
+                                    earnedProfit = investmentProfitByAccountId[account.id] ?: 0.0,
                                     modifier = Modifier
                                         .height(cardHeight)
                                         .testTag(
@@ -2404,27 +2535,22 @@ private fun StackedWalletCarousel(
 
 @Composable
 private fun MonthlyBudgetCard(
-    spent: Double,
-    budget: Double,
-    topCategories: List<com.example.data.model.CategorySpend>,
+    summaries: List<CurrencyBudgetSummary>,
     language: AppLanguage,
     strings: AppStrings,
-    currencyCode: String = "BDT",
     onEditBudget: () -> Unit
 ) {
     val crystal = LocalCrystalColors.current
-    val safeBudget = budget.coerceAtLeast(1.0)
-    val ratio = (spent / safeBudget).toFloat().coerceIn(0f, 1f)
-    val animatedRatio by animateFloatAsState(
-        targetValue = ratio,
-        animationSpec = spring(stiffness = Spring.StiffnessLow),
-        label = "budgetProgress"
-    )
-    val pct = ((spent / safeBudget) * 100.0).toInt()
-    val remaining = safeBudget - spent
+    val effectiveSummaries = summaries.ifEmpty {
+        listOf(CurrencyBudgetSummary(currencyCode = AppCurrency.BDT.code))
+    }
+    val isMultiCurrency = effectiveSummaries.size > 1
+    val singleSummary = effectiveSummaries.first()
 
     CrystalCard(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("home_monthly_budget_card"),
         onClick = onEditBudget
     ) {
         Row(
@@ -2437,102 +2563,126 @@ private fun MonthlyBudgetCard(
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )
-            Surface(
-                color = if (pct >= 85) crystal.liabilityRedBg else crystal.assetGreenBg,
-                shape = CircleShape
-            ) {
-                Text(
-                    text = BdtFormatter.formatPercent(pct, language),
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                    color = if (pct >= 85) crystal.liabilityRed else crystal.assetGreen,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                )
+
+            if (!isMultiCurrency) {
+                val pct = singleSummary.percentUsed
+                val badgeBg = when {
+                    !singleSummary.hasBudget -> MaterialTheme.colorScheme.surfaceVariant
+                    pct >= 85 -> crystal.liabilityRedBg
+                    else -> crystal.assetGreenBg
+                }
+                val badgeColor = when {
+                    !singleSummary.hasBudget -> crystal.mutedText
+                    pct >= 85 -> crystal.liabilityRed
+                    else -> crystal.assetGreen
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        color = badgeBg,
+                        shape = CircleShape,
+                        modifier = Modifier.testTag("home_budget_percent_${singleSummary.currencyCode}")
+                    ) {
+                        Text(
+                            text = BdtFormatter.formatPercent(pct, language),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = badgeColor,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                    Surface(
+                        onClick = onEditBudget,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .size(32.dp)
+                            .testTag("home_budget_edit_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.Edit,
+                                contentDescription = strings.editProfileBudget,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            } else {
+                Surface(
+                    onClick = onEditBudget,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                    shape = CircleShape,
+                    modifier = Modifier.testTag("home_budget_edit_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Edit,
+                            contentDescription = strings.editProfileBudget,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = if (language.isBangla) "বাজেট সেট" else "Edit",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
             }
         }
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = "${strings.spentLabel}: ${BdtFormatter.formatCurrency(spent, currencyCode, language)}",
-                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily),
-                color = MaterialTheme.colorScheme.onSurface
+        if (!isMultiCurrency) {
+            CurrencyBudgetBreakdownContent(
+                summary = singleSummary,
+                language = language,
+                strings = strings,
+                showCurrencyHeader = false,
+                accentColor = MaterialTheme.colorScheme.primary
             )
-            Text(
-                text = "${strings.budgetLabel}: ${BdtFormatter.formatCurrency(safeBudget, currencyCode, language)}",
-                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily),
-                color = crystal.mutedText
-            )
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(12.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(animatedRatio)
-                    .height(12.dp)
-                    .clip(CircleShape)
-                    .background(
-                        Brush.horizontalGradient(
-                            if (pct >= 90) listOf(crystal.warningAmber, crystal.liabilityRed)
-                            else listOf(MaterialTheme.colorScheme.secondary, MaterialTheme.colorScheme.primary, crystal.assetGreen)
-                        )
-                    )
-            )
-        }
-
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = if (remaining >= 0) {
-                "${strings.remainingLabel}: ${BdtFormatter.formatCurrency(remaining, currencyCode, language)}"
-            } else {
-                "${strings.overBudgetLabel}: ${BdtFormatter.formatCurrency(-remaining, currencyCode, language)}"
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = if (remaining >= 0) crystal.assetGreen else crystal.liabilityRed
-        )
-
-        if (topCategories.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(14.dp))
-            Text(
-                text = strings.topCategories,
-                style = MaterialTheme.typography.labelMedium,
-                color = crystal.mutedText
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                topCategories.forEach { item ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+        } else {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                effectiveSummaries.forEachIndexed { index, summary ->
+                    val accentColor = when (index % 3) {
+                        0 -> MaterialTheme.colorScheme.primary
+                        1 -> MaterialTheme.colorScheme.secondary
+                        else -> crystal.assetGreen
+                    }
+                    Surface(
+                        color = crystal.glassSurfaceElevated,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (crystal.isDark) Color.White.copy(alpha = 0.10f) else crystal.glassBorder
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("home_budget_currency_block_${summary.currencyCode}")
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 12.dp)
                         ) {
-                            CategoryIconBadge(category = item.category, size = 34.dp)
-                            Text(
-                                text = item.category.label(language),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface
+                            CurrencyBudgetBreakdownContent(
+                                summary = summary,
+                                language = language,
+                                strings = strings,
+                                showCurrencyHeader = true,
+                                accentColor = accentColor
                             )
                         }
-                        Text(
-                            text = BdtFormatter.formatCurrency(item.amount, currencyCode, language),
-                            style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFamily),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
                     }
                 }
             }
@@ -2541,19 +2691,221 @@ private fun MonthlyBudgetCard(
 }
 
 @Composable
-private fun SpendingStreakCard(
-    streakDays: Int,
-    todaySpend: Double,
-    dailyAvg: Double,
+private fun CurrencyBudgetBreakdownContent(
+    summary: CurrencyBudgetSummary,
     language: AppLanguage,
     strings: AppStrings,
-    currencyCode: String = "BDT"
+    showCurrencyHeader: Boolean,
+    accentColor: Color
 ) {
     val crystal = LocalCrystalColors.current
-    val dayNumber = BdtFormatter.formatNumber(streakDays, language)
-    val ratio = if (dailyAvg > 0) (todaySpend / dailyAvg).toFloat().coerceIn(0f, 1f) else 0f
+    val currency = remember(summary.currencyCode) { AppCurrency.fromCode(summary.currencyCode) }
+    val pct = summary.percentUsed
+    val animatedRatio by animateFloatAsState(
+        targetValue = summary.progressRatio,
+        animationSpec = spring(stiffness = Spring.StiffnessLow),
+        label = "budgetProgress_${summary.currencyCode}"
+    )
 
-    CrystalCard(modifier = Modifier.fillMaxWidth()) {
+    if (showCurrencyHeader) {
+        val badgeBg = when {
+            !summary.hasBudget -> MaterialTheme.colorScheme.surfaceVariant
+            pct >= 85 -> crystal.liabilityRedBg
+            else -> crystal.assetGreenBg
+        }
+        val badgeColor = when {
+            !summary.hasBudget -> crystal.mutedText
+            pct >= 85 -> crystal.liabilityRed
+            else -> crystal.assetGreen
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CleanCurrencyBadge(
+                    label = currency.code,
+                    primaryColor = accentColor,
+                    compact = true
+                )
+                Text(
+                    text = currency.currencyName(language),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = crystal.mutedText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Surface(
+                color = badgeBg,
+                shape = CircleShape,
+                modifier = Modifier.testTag("home_budget_percent_${summary.currencyCode}")
+            ) {
+                Text(
+                    text = BdtFormatter.formatPercent(pct, language),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = badgeColor,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "${strings.spentLabel}: ${BdtFormatter.formatCurrency(summary.spentThisMonth, summary.currencyCode, language)}",
+            style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("home_budget_spent_${summary.currencyCode}")
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = "${strings.budgetLabel}: ${BdtFormatter.formatCurrency(summary.monthlyBudget, summary.currencyCode, language)}",
+            style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily),
+            color = crystal.mutedText,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.End,
+            modifier = Modifier.testTag("home_budget_target_${summary.currencyCode}")
+        )
+    }
+
+    Spacer(modifier = Modifier.height(8.dp))
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(if (showCurrencyHeader) 10.dp else 12.dp)
+            .clip(CircleShape)
+            .background(accentColor.copy(alpha = 0.14f))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(animatedRatio)
+                .fillMaxHeight()
+                .clip(CircleShape)
+                .background(
+                    Brush.horizontalGradient(
+                        if (summary.hasBudget && pct >= 90) {
+                            listOf(crystal.warningAmber, crystal.liabilityRed)
+                        } else {
+                            listOf(MaterialTheme.colorScheme.secondary, accentColor, crystal.assetGreen)
+                        }
+                    )
+                )
+        )
+    }
+
+    Spacer(modifier = Modifier.height(6.dp))
+
+    val statusText = when {
+        !summary.hasBudget -> if (language.isBangla) {
+            "${summary.currencyCode} মাসিক বাজেট নির্ধারণ করতে ট্যাপ করুন"
+        } else {
+            "Tap to set ${summary.currencyCode} monthly budget"
+        }
+        summary.remaining >= 0.0 -> {
+            "${strings.remainingLabel}: ${BdtFormatter.formatCurrency(summary.remaining, summary.currencyCode, language)}"
+        }
+        else -> {
+            "${strings.overBudgetLabel}: ${BdtFormatter.formatCurrency(-summary.remaining, summary.currencyCode, language)}"
+        }
+    }
+    val statusColor = when {
+        !summary.hasBudget -> crystal.mutedText
+        summary.remaining >= 0.0 -> crystal.assetGreen
+        else -> crystal.liabilityRed
+    }
+    Text(
+        text = statusText,
+        style = MaterialTheme.typography.bodySmall,
+        color = statusColor,
+        modifier = Modifier.testTag("home_budget_status_${summary.currencyCode}")
+    )
+
+    if (summary.topCategories.isNotEmpty()) {
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = if (showCurrencyHeader) {
+                "${strings.topCategories} (${summary.currencyCode})"
+            } else {
+                strings.topCategories
+            },
+            style = MaterialTheme.typography.labelMedium,
+            color = crystal.mutedText
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            summary.topCategories.forEach { item ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("home_budget_cat_${summary.currencyCode}_${item.category.name}"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CategoryIconBadge(
+                            category = item.category,
+                            size = if (showCurrencyHeader) 30.dp else 34.dp
+                        )
+                        Text(
+                            text = item.category.label(language),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = BdtFormatter.formatCurrency(item.amount, summary.currencyCode, language),
+                        style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFamily),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpendingStreakCard(
+    summaries: List<CurrencyStreakSummary>,
+    language: AppLanguage,
+    strings: AppStrings
+) {
+    val crystal = LocalCrystalColors.current
+    val effectiveSummaries = summaries.ifEmpty {
+        listOf(CurrencyStreakSummary(currencyCode = AppCurrency.BDT.code))
+    }
+    val isMultiCurrency = effectiveSummaries.size > 1
+    val singleSummary = effectiveSummaries.first()
+
+    CrystalCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("home_spending_streak_card")
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -2598,63 +2950,181 @@ private fun SpendingStreakCard(
                 }
             }
 
-            Spacer(modifier = Modifier.width(8.dp))
-            Surface(
-                color = crystal.warningAmberBg,
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+            if (!isMultiCurrency) {
+                val dayNumber = BdtFormatter.formatNumber(singleSummary.streakDays, language)
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    color = crystal.warningAmberBg,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.testTag("home_streak_days_${singleSummary.currencyCode}")
                 ) {
-                    Text(
-                        text = dayNumber,
-                        style = MaterialTheme.typography.titleLarge.copy(
-                            fontFamily = JetBrainsMonoFamily,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = crystal.warningAmber
-                    )
-                    Text(
-                        text = strings.streakDaysSuffix,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = crystal.warningAmber
-                    )
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = dayNumber,
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = crystal.warningAmber
+                        )
+                        Text(
+                            text = strings.streakDaysSuffix,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = crystal.warningAmber
+                        )
+                    }
                 }
             }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = strings.todaySpendVsAvg,
-                style = MaterialTheme.typography.labelSmall,
-                color = crystal.mutedText
-            )
-            Text(
-                text = "${BdtFormatter.formatCurrency(todaySpend, currencyCode, language)} / ${BdtFormatter.formatCurrency(dailyAvg, currencyCode, language)}",
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        }
-        Spacer(modifier = Modifier.height(6.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(8.dp)
-                .clip(CircleShape)
-                .background(crystal.warningAmber.copy(alpha = 0.16f))
-        ) {
+
+        if (!isMultiCurrency) {
+            val ratio = singleSummary.todayVsAvgRatio
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = strings.todaySpendVsAvg,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = crystal.mutedText
+                )
+                Text(
+                    text = "${BdtFormatter.formatCurrency(singleSummary.todaySpend, singleSummary.currencyCode, language)} / ${BdtFormatter.formatCurrency(singleSummary.dailyAverageSpend, singleSummary.currencyCode, language)}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.testTag("home_streak_amounts_${singleSummary.currencyCode}")
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(ratio)
+                    .fillMaxWidth()
                     .height(8.dp)
                     .clip(CircleShape)
-                    .background(crystal.warningAmber)
-            )
+                    .background(crystal.warningAmber.copy(alpha = 0.16f))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(ratio)
+                        .height(8.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (singleSummary.isOverDailyAverage) crystal.liabilityRed else crystal.warningAmber
+                        )
+                )
+            }
+        } else {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                effectiveSummaries.forEachIndexed { index, summary ->
+                    val accentColor = when (index % 3) {
+                        0 -> MaterialTheme.colorScheme.primary
+                        1 -> MaterialTheme.colorScheme.secondary
+                        else -> crystal.assetGreen
+                    }
+                    val barColor = if (summary.isOverDailyAverage) crystal.liabilityRed else crystal.warningAmber
+                    val dayText = "${BdtFormatter.formatNumber(summary.streakDays, language)} ${strings.streakDaysSuffix}"
+
+                    Surface(
+                        color = crystal.glassSurfaceElevated,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (crystal.isDark) Color.White.copy(alpha = 0.10f) else crystal.glassBorder
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("home_streak_currency_block_${summary.currencyCode}")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    CleanCurrencyBadge(
+                                        label = summary.currencyCode,
+                                        primaryColor = accentColor,
+                                        compact = true
+                                    )
+                                    Text(
+                                        text = strings.todaySpendVsAvg,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = crystal.mutedText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Surface(
+                                    color = crystal.warningAmberBg,
+                                    shape = CircleShape,
+                                    modifier = Modifier.testTag("home_streak_days_${summary.currencyCode}")
+                                ) {
+                                    Text(
+                                        text = dayText,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = JetBrainsMonoFamily,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = crystal.warningAmber,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            Text(
+                                text = "${BdtFormatter.formatCurrency(summary.todaySpend, summary.currencyCode, language)} / ${BdtFormatter.formatCurrency(summary.dailyAverageSpend, summary.currencyCode, language)}",
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("home_streak_amounts_${summary.currencyCode}")
+                            )
+
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(7.dp)
+                                    .clip(CircleShape)
+                                    .background(barColor.copy(alpha = 0.16f))
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(summary.todayVsAvgRatio)
+                                        .fillMaxHeight()
+                                        .clip(CircleShape)
+                                        .background(barColor)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -2716,7 +3186,7 @@ fun TransactionRowItem(
         }
     }
     val conversionBadge = remember(parsedTransfer, language) {
-        if (parsedTransfer != null && parsedTransfer.isCrossCurrency) {
+        if (parsedTransfer != null && (parsedTransfer.isCrossCurrency || parsedTransfer.hasAdjustment)) {
             TransferNoteCodec.formatConversionSummary(parsedTransfer, language)
         } else {
             ""

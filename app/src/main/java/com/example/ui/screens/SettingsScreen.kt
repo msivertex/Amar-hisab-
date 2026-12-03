@@ -76,6 +76,7 @@ import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PieChart
 import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Savings
 import androidx.compose.material.icons.filled.Schedule
@@ -157,6 +158,9 @@ import com.example.core.BiometricCapabilityInfo
 import com.example.core.DevicePermissionsSnapshot
 import com.example.core.DeviceTimeContext
 import com.example.core.GoogleAccountProfile
+import com.example.core.LocalRuntimeEnvironment
+import com.example.core.HapticStyle
+import com.example.core.LocalAppHaptics
 import com.example.core.GoogleAuthManager
 import com.example.core.GoogleSignInOutcome
 import com.example.core.LocationRegionContext
@@ -182,6 +186,8 @@ import com.example.data.support.SupportUiState
 import com.example.localization.AppLanguage
 import com.example.localization.AppStrings
 import com.example.localization.BdtFormatter
+import com.example.notifications.VoiceAlertHonorific
+import com.example.notifications.VoiceAlertScriptBuilder
 import com.example.ui.components.AppCurrencyPickerSheet
 import com.example.ui.components.BuiltInPresetAvatars
 import com.example.ui.components.CategoryIconBadge
@@ -235,6 +241,13 @@ fun SettingsScreen(
     onSetNotifications: (budget: Boolean, credit: Boolean, loan: Boolean) -> Unit,
     onUpdateDashboardLayout: (HomeLayoutStyle, List<HomeSectionId>, Set<HomeSectionId>) -> Unit,
     onSetAppLock: (enabled: Boolean, pin: String) -> Unit,
+    onSetupAppCredentialWithQuestions: ((
+        credential: String,
+        mode: com.example.core.AppCredentialMode,
+        childhoodNickname: String,
+        favouritePerson: String,
+        favouritePlace: String
+    ) -> Unit)? = null,
     onSetBiometricUnlock: (Boolean) -> Unit,
     onLockNow: () -> Unit,
     onExportJson: (android.net.Uri) -> Unit,
@@ -281,6 +294,9 @@ fun SettingsScreen(
     onSetLoanDayBefore: (enabled: Boolean) -> Unit = {},
     onSetLoanReminderTime: (hour: Int, minute: Int) -> Unit = { _, _ -> },
     onSetHighSpendAlert: (enabled: Boolean) -> Unit = {},
+    onSetVoiceAlertEnabled: (Boolean) -> Unit = {},
+    onSetVoiceAlertHonorific: (VoiceAlertHonorific) -> Unit = {},
+    onNotificationPermissionChanged: (Boolean) -> Unit = {},
     onShareBackupJson: ((File) -> Unit) -> Unit = {},
     driveSyncState: DriveSyncUiState = DriveSyncUiState(),
     onSyncDriveNow: (() -> Unit)? = null,
@@ -463,6 +479,7 @@ fun SettingsScreen(
                 val isBnLang = lang == AppLanguage.BN
                 val alertsHeaderTitle = when (activeAlertDetail) {
                     null -> strings.settingsRefinement.financialAlertsGroupTitle
+                    FinancialAlertDetail.VOICE_ALERT -> VoiceAlertScriptBuilder.featureTitle(lang)
                     FinancialAlertDetail.DAILY_REMINDER -> if (isBnLang) {
                         "দৈনন্দিন হিসাব যোগ করার রিমাইন্ডার"
                     } else {
@@ -472,6 +489,7 @@ fun SettingsScreen(
                 }
                 val alertsHeaderIcon = when (activeAlertDetail) {
                     null -> Icons.Filled.NotificationsActive
+                    FinancialAlertDetail.VOICE_ALERT -> Icons.Filled.RecordVoiceOver
                     FinancialAlertDetail.DAILY_REMINDER -> Icons.Filled.Alarm
                     FinancialAlertDetail.DUES_REMINDER -> Icons.AutoMirrored.Filled.EventNote
                 }
@@ -501,6 +519,9 @@ fun SettingsScreen(
                             onSetLoanDayBefore = onSetLoanDayBefore,
                             onSetLoanReminderTime = onSetLoanReminderTime,
                             onSetHighSpendAlert = onSetHighSpendAlert,
+                            onSetVoiceAlertEnabled = onSetVoiceAlertEnabled,
+                            onSetVoiceAlertHonorific = onSetVoiceAlertHonorific,
+                            onNotificationPermissionChanged = onNotificationPermissionChanged,
                             activeDetail = activeAlertDetail,
                             onActiveDetailChange = { activeAlertDetail = it }
                         )
@@ -619,6 +640,14 @@ fun SettingsScreen(
             SettingsSubPage.SECURITY_SYSTEM -> {
                 val refined = strings.settingsRefinement
                 val bioStrings = strings.biometricSecurity
+                val runtimeEnv = LocalRuntimeEnvironment.current
+                val adaptiveSecurity = remember(runtimeEnv, biometricCapability, prefs.language) {
+                    BiometricAuthHelper.resolveAdaptiveSecurityLabels(
+                        runtimeEnv = runtimeEnv,
+                        capability = biometricCapability,
+                        language = prefs.language
+                    )
+                }
                 SettingsSectionSubPageScaffold(
                     title = strings.settingsSecuritySystem,
                     icon = Icons.Filled.Security,
@@ -630,49 +659,14 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         elevated = true
                     ) {
-                        if (prefs.isLaunchLockActive) {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = crystal.assetGreen.copy(alpha = if (crystal.isDark) 0.16f else 0.10f),
-                                border = BorderStroke(1.dp, crystal.assetGreen.copy(alpha = 0.35f)),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("settings_vault_protected_badge")
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.VerifiedUser,
-                                        contentDescription = null,
-                                        tint = crystal.assetGreen,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = bioStrings.vaultProtectedBadge,
-                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                            color = crystal.assetGreen
-                                        )
-                                        Text(
-                                            text = bioStrings.autoLockPrivacyHint,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = crystal.mutedText
-                                        )
-                                    }
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(14.dp))
-                        }
-
                         // Direct Biometric Unlock on Launch (Fingerprint / Face) Toggle
                         SettingSwitchRow(
                             label = bioStrings.biometricLaunchTitle,
-                            subtitle = bioStrings.biometricLaunchSubtitle,
+                            subtitle = if (runtimeEnv.isCompactPhone) {
+                                bioStrings.biometricLaunchSubtitle
+                            } else {
+                                adaptiveSecurity.biometricToggleSubtitle
+                            },
                             icon = Icons.Filled.Fingerprint,
                             iconTint = crystal.assetGreen,
                             checked = prefs.biometricUnlockEnabled,
@@ -682,8 +676,6 @@ fun SettingsScreen(
                                 biometricFeedbackIsError = false
                                 if (!enable) {
                                     onSetBiometricUnlock(false)
-                                    biometricFeedback = bioStrings.biometricDisabledNotice
-                                    biometricFeedbackIsError = false
                                 } else if (!biometricCapability.canAuthenticate) {
                                     biometricFeedbackIsError = true
                                     biometricFeedback = if (biometricAvailability == BiometricAvailability.NONE_ENROLLED) {
@@ -695,7 +687,7 @@ fun SettingsScreen(
                                     val handleSuccess = {
                                         onSetBiometricUnlock(true)
                                         biometricFeedbackIsError = false
-                                        biometricFeedback = bioStrings.biometricEnabledNotice
+                                        biometricFeedback = null
                                     }
                                     val handleFailure: (BiometricAuthFailureReason, String) -> Unit = { reason, raw ->
                                         if (reason != BiometricAuthFailureReason.CANCELED) {
@@ -717,7 +709,7 @@ fun SettingsScreen(
                                             title = bioStrings.verifyBiometricTitle,
                                             subtitle = bioStrings.verifyBiometricSubtitle,
                                             negativeButtonText = bioStrings.verifyCancelBtn,
-                                            allowDeviceCredentialFallback = biometricAvailability != BiometricAvailability.AVAILABLE,
+                                            allowDeviceCredentialFallback = biometricCapability.canUseDeviceCredential,
                                             onSucceeded = handleSuccess,
                                             onError = { /* handled via onFailureReason */ },
                                             onFailureReason = handleFailure
@@ -727,41 +719,12 @@ fun SettingsScreen(
                             }
                         )
 
-                        val bioStatusText = when {
-                            biometricAvailability == BiometricAvailability.AVAILABLE &&
-                                biometricCapability.hasFingerprint && biometricCapability.hasFace ->
-                                bioStrings.fingerprintAndFaceReady
-                            biometricAvailability == BiometricAvailability.AVAILABLE && biometricCapability.hasFace ->
-                                bioStrings.faceReady
-                            biometricAvailability == BiometricAvailability.AVAILABLE ->
-                                bioStrings.fingerprintReady
-                            biometricCapability.canUseDeviceCredential ->
-                                bioStrings.deviceLockFallbackReady
-                            biometricAvailability == BiometricAvailability.NONE_ENROLLED ->
-                                strings.biometricNotEnrolledBadge
-                            else ->
-                                strings.biometricUnavailableBadge
-                        }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = bioStatusText,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (biometricCapability.canAuthenticate) {
-                                crystal.assetGreen
-                            } else {
-                                crystal.mutedText
-                            },
-                            modifier = Modifier
-                                .padding(horizontal = 4.dp)
-                                .testTag("settings_biometric_status_text")
-                        )
-
                         if (biometricAvailability == BiometricAvailability.NONE_ENROLLED) {
                             Spacer(modifier = Modifier.height(8.dp))
                             OutlinedButton(
                                 onClick = {
                                     runCatching {
-                                        context.startActivity(BiometricAuthHelper.createEnrollIntent())
+                                        context.startActivity(BiometricAuthHelper.createEnrollIntent(context))
                                     }
                                 },
                                 shape = RoundedCornerShape(12.dp),
@@ -776,23 +739,12 @@ fun SettingsScreen(
                             }
                         }
 
-                        if (!biometricFeedback.isNullOrBlank()) {
+                        if (biometricFeedbackIsError && !biometricFeedback.isNullOrBlank()) {
                             Spacer(modifier = Modifier.height(8.dp))
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = if (biometricFeedbackIsError) {
-                                    crystal.warningAmberBg
-                                } else {
-                                    crystal.assetGreen.copy(alpha = if (crystal.isDark) 0.16f else 0.10f)
-                                },
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (biometricFeedbackIsError) {
-                                        crystal.warningAmber.copy(alpha = 0.4f)
-                                    } else {
-                                        crystal.assetGreen.copy(alpha = 0.35f)
-                                    }
-                                ),
+                                color = crystal.warningAmberBg,
+                                border = BorderStroke(1.dp, crystal.warningAmber.copy(alpha = 0.4f)),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("settings_biometric_feedback")
@@ -800,7 +752,7 @@ fun SettingsScreen(
                                 Text(
                                     text = biometricFeedback!!,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = if (biometricFeedbackIsError) crystal.warningAmber else crystal.assetGreen,
+                                    color = crystal.warningAmber,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                                 )
                             }
@@ -808,10 +760,33 @@ fun SettingsScreen(
 
                         Spacer(modifier = Modifier.height(10.dp))
 
-                        // Optional 4-Digit App PIN Lock Toggle
+                        // App-Level PIN / Password Lock Toggle (min 6 digits/chars + 3 local recovery questions)
+                        val appPinSubtitle = if (prefs.hasAppCredentialConfigured) {
+                            val modeLabel = when (prefs.credentialModeEnum) {
+                                com.example.core.AppCredentialMode.PIN ->
+                                    if (prefs.language.isBangla) "অ্যাপ পিন" else "App PIN"
+                                com.example.core.AppCredentialMode.PASSWORD ->
+                                    if (prefs.language.isBangla) "অ্যাপ পাসওয়ার্ড" else "App Password"
+                            }
+                            if (prefs.hasSecurityQuestionsConfigured) {
+                                if (prefs.language.isBangla) {
+                                    "$modeLabel ও ৩টি নিরাপত্তা প্রশ্ন সক্রিয় আছে"
+                                } else {
+                                    "$modeLabel & 3 local security questions active"
+                                }
+                            } else {
+                                refined.appScreenLockSubtitle
+                            }
+                        } else {
+                            if (prefs.language.isBangla) {
+                                "সর্বনিম্ন ৬ ডিজিটের পিন বা ৬ অক্ষরের পাসওয়ার্ড এবং ৩টি নিরাপত্তা প্রশ্ন সেট করুন"
+                            } else {
+                                "Set a PIN (6+ digits) or Password (6+ characters) with 3 local security questions"
+                            }
+                        }
                         SettingSwitchRow(
-                            label = strings.appScreenLockLabel,
-                            subtitle = refined.appScreenLockSubtitle,
+                            label = if (prefs.language.isBangla) "অ্যাপ পিন / পাসওয়ার্ড লক" else "App PIN / Password Lock",
+                            subtitle = appPinSubtitle,
                             icon = Icons.Filled.Lock,
                             iconTint = MaterialTheme.colorScheme.primary,
                             checked = prefs.appLockEnabled,
@@ -820,45 +795,32 @@ fun SettingsScreen(
                                 if (enable) {
                                     showPinSetupDialog = true
                                 } else {
-                                    onSetAppLock(false, prefs.appLockPin)
+                                    onSetAppLock(false, "")
                                 }
                             }
                         )
 
-                        if (prefs.isLaunchLockActive) {
+                        if (prefs.appLockEnabled) {
                             Spacer(modifier = Modifier.height(10.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            OutlinedButton(
+                                onClick = { showPinSetupDialog = true },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_change_pin_button")
                             ) {
-                                if (prefs.appLockEnabled) {
-                                    OutlinedButton(
-                                        onClick = { showPinSetupDialog = true },
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 48.dp)
-                                    ) {
-                                        Text(strings.changePinLabel, maxLines = 1)
-                                    }
-                                }
-                                FilledTonalButton(
-                                    onClick = onLockNow,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .testTag("lock_vault_now_button")
-                                ) {
-                                    Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.size(6.dp))
-                                    Text(strings.lockNowLabel, maxLines = 1)
-                                }
+                                Text(
+                                    text = if (prefs.language.isBangla) "পিন / পাসওয়ার্ড বদলান" else "Change PIN / Password",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
 
                         Spacer(modifier = Modifier.height(10.dp))
 
+                        val securityHaptics = LocalAppHaptics.current
                         SettingSwitchRow(
                             label = strings.hapticFeedbackLabel,
                             subtitle = refined.hapticFeedbackSubtitle,
@@ -866,7 +828,13 @@ fun SettingsScreen(
                             iconTint = MaterialTheme.colorScheme.secondary,
                             checked = prefs.hapticFeedbackEnabled,
                             testTag = "settings_toggle_haptic",
-                            onCheckedChange = onSetHapticFeedback
+                            triggerBuiltInHaptic = false,
+                            onCheckedChange = { enable ->
+                                if (enable) {
+                                    securityHaptics.trigger(HapticStyle.TOGGLE, force = true)
+                                }
+                                onSetHapticFeedback(enable)
+                            }
                         )
                     }
                 }
@@ -1308,57 +1276,23 @@ fun SettingsScreen(
     }
 
     if (showPinSetupDialog) {
-        var pinInput by remember { mutableStateOf("") }
-        var confirmInput by remember { mutableStateOf("") }
-        val pinMismatch = confirmInput.length == 4 && pinInput != confirmInput
-
-        AlertDialog(
-            onDismissRequest = { showPinSetupDialog = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            titleContentColor = MaterialTheme.colorScheme.onSurface,
-            textContentColor = MaterialTheme.colorScheme.onSurface,
-            icon = { Icon(Icons.Filled.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-            title = { Text(strings.setupPinTitle) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = pinInput,
-                        onValueChange = { pinInput = it.filter { c -> c.isDigit() }.take(4) },
-                        label = { Text(strings.enter4DigitPin) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.testTag("pin_setup_input")
-                    )
-                    OutlinedTextField(
-                        value = confirmInput,
-                        onValueChange = { confirmInput = it.filter { c -> c.isDigit() }.take(4) },
-                        label = { Text(strings.confirm4DigitPin) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        visualTransformation = PasswordVisualTransformation(),
-                        isError = pinMismatch,
-                        supportingText = if (pinMismatch) {
-                            { Text(strings.pinsDoNotMatch) }
-                        } else null,
-                        singleLine = true,
-                        modifier = Modifier.testTag("pin_confirm_input")
-                    )
+        AppCredentialSetupDialog(
+            initialMode = if (prefs.hasAppCredentialConfigured) {
+                prefs.credentialModeEnum
+            } else {
+                com.example.core.AppCredentialMode.PIN
+            },
+            language = prefs.language,
+            strings = strings,
+            onSave = { credential, mode, nickname, favPerson, favPlace ->
+                if (onSetupAppCredentialWithQuestions != null) {
+                    onSetupAppCredentialWithQuestions(credential, mode, nickname, favPerson, favPlace)
+                } else {
+                    onSetAppLock(true, credential)
                 }
+                showPinSetupDialog = false
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        if (pinInput.length == 4 && pinInput == confirmInput) {
-                            onSetAppLock(true, pinInput)
-                            showPinSetupDialog = false
-                        }
-                    },
-                    enabled = pinInput.length == 4 && pinInput == confirmInput
-                ) { Text(strings.saveChanges) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showPinSetupDialog = false }) { Text(strings.cancel) }
-            }
+            onDismiss = { showPinSetupDialog = false }
         )
     }
 
@@ -1871,9 +1805,13 @@ private fun SettingsNavTile(
     onClick: () -> Unit
 ) {
     val crystal = LocalCrystalColors.current
+    val haptics = LocalAppHaptics.current
     val shape = RoundedCornerShape(16.dp)
     Surface(
-        onClick = onClick,
+        onClick = {
+            haptics.trigger(HapticStyle.LIGHT_TAP)
+            onClick()
+        },
         shape = shape,
         color = if (crystal.isDark) Color(0xFF161C2B) else crystal.glassSurfaceElevated,
         border = BorderStroke(
@@ -1955,12 +1893,20 @@ private fun SettingSwitchRow(
     subtitle: String? = null,
     icon: ImageVector? = null,
     iconTint: Color = MaterialTheme.colorScheme.primary,
-    testTag: String? = null
+    testTag: String? = null,
+    triggerBuiltInHaptic: Boolean = true
 ) {
     val crystal = LocalCrystalColors.current
+    val haptics = LocalAppHaptics.current
     val shape = RoundedCornerShape(16.dp)
+    val handleToggle: (Boolean) -> Unit = { next ->
+        if (triggerBuiltInHaptic) {
+            haptics.trigger(HapticStyle.TOGGLE)
+        }
+        onCheckedChange(next)
+    }
     Surface(
-        onClick = { onCheckedChange(!checked) },
+        onClick = { handleToggle(!checked) },
         shape = shape,
         color = if (crystal.isDark) Color(0xFF161C2B) else crystal.glassSurfaceElevated,
         border = BorderStroke(
@@ -2024,7 +1970,7 @@ private fun SettingSwitchRow(
 
             Switch(
                 checked = checked,
-                onCheckedChange = onCheckedChange,
+                onCheckedChange = handleToggle,
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = Color.White,
                     checkedTrackColor = MaterialTheme.colorScheme.primary,

@@ -7,6 +7,168 @@ import com.example.localization.AppLanguage
 import com.example.localization.BdtFormatter
 import java.util.Locale
 
+data class TransferCalculationBreakdown(
+    val sourceCurrencyCode: String,
+    val destCurrencyCode: String,
+    val sourceAmount: Double,
+    val exchangeRate: Double,
+    val baseConvertedAmount: Double,
+    val adjustmentPercent: Double,
+    val percentAdjustmentAmount: Double,
+    val fixedAdjustmentAmount: Double,
+    val finalCreditedAmount: Double,
+    val isCrossCurrency: Boolean
+) {
+    val hasAdjustment: Boolean
+        get() = kotlin.math.abs(adjustmentPercent) >= 0.0001 || kotlin.math.abs(fixedAdjustmentAmount) >= 0.0005
+}
+
+object TransferConversionCalculator {
+
+    const val BANGLADESH_REMITTANCE_INCENTIVE_PERCENT: Double = 2.5
+
+    /**
+     * Smart country/currency auto-fill for transfer percentage adjustment:
+     * - Foreign currency -> Bangladesh (BDT) destination: auto-fills 2.5% (manually editable/clearable).
+     * - Countries/currencies without a flat percentage cash incentive (INR, PKR, LKR, NPR, USD, etc.)
+     *   or same-currency transfers: defaults to 0%.
+     */
+    fun defaultAdjustmentPercent(
+        sourceCurrencyCode: String,
+        destCurrencyCode: String,
+        userCountryCode: String = "BD"
+    ): Double {
+        val src = AppCurrency.fromCode(sourceCurrencyCode).code
+        val dst = AppCurrency.fromCode(destCurrencyCode).code
+        if (src.equals(dst, ignoreCase = true)) return 0.0
+        val normalizedCountry = userCountryCode.trim().uppercase(Locale.US)
+        val isBangladeshDestination = dst.equals("BDT", ignoreCase = true) ||
+            (normalizedCountry == "BD" && dst.equals("BDT", ignoreCase = true))
+        return if (isBangladeshDestination) BANGLADESH_REMITTANCE_INCENTIVE_PERCENT else 0.0
+    }
+
+    fun calculate(
+        sourceAmount: Double,
+        sourceCurrencyCode: String,
+        destCurrencyCode: String,
+        exchangeRate: Double,
+        adjustmentPercent: Double = 0.0,
+        fixedAdjustmentAmount: Double = 0.0
+    ): TransferCalculationBreakdown {
+        val src = AppCurrency.fromCode(sourceCurrencyCode).code
+        val dst = AppCurrency.fromCode(destCurrencyCode).code
+        val isCross = !src.equals(dst, ignoreCase = true)
+        val safeSource = if (sourceAmount.isFinite() && sourceAmount > 0.0) sourceAmount else 0.0
+        val safeRate = if (!isCross) {
+            1.0
+        } else {
+            exchangeRate.takeIf { it.isFinite() && it > 0.0 } ?: 1.0
+        }
+        val safePct = if (adjustmentPercent.isFinite()) {
+            adjustmentPercent.coerceIn(-99.9, 500.0)
+        } else {
+            0.0
+        }
+        val safeFixed = if (fixedAdjustmentAmount.isFinite()) fixedAdjustmentAmount else 0.0
+
+        val destDecimals = AppCurrency.fromCode(dst).decimalPlaces.coerceIn(2, 3)
+        val baseConverted = roundCurrency(safeSource * safeRate, destDecimals)
+        val pctAmount = if (kotlin.math.abs(safePct) < 0.0001) {
+            0.0
+        } else {
+            roundCurrency(baseConverted * (safePct / 100.0), destDecimals)
+        }
+        val fixedRounded = if (kotlin.math.abs(safeFixed) < 0.0005) {
+            0.0
+        } else {
+            roundCurrency(safeFixed, destDecimals)
+        }
+        val finalCredited = roundCurrency(
+            (baseConverted + pctAmount + fixedRounded).coerceAtLeast(0.0),
+            destDecimals
+        )
+
+        return TransferCalculationBreakdown(
+            sourceCurrencyCode = src,
+            destCurrencyCode = dst,
+            sourceAmount = safeSource,
+            exchangeRate = safeRate,
+            baseConvertedAmount = baseConverted,
+            adjustmentPercent = if (kotlin.math.abs(safePct) < 0.0001) 0.0 else safePct,
+            percentAdjustmentAmount = pctAmount,
+            fixedAdjustmentAmount = fixedRounded,
+            finalCreditedAmount = finalCredited,
+            isCrossCurrency = isCross
+        )
+    }
+
+    fun formatPercentValue(percent: Double, includePlusSign: Boolean = true): String {
+        val cleaned = if (kotlin.math.abs(percent) < 0.0001) 0.0 else percent
+        val sign = when {
+            cleaned < 0.0 -> "-"
+            cleaned > 0.0 && includePlusSign -> "+"
+            else -> ""
+        }
+        val absVal = kotlin.math.abs(cleaned)
+        val formatted = String.format(Locale.US, "%.2f", absVal)
+            .trimEnd('0')
+            .trimEnd('.')
+        return "$sign$formatted%"
+    }
+
+    fun formatLocalizedPercent(
+        percent: Double,
+        language: AppLanguage,
+        includePlusSign: Boolean = true
+    ): String {
+        val ascii = formatPercentValue(percent, includePlusSign)
+        return if (language.isBangla) BdtFormatter.toBanglaDigits(ascii) else ascii
+    }
+
+    fun formatEditableDecimal(value: Double): String {
+        if (!value.isFinite() || kotlin.math.abs(value) < 0.0001) return ""
+        return String.format(Locale.US, "%.2f", value)
+            .trimEnd('0')
+            .trimEnd('.')
+    }
+
+    fun sanitizeSignedDecimalInput(raw: String, maxLength: Int = 10): String {
+        val sb = StringBuilder()
+        var hasDot = false
+        for ((index, ch) in raw.trim().withIndex()) {
+            when {
+                (ch == '+' || ch == '-') && index == 0 && sb.isEmpty() -> sb.append(ch)
+                ch.isDigit() -> sb.append(ch)
+                ch == '.' && !hasDot -> {
+                    hasDot = true
+                    sb.append(ch)
+                }
+            }
+            if (sb.length >= maxLength) break
+        }
+        return sb.toString()
+    }
+
+    fun parseSignedDecimalOrZero(raw: String): Double {
+        val cleaned = raw.trim()
+        if (cleaned.isEmpty() || cleaned == "+" || cleaned == "-" || cleaned == "." || cleaned == "+." || cleaned == "-.") {
+            return 0.0
+        }
+        return cleaned.toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
+    }
+
+    private fun roundCurrency(value: Double, decimals: Int): Double {
+        if (!value.isFinite()) return 0.0
+        val factor = when (decimals) {
+            0 -> 1.0
+            1 -> 10.0
+            2 -> 100.0
+            else -> 1000.0
+        }
+        return kotlin.math.round(value * factor) / factor
+    }
+}
+
 data class ParsedTransferDetail(
     val sourceCurrencyCode: String,
     val destCurrencyCode: String,
@@ -15,8 +177,15 @@ data class ParsedTransferDetail(
     val exchangeRate: Double,
     val userNote: String,
     val isCrossCurrency: Boolean,
-    val isRecordedRate: Boolean
-)
+    val isRecordedRate: Boolean,
+    val baseConvertedAmount: Double = receivedAmount,
+    val adjustmentPercent: Double = 0.0,
+    val percentAdjustmentAmount: Double = 0.0,
+    val fixedAdjustmentAmount: Double = 0.0
+) {
+    val hasAdjustment: Boolean
+        get() = kotlin.math.abs(adjustmentPercent) >= 0.0001 || kotlin.math.abs(fixedAdjustmentAmount) >= 0.0005
+}
 
 object AccountNameResolver {
 
@@ -84,6 +253,15 @@ object AccountNameResolver {
                 }
                 if (suffix.isNotBlank()) "$baseProvider $suffix".trim() else baseProvider
             }
+            AccountType.INVESTMENT -> {
+                if (provider.isNotBlank()) {
+                    provider
+                } else if (language.isBangla) {
+                    "বিনিয়োগ / ব্যবসা ($curLabel)"
+                } else {
+                    "Business Investment ($curLabel)"
+                }
+            }
         }
     }
 
@@ -145,6 +323,7 @@ object AccountNameResolver {
         val typeHint = when {
             provider.isNotBlank() -> provider
             account.type == AccountType.CASH -> if (language.isBangla) "নগদ" else "Cash"
+            account.type == AccountType.INVESTMENT -> if (language.isBangla) "বিনিয়োগ" else "Investment"
             account.accountSubtype.isNotBlank() && !baseName.contains(account.accountSubtype, ignoreCase = true) ->
                 account.accountSubtype.trim()
             else -> ""
@@ -264,7 +443,7 @@ object AccountNameResolver {
 object TransferNoteCodec {
 
     private val recordedRateRegex = Regex(
-        pattern = """Rate:\s*1\s+([A-Z]{3})\s*=\s*([0-9]+(?:\.[0-9]+)?)\s+([A-Z]{3})\s*[•|]\s*Received:\s*([0-9]+(?:\.[0-9]+)?)\s+([A-Z]{3})""",
+        pattern = """Rate:\s*1\s+([A-Z]{3})\s*=\s*([0-9]+(?:\.[0-9]+)?)\s+([A-Z]{3})(?:\s*[•|]\s*Adj:\s*([^•|]+?))?\s*[•|]\s*Received:\s*([0-9]+(?:\.[0-9]+)?)\s+([A-Z]{3})""",
         option = RegexOption.IGNORE_CASE
     )
 
@@ -278,12 +457,17 @@ object TransferNoteCodec {
         sourceCurrencyCode: String,
         destCurrencyCode: String,
         exchangeRate: Double,
-        receivedAmount: Double
+        receivedAmount: Double,
+        adjustmentPercent: Double = 0.0,
+        fixedAdjustmentAmount: Double = 0.0
     ): String {
         val cleanUserNote = stripEncodedSegment(userNote)
         val src = AppCurrency.fromCode(sourceCurrencyCode).code
         val dst = AppCurrency.fromCode(destCurrencyCode).code
-        if (src.equals(dst, ignoreCase = true)) {
+        val hasPct = adjustmentPercent.isFinite() && kotlin.math.abs(adjustmentPercent) >= 0.0001
+        val hasFixed = fixedAdjustmentAmount.isFinite() && kotlin.math.abs(fixedAdjustmentAmount) >= 0.0005
+        val hasAdjustment = hasPct || hasFixed
+        if (src.equals(dst, ignoreCase = true) && !hasAdjustment) {
             return cleanUserNote.ifBlank { "Internal wallet transfer" }
         }
         val safeRate = if (exchangeRate > 0.0 && exchangeRate.isFinite()) exchangeRate else 1.0
@@ -294,7 +478,18 @@ object TransferNoteCodec {
             .let { if (!it.contains('.')) "$it.00" else it }
         val recvDecimals = AppCurrency.fromCode(dst).decimalPlaces.coerceIn(2, 3)
         val recvStr = String.format(Locale.US, "%.${recvDecimals}f", safeReceived)
-        val metaSegment = "Rate: 1 $src = $rateStr $dst • Received: $recvStr $dst"
+        val adjParts = buildList {
+            if (hasPct) {
+                add(TransferConversionCalculator.formatPercentValue(adjustmentPercent, includePlusSign = true))
+            }
+            if (hasFixed) {
+                val sign = if (fixedAdjustmentAmount > 0.0) "+" else "-"
+                val absFixed = String.format(Locale.US, "%.${recvDecimals}f", kotlin.math.abs(fixedAdjustmentAmount))
+                add("$sign$absFixed $dst")
+            }
+        }
+        val adjSegment = if (adjParts.isNotEmpty()) " • Adj: ${adjParts.joinToString(", ")}" else ""
+        val metaSegment = "Rate: 1 $src = $rateStr $dst$adjSegment • Received: $recvStr $dst"
         return if (cleanUserNote.isNotBlank()) {
             "$cleanUserNote • $metaSegment"
         } else {
@@ -326,8 +521,30 @@ object TransferNoteCodec {
             val matchedSrc = AppCurrency.fromCode(match.groupValues[1]).code
             val rate = match.groupValues[2].toDoubleOrNull() ?: 1.0
             val matchedDst = AppCurrency.fromCode(match.groupValues[3]).code
-            val received = match.groupValues[4].toDoubleOrNull() ?: (tx.amount * rate)
+            val rawAdjSegment = match.groupValues[4].trim()
+            val received = match.groupValues[5].toDoubleOrNull() ?: (tx.amount * rate)
             val cleanUserNote = stripEncodedSegment(rawNote)
+
+            var parsedPct = 0.0
+            var parsedFixed = 0.0
+            if (rawAdjSegment.isNotBlank()) {
+                rawAdjSegment.split(",").map { it.trim() }.filter { it.isNotBlank() }.forEach { token ->
+                    if (token.endsWith("%")) {
+                        parsedPct = token.removeSuffix("%").trim().toDoubleOrNull() ?: parsedPct
+                    } else {
+                        val numericToken = token.substringBefore(" ").trim()
+                        parsedFixed = numericToken.toDoubleOrNull() ?: parsedFixed
+                    }
+                }
+            }
+            val breakdown = TransferConversionCalculator.calculate(
+                sourceAmount = tx.amount,
+                sourceCurrencyCode = matchedSrc,
+                destCurrencyCode = matchedDst,
+                exchangeRate = rate,
+                adjustmentPercent = parsedPct,
+                fixedAdjustmentAmount = parsedFixed
+            )
             return ParsedTransferDetail(
                 sourceCurrencyCode = matchedSrc,
                 destCurrencyCode = matchedDst,
@@ -336,7 +553,11 @@ object TransferNoteCodec {
                 exchangeRate = rate,
                 userNote = cleanUserNote,
                 isCrossCurrency = !matchedSrc.equals(matchedDst, ignoreCase = true),
-                isRecordedRate = true
+                isRecordedRate = true,
+                baseConvertedAmount = breakdown.baseConvertedAmount,
+                adjustmentPercent = breakdown.adjustmentPercent,
+                percentAdjustmentAmount = breakdown.percentAdjustmentAmount,
+                fixedAdjustmentAmount = breakdown.fixedAdjustmentAmount
             )
         }
 
@@ -377,16 +598,46 @@ object TransferNoteCodec {
         )
     }
 
+    fun formatAdjustmentBadge(
+        adjustmentPercent: Double,
+        fixedAdjustmentAmount: Double,
+        destCurrencyCode: String,
+        language: AppLanguage
+    ): String {
+        val parts = buildList {
+            if (kotlin.math.abs(adjustmentPercent) >= 0.0001) {
+                add(TransferConversionCalculator.formatLocalizedPercent(adjustmentPercent, language))
+            }
+            if (kotlin.math.abs(fixedAdjustmentAmount) >= 0.0005) {
+                val sign = if (fixedAdjustmentAmount > 0.0) "+" else "-"
+                val fmt = BdtFormatter.formatCurrency(kotlin.math.abs(fixedAdjustmentAmount), destCurrencyCode, language)
+                add("$sign$fmt")
+            }
+        }
+        return parts.joinToString(", ")
+    }
+
     fun formatConversionSummary(
         detail: ParsedTransferDetail,
         language: AppLanguage
     ): String {
-        if (!detail.isCrossCurrency) return ""
+        if (!detail.isCrossCurrency && !detail.hasAdjustment) return ""
         val receivedFormatted = BdtFormatter.formatCurrency(
             detail.receivedAmount,
             detail.destCurrencyCode,
             language
         )
+        val adjBadge = formatAdjustmentBadge(
+            adjustmentPercent = detail.adjustmentPercent,
+            fixedAdjustmentAmount = detail.fixedAdjustmentAmount,
+            destCurrencyCode = detail.destCurrencyCode,
+            language = language
+        )
+        val adjSuffix = if (adjBadge.isNotBlank()) " ($adjBadge)" else ""
+        val approxPrefix = if (detail.isRecordedRate) "" else "≈ "
+        if (!detail.isCrossCurrency) {
+            return "→ $approxPrefix$receivedFormatted$adjSuffix"
+        }
         val srcLabel = AccountNameResolver.currencyShortLabel(detail.sourceCurrencyCode)
         val rateFormatted = BdtFormatter.formatCurrency(
             detail.exchangeRate,
@@ -394,18 +645,24 @@ object TransferNoteCodec {
             language
         )
         val oneDigit = if (language.isBangla) "১" else "1"
-        val approxPrefix = if (detail.isRecordedRate) "" else "≈ "
-        return "→ $approxPrefix$receivedFormatted • $oneDigit $srcLabel = $rateFormatted"
+        return "→ $approxPrefix$receivedFormatted • $oneDigit $srcLabel = $rateFormatted$adjSuffix"
     }
 
     fun formatConversionAsciiSummary(detail: ParsedTransferDetail): String {
-        if (!detail.isCrossCurrency) return ""
+        if (!detail.isCrossCurrency && !detail.hasAdjustment) return ""
         val srcLabel = AccountNameResolver.currencyShortLabel(detail.sourceCurrencyCode)
         val dstLabel = AccountNameResolver.currencyShortLabel(detail.destCurrencyCode)
         val rateStr = String.format(Locale.US, "%.2f", detail.exchangeRate)
         val recvStr = String.format(Locale.US, "%.2f", detail.receivedAmount)
         val approxPrefix = if (detail.isRecordedRate) "" else "~"
-        return "-> ${approxPrefix}$dstLabel $recvStr @ 1 $srcLabel = $dstLabel $rateStr"
+        val adjBadge = formatAdjustmentBadge(
+            adjustmentPercent = detail.adjustmentPercent,
+            fixedAdjustmentAmount = detail.fixedAdjustmentAmount,
+            destCurrencyCode = detail.destCurrencyCode,
+            language = AppLanguage.EN
+        )
+        val adjSuffix = if (adjBadge.isNotBlank()) " ($adjBadge)" else ""
+        return "-> ${approxPrefix}$dstLabel $recvStr @ 1 $srcLabel = $dstLabel $rateStr$adjSuffix"
     }
 }
 

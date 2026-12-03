@@ -20,6 +20,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -32,7 +33,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,13 +47,18 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.core.BiometricCapabilityInfo
+import com.example.core.HapticStyle
+import com.example.core.LocalAppHaptics
 import com.example.data.export.MonthlyReportExporter
 import com.example.data.export.QrCodeBitmapGenerator
 import com.example.data.export.ReportLocalizedStrings
 import com.example.data.local.AccountEntity
 import com.example.data.local.TransactionEntity
+import com.example.data.local.UserPrefs
 import com.example.data.market.MarketSnapshot
 import com.example.data.model.AccountNameResolver
+import com.example.data.model.InvestmentReturnCodec
 import com.example.data.model.TransactionType
 import com.example.data.model.TransferNoteCodec
 import com.example.localization.AppLanguage
@@ -70,16 +79,25 @@ fun TransactionVoucherDetailSheet(
     language: AppLanguage,
     strings: AppStrings,
     marketSnapshot: MarketSnapshot = MarketSnapshot.defaultReference(),
+    prefs: UserPrefs = UserPrefs(),
+    onEdit: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    biometricCapabilityOverride: BiometricCapabilityInfo? = null,
+    biometricAuthenticatorOverride: ((BiometricPromptRequest) -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val crystal = LocalCrystalColors.current
+    val haptics = LocalAppHaptics.current
     val isBn = language.isBangla
+    var pendingProtectedAction by remember { mutableStateOf<ProtectedTransactionAction?>(null) }
     val reportCopy = ReportLocalizedStrings.forLanguage(language)
+    val context = androidx.compose.ui.platform.LocalContext.current
     val activeTz = java.util.TimeZone.getDefault()
-    val dateStr = remember(tx.timestamp, activeTz.id, language) {
-        SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.forLanguageTag(language.localeTag)).apply {
+    val is24Hour = android.text.format.DateFormat.is24HourFormat(context)
+    val dateStr = remember(tx.timestamp, activeTz.id, language, is24Hour) {
+        val pattern = if (is24Hour) "dd MMM yyyy, HH:mm" else "dd MMM yyyy, hh:mm a"
+        SimpleDateFormat(pattern, Locale.forLanguageTag(language.localeTag)).apply {
             timeZone = activeTz
         }.format(Date(tx.timestamp))
     }
@@ -94,8 +112,11 @@ fun TransactionVoucherDetailSheet(
     val resolvedWallet = remember(tx, accountsById, language) {
         AccountNameResolver.resolveTransactionWalletDisplay(tx, accountsById, language)
     }
+    val invReturnRef = remember(tx.note) {
+        InvestmentReturnCodec.parseRef(tx.note)
+    }
     val cleanNote = remember(tx.note, isTransfer) {
-        if (isTransfer) TransferNoteCodec.stripEncodedSegment(tx.note) else tx.note.trim()
+        if (isTransfer) TransferNoteCodec.stripEncodedSegment(tx.note) else InvestmentReturnCodec.stripTag(tx.note)
     }
     val voucherQrPayload = remember(tx, resolvedWallet, language) {
         MonthlyReportExporter.buildTransactionVoucherQrPayload(
@@ -254,7 +275,7 @@ fun TransactionVoucherDetailSheet(
                         modifier = Modifier.testTag("voucher_primary_amount")
                     )
 
-                    if (parsedTransfer != null && parsedTransfer.isCrossCurrency) {
+                    if (parsedTransfer != null && (parsedTransfer.isCrossCurrency || parsedTransfer.hasAdjustment)) {
                         val approxPrefix = if (parsedTransfer.isRecordedRate) "" else "≈ "
                         val receivedStr = BdtFormatter.formatCurrency(
                             parsedTransfer.receivedAmount,
@@ -269,11 +290,56 @@ fun TransactionVoucherDetailSheet(
                         )
                         val oneDigit = if (isBn) "১" else "1"
                         HorizontalDivider(thickness = 0.7.dp, color = crystal.glassBorder)
+                        if (parsedTransfer.hasAdjustment && parsedTransfer.isCrossCurrency) {
+                            val baseStr = BdtFormatter.formatCurrency(
+                                parsedTransfer.baseConvertedAmount,
+                                parsedTransfer.destCurrencyCode,
+                                language
+                            )
+                            Text(
+                                text = if (isBn) {
+                                    "মূল রূপান্তর: $baseStr"
+                                } else {
+                                    "Base Converted: $baseStr"
+                                },
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                                color = crystal.mutedText,
+                                modifier = Modifier.testTag("voucher_base_converted_amount")
+                            )
+                        }
+                        if (parsedTransfer.hasAdjustment) {
+                            val adjBadge = TransferNoteCodec.formatAdjustmentBadge(
+                                adjustmentPercent = parsedTransfer.adjustmentPercent,
+                                fixedAdjustmentAmount = parsedTransfer.fixedAdjustmentAmount,
+                                destCurrencyCode = parsedTransfer.destCurrencyCode,
+                                language = language
+                            )
+                            val netAdjAmount = parsedTransfer.percentAdjustmentAmount + parsedTransfer.fixedAdjustmentAmount
+                            val netAdjSign = if (netAdjAmount >= 0.0) "+" else "-"
+                            val netAdjStr = BdtFormatter.formatCurrency(
+                                kotlin.math.abs(netAdjAmount),
+                                parsedTransfer.destCurrencyCode,
+                                language
+                            )
+                            Text(
+                                text = if (isBn) {
+                                    "সমন্বয় ($adjBadge): $netAdjSign$netAdjStr"
+                                } else {
+                                    "Adjustment ($adjBadge): $netAdjSign$netAdjStr"
+                                },
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = if (netAdjAmount >= 0.0) crystal.assetGreen else crystal.liabilityRed,
+                                modifier = Modifier.testTag("voucher_adjustment_amount")
+                            )
+                        }
                         Text(
                             text = if (isBn) {
-                                "প্রাপ্ত পরিমাণ: $approxPrefix$receivedStr"
+                                "চূড়ান্ত প্রাপ্ত পরিমাণ: $approxPrefix$receivedStr"
                             } else {
-                                "Received Amount: $approxPrefix$receivedStr"
+                                "Final Received Amount: $approxPrefix$receivedStr"
                             },
                             style = MaterialTheme.typography.titleSmall.copy(
                                 fontFamily = JetBrainsMonoFamily,
@@ -282,16 +348,18 @@ fun TransactionVoucherDetailSheet(
                             color = crystal.assetGreen,
                             modifier = Modifier.testTag("voucher_received_amount")
                         )
-                        Text(
-                            text = if (isBn) {
-                                "এক্সচেঞ্জ রেট: $oneDigit $srcCurLabel = $rateStr"
-                            } else {
-                                "Exchange Rate: $oneDigit $srcCurLabel = $rateStr"
-                            },
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
-                            color = crystal.mutedText,
-                            modifier = Modifier.testTag("voucher_exchange_rate")
-                        )
+                        if (parsedTransfer.isCrossCurrency) {
+                            Text(
+                                text = if (isBn) {
+                                    "এক্সচেঞ্জ রেট: $oneDigit $srcCurLabel = $rateStr"
+                                } else {
+                                    "Exchange Rate: $oneDigit $srcCurLabel = $rateStr"
+                                },
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                                color = crystal.mutedText,
+                                modifier = Modifier.testTag("voucher_exchange_rate")
+                            )
+                        }
                     }
                 }
             }
@@ -339,13 +407,29 @@ fun TransactionVoucherDetailSheet(
                                 .filter { it.isNotBlank() }
                                 .joinToString(" • ")
                         )
+                        if (invReturnRef != null && invReturnRef.ventureName.isNotBlank()) {
+                            HorizontalDivider(thickness = 0.6.dp, color = crystal.glassBorder)
+                            VoucherDetailRow(
+                                label = if (isBn) "ব্যবসা / বিনিয়োগ উৎস" else "Business / Investment Source",
+                                value = invReturnRef.ventureName,
+                                testTagName = "voucher_investment_source"
+                            )
+                        }
                     }
 
                     if (cleanNote.isNotBlank()) {
+                        val hasRefTag = cleanNote.contains("Ref:", ignoreCase = true) ||
+                            cleanNote.contains("TrxID:", ignoreCase = true)
                         HorizontalDivider(thickness = 0.6.dp, color = crystal.glassBorder)
                         VoucherDetailRow(
-                            label = if (isBn) "নোট" else "Note",
-                            value = cleanNote
+                            label = when {
+                                hasRefTag && isBn -> "নোট / রেফারেন্স"
+                                hasRefTag -> "Note / Reference"
+                                isBn -> "নোট"
+                                else -> "Note"
+                            },
+                            value = cleanNote,
+                            testTagName = "voucher_note_value"
                         )
                     }
                 }
@@ -414,36 +498,95 @@ fun TransactionVoucherDetailSheet(
                 }
             }
 
-            if (onDelete != null) {
-                OutlinedButton(
-                    onClick = {
-                        onDelete()
-                        onDismiss()
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, crystal.liabilityRed.copy(alpha = 0.45f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("voucher_delete_button")
+            if (onEdit != null || onDelete != null) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.DeleteOutline,
-                        contentDescription = null,
-                        tint = crystal.liabilityRed,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.size(8.dp))
-                    Text(
-                        text = if (isBn) "লেনদেন মুছুন" else "Delete Transaction",
-                        color = crystal.liabilityRed,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    if (onEdit != null) {
+                        OutlinedButton(
+                            onClick = {
+                                haptics.trigger(HapticStyle.LIGHT_TAP)
+                                pendingProtectedAction = ProtectedTransactionAction.EDIT
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("voucher_edit_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Edit,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Text(
+                                text = if (isBn) "লেনদেন এডিট করুন" else "Edit Transaction",
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    if (onDelete != null) {
+                        OutlinedButton(
+                            onClick = {
+                                haptics.trigger(HapticStyle.LIGHT_TAP)
+                                pendingProtectedAction = ProtectedTransactionAction.DELETE
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, crystal.liabilityRed.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("voucher_delete_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DeleteOutline,
+                                contentDescription = null,
+                                tint = crystal.liabilityRed,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Text(
+                                text = if (isBn) "লেনদেন মুছুন" else "Delete Transaction",
+                                color = crystal.liabilityRed,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
                 }
             }
 
             Spacer(modifier = Modifier.height(6.dp))
         }
+    }
+
+    pendingProtectedAction?.let { protectedAction ->
+        TransactionActionSecurityDialog(
+            action = protectedAction,
+            txSummaryTitle = tx.title.ifBlank { tx.category.label(language) },
+            txFormattedAmount = signedAmount,
+            prefs = prefs,
+            language = language,
+            strings = strings,
+            biometricCapabilityOverride = biometricCapabilityOverride,
+            biometricAuthenticatorOverride = biometricAuthenticatorOverride,
+            onConfirmed = {
+                pendingProtectedAction = null
+                when (protectedAction) {
+                    ProtectedTransactionAction.EDIT -> onEdit?.invoke()
+                    ProtectedTransactionAction.DELETE -> onDelete?.invoke()
+                }
+                onDismiss()
+            },
+            onDismiss = {
+                pendingProtectedAction = null
+            }
+        )
     }
 }
 

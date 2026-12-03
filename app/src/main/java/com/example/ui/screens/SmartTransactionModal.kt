@@ -2,10 +2,16 @@ package com.example.ui.screens
 
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
+import android.text.format.DateFormat
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,15 +23,19 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Calculate
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -42,28 +52,41 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.core.CalculatorEngine
+import com.example.data.ai.ReceiptVoucherMatcher
 import com.example.data.ai.UnifiedCategoryDetector
 import com.example.data.local.AccountEntity
+import com.example.data.local.TransactionEntity
 import com.example.data.market.MarketSnapshot
 import com.example.data.model.AccountBalanceGuard
 import com.example.data.model.AccountNameResolver
+import com.example.data.model.AccountType
 import com.example.data.model.AppCurrency
 import com.example.data.model.BuiltInCategoriesCatalog
 import com.example.data.model.ExpenseCategory
+import com.example.data.model.InvestmentReturnCodec
 import com.example.data.model.ManagedCategoryItem
 import com.example.data.model.TransactionType
+import com.example.data.model.TransferConversionCalculator
+import com.example.data.model.TransferNoteCodec
 import com.example.localization.AppLanguage
 import com.example.localization.AppStrings
 import com.example.localization.BdtFormatter
 import com.example.ui.components.UnifiedCategoryPickerSection
+import com.example.ui.components.WalletSelectionPillGroup
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalCrystalColors
 import java.text.SimpleDateFormat
@@ -112,7 +135,19 @@ fun SmartTransactionModal(
     ) -> Unit)? = null,
     managedCategoryOverrides: List<ManagedCategoryItem> = emptyList(),
     deletedCategoryIds: Set<String> = emptySet(),
-    onAddCustomCategory: ((ManagedCategoryItem) -> Unit)? = null
+    onAddCustomCategory: ((ManagedCategoryItem) -> Unit)? = null,
+    editingTransaction: TransactionEntity? = null,
+    userCountryCode: String = "BD",
+    onExecuteTransferWithAdjustment: ((
+        fromId: Long,
+        toId: Long,
+        amount: Double,
+        note: String,
+        timestamp: Long,
+        customConversionRate: Double?,
+        adjustmentPercent: Double,
+        fixedAdjustmentAmount: Double
+    ) -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val crystal = LocalCrystalColors.current
@@ -129,27 +164,78 @@ fun SmartTransactionModal(
         BuiltInCategoriesCatalog.mergedAll(managedCategoryOverrides, deletedCategoryIds)
     }
 
-    var mode by remember { mutableStateOf(initialMode) }
-    var expression by remember { mutableStateOf("") }
-    var keypadVisible by remember { mutableStateOf(autoOpenKeypad) }
-    var title by remember { mutableStateOf("") }
-    var note by remember { mutableStateOf("") }
-    var hasManualTypeOverride by remember { mutableStateOf(false) }
-    var hasManualCategoryOverride by remember { mutableStateOf(false) }
-    var isCategoryAutoDetected by remember { mutableStateOf(false) }
-
-    var selectedManagedCategoryId by remember {
-        mutableStateOf(
+    val isEditMode = editingTransaction != null
+    val initialTxMode = editingTransaction?.type ?: initialMode
+    val initialInvReturnRef = remember(editingTransaction) {
+        editingTransaction?.let { InvestmentReturnCodec.parseRef(it.note) }
+    }
+    val initialParsedTransfer = remember(editingTransaction, accounts, marketSnapshot) {
+        editingTransaction?.takeIf { it.type == TransactionType.TRANSFER }?.let { tx ->
+            TransferNoteCodec.parse(tx, tx.toAccountId?.let { destId -> accounts.firstOrNull { a -> a.id == destId } }, marketSnapshot)
+        }
+    }
+    val initialCleanNote = remember(editingTransaction) {
+        when {
+            editingTransaction == null -> ""
+            editingTransaction.type == TransactionType.TRANSFER -> TransferNoteCodec.stripEncodedSegment(editingTransaction.note)
+            else -> InvestmentReturnCodec.stripTag(editingTransaction.note)
+        }
+    }
+    val initialCurrencyDecimals = remember(editingTransaction, defaultCurrencyCode) {
+        AppCurrency.fromCode(editingTransaction?.currencyCode ?: defaultCurrencyCode).decimalPlaces.coerceIn(0, 3)
+    }
+    val initialManagedCatId = remember(editingTransaction, initialTxMode, initialInvReturnRef, mergedExpenseCategories, mergedIncomeCategories) {
+        if (editingTransaction != null) {
+            if (initialInvReturnRef != null && initialTxMode == TransactionType.INCOME) {
+                InvestmentReturnCodec.INVESTMENT_RETURN_CATEGORY_ID
+            } else {
+                val pool = when (initialTxMode) {
+                    TransactionType.INCOME -> mergedIncomeCategories
+                    TransactionType.EXPENSE -> mergedExpenseCategories
+                    TransactionType.TRANSFER -> BuiltInCategoriesCatalog.defaultsFor(TransactionType.TRANSFER)
+                }
+                pool.firstOrNull { !it.isBuiltIn && (it.en.equals(editingTransaction.subcategory, true) || it.bn.equals(editingTransaction.subcategory, true)) }?.id
+                    ?: pool.firstOrNull { it.legacyCategory == editingTransaction.category }?.id
+                    ?: pool.firstOrNull()?.id
+                    ?: when (initialTxMode) {
+                        TransactionType.INCOME -> "inc_salary"
+                        TransactionType.TRANSFER -> "trf_wallet"
+                        TransactionType.EXPENSE -> "exp_food_dining"
+                    }
+            }
+        } else {
             when (initialMode) {
                 TransactionType.INCOME -> mergedIncomeCategories.firstOrNull()?.id ?: "inc_salary"
                 TransactionType.TRANSFER -> "trf_wallet"
                 TransactionType.EXPENSE -> mergedExpenseCategories.firstOrNull()?.id ?: "exp_food_dining"
             }
+        }
+    }
+
+    var mode by remember(editingTransaction?.id) { mutableStateOf(initialTxMode) }
+    var expression by remember(editingTransaction?.id) {
+        mutableStateOf(
+            editingTransaction?.let { CalculatorEngine.formatResult(it.amount, initialCurrencyDecimals) }.orEmpty()
         )
     }
-    var selectedCategory by remember {
+    var lastResolvedExpression by remember(editingTransaction?.id) { mutableStateOf("") }
+    var keypadVisible by remember(editingTransaction?.id) { mutableStateOf(autoOpenKeypad) }
+    var title by remember(editingTransaction?.id) {
         mutableStateOf(
-            when (initialMode) {
+            if (editingTransaction != null && editingTransaction.type != TransactionType.TRANSFER) editingTransaction.title else ""
+        )
+    }
+    var note by remember(editingTransaction?.id) { mutableStateOf(initialCleanNote) }
+    var hasManualTypeOverride by remember(editingTransaction?.id) { mutableStateOf(isEditMode) }
+    var hasManualCategoryOverride by remember(editingTransaction?.id) { mutableStateOf(isEditMode) }
+    var isCategoryAutoDetected by remember(editingTransaction?.id) { mutableStateOf(false) }
+
+    var selectedManagedCategoryId by remember(editingTransaction?.id) {
+        mutableStateOf(initialManagedCatId)
+    }
+    var selectedCategory by remember(editingTransaction?.id) {
+        mutableStateOf(
+            editingTransaction?.category ?: when (initialMode) {
                 TransactionType.INCOME -> ExpenseCategory.SALARY_INCOME
                 TransactionType.TRANSFER -> ExpenseCategory.TRANSFER
                 TransactionType.EXPENSE -> ExpenseCategory.FOOD_DINING
@@ -167,8 +253,12 @@ fun SmartTransactionModal(
         activeManagedCategories.firstOrNull { it.id == selectedManagedCategoryId }
             ?: activeManagedCategories.firstOrNull()
     }
-    var selectedSubcategory by remember(selectedManagedCategory?.id) {
-        mutableStateOf(selectedManagedCategory?.subcategories?.firstOrNull()?.key.orEmpty())
+    var selectedSubcategory by remember(selectedManagedCategory?.id, editingTransaction?.id, language) {
+        val preserved = editingTransaction?.subcategory?.takeIf {
+            it.isNotBlank() && selectedManagedCategory?.id == initialManagedCatId
+        }
+        val initialSub = preserved ?: selectedManagedCategory?.subcategories?.firstOrNull()?.label(language).orEmpty()
+        mutableStateOf(initialSub)
     }
 
     // Unified live category & type detection as user types title/note (unless manually overridden)
@@ -199,30 +289,124 @@ fun SmartTransactionModal(
             if (isSpecificMatch) {
                 selectedManagedCategoryId = detected.managedCategory.id
                 selectedCategory = detected.legacyCategory
+                if (detected.isExactCustomMatch) {
+                    selectedSubcategory = detected.managedCategory.label(language)
+                }
                 isCategoryAutoDetected = true
             }
         }
     }
 
-    val resolvedDefaultId = remember(accounts, defaultAccountId) {
-        accounts.firstOrNull { it.id == defaultAccountId }?.id ?: accounts.firstOrNull()?.id ?: 0L
+    val resolvedDefaultId = remember(accounts, defaultAccountId, editingTransaction?.id) {
+        editingTransaction?.accountId?.takeIf { id -> accounts.any { it.id == id } }
+            ?: accounts.firstOrNull { it.id == defaultAccountId }?.id
+            ?: accounts.firstOrNull()?.id
+            ?: 0L
     }
-    var selectedAccountId by remember(resolvedDefaultId) { mutableLongStateOf(resolvedDefaultId) }
-    var toAccountId by remember(accounts, resolvedDefaultId) {
+    var selectedAccountId by remember(resolvedDefaultId, editingTransaction?.id) { mutableLongStateOf(resolvedDefaultId) }
+    var toAccountId by remember(accounts, resolvedDefaultId, editingTransaction?.id) {
         mutableLongStateOf(
-            accounts.firstOrNull { it.id != resolvedDefaultId }?.id ?: resolvedDefaultId
+            editingTransaction?.toAccountId?.takeIf { id -> accounts.any { it.id == id } }
+                ?: accounts.firstOrNull { it.id != resolvedDefaultId }?.id
+                ?: resolvedDefaultId
         )
     }
-    var selectedTimestamp by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    var customRateText by remember(selectedAccountId, toAccountId) { mutableStateOf("") }
-
-    val evaluatedAmount = remember(expression) {
-        CalculatorEngine.evaluate(expression) ?: 0.0
+    val investmentAccounts = remember(accounts) {
+        accounts.filter { it.type == AccountType.INVESTMENT }
     }
+    val liquidAccounts = remember(accounts) {
+        accounts.filter { it.type.isLiquid }
+    }
+    val isInvestmentReturnSelected = mode == TransactionType.INCOME &&
+        selectedManagedCategoryId == InvestmentReturnCodec.INVESTMENT_RETURN_CATEGORY_ID
+    var selectedSourceInvestmentId by remember(investmentAccounts, editingTransaction?.id) {
+        mutableLongStateOf(
+            initialInvReturnRef?.accountId?.takeIf { id -> investmentAccounts.any { it.id == id } }
+                ?: investmentAccounts.firstOrNull()?.id
+                ?: 0L
+        )
+    }
+    LaunchedEffect(isInvestmentReturnSelected, accounts) {
+        if (isInvestmentReturnSelected) {
+            val currentAcc = accounts.firstOrNull { it.id == selectedAccountId }
+            if (currentAcc?.type == AccountType.INVESTMENT && liquidAccounts.isNotEmpty()) {
+                selectedAccountId = liquidAccounts.first().id
+            }
+            if (selectedSourceInvestmentId == 0L && investmentAccounts.isNotEmpty()) {
+                selectedSourceInvestmentId = investmentAccounts.first().id
+            }
+        }
+    }
+    var selectedTimestamp by remember(editingTransaction?.id) {
+        mutableLongStateOf(editingTransaction?.timestamp ?: System.currentTimeMillis())
+    }
+    var customRateText by remember(selectedAccountId, toAccountId, editingTransaction?.id) {
+        mutableStateOf(
+            if (editingTransaction != null &&
+                selectedAccountId == editingTransaction.accountId &&
+                toAccountId == editingTransaction.toAccountId &&
+                initialParsedTransfer != null &&
+                initialParsedTransfer.isCrossCurrency &&
+                initialParsedTransfer.isRecordedRate
+            ) {
+                CalculatorEngine.formatResult(initialParsedTransfer.exchangeRate, 4)
+            } else {
+                ""
+            }
+        )
+    }
+
     val activeAccount = accounts.firstOrNull { it.id == selectedAccountId }
     val destAccount = accounts.firstOrNull { it.id == toAccountId }
     val activeCurrencyCode = activeAccount?.currencyCode ?: defaultCurrencyCode
     val activeCurrency = AppCurrency.fromCode(activeCurrencyCode)
+    val currencyMaxDecimals = activeCurrency.decimalPlaces.coerceIn(0, 3)
+
+    val autoDefaultAdjPercent = remember(activeAccount?.currencyCode, destAccount?.currencyCode, userCountryCode) {
+        if (activeAccount != null && destAccount != null) {
+            TransferConversionCalculator.defaultAdjustmentPercent(
+                sourceCurrencyCode = activeAccount.currencyCode,
+                destCurrencyCode = destAccount.currencyCode,
+                userCountryCode = userCountryCode
+            )
+        } else {
+            0.0
+        }
+    }
+    var adjustmentPercentText by remember(selectedAccountId, toAccountId, editingTransaction?.id, userCountryCode) {
+        val isEditingSamePair = editingTransaction != null &&
+            selectedAccountId == editingTransaction.accountId &&
+            toAccountId == editingTransaction.toAccountId &&
+            initialParsedTransfer != null &&
+            initialParsedTransfer.isRecordedRate
+        val initialPercent = if (isEditingSamePair) {
+            initialParsedTransfer.adjustmentPercent
+        } else {
+            autoDefaultAdjPercent
+        }
+        mutableStateOf(TransferConversionCalculator.formatEditableDecimal(initialPercent))
+    }
+    var fixedAdjustmentText by remember(selectedAccountId, toAccountId, editingTransaction?.id) {
+        val isEditingSamePair = editingTransaction != null &&
+            selectedAccountId == editingTransaction.accountId &&
+            toAccountId == editingTransaction.toAccountId &&
+            initialParsedTransfer != null &&
+            initialParsedTransfer.isRecordedRate
+        val initialFixed = if (isEditingSamePair) {
+            initialParsedTransfer.fixedAdjustmentAmount
+        } else {
+            0.0
+        }
+        mutableStateOf(TransferConversionCalculator.formatEditableDecimal(initialFixed))
+    }
+
+    val isDivisionByZero = remember(expression) {
+        CalculatorEngine.isDivisionByZero(expression)
+    }
+    val evaluatedAmount = remember(expression, currencyMaxDecimals) {
+        val raw = CalculatorEngine.evaluate(expression) ?: 0.0
+        if (raw <= 0.0) 0.0 else CalculatorEngine.roundToCurrency(raw, currencyMaxDecimals)
+    }
     val isCrossCurrencyTransfer = mode == TransactionType.TRANSFER &&
         activeAccount != null &&
         destAccount != null &&
@@ -238,50 +422,96 @@ fun SmartTransactionModal(
     }
     val effectiveTransferRate = customRateText.toDoubleOrNull()?.takeIf { it > 0.0 && it.isFinite() }
         ?: marketTransferRate
+    val parsedAdjustmentPercent = remember(adjustmentPercentText) {
+        TransferConversionCalculator.parseSignedDecimalOrZero(adjustmentPercentText)
+    }
+    val parsedFixedAdjustment = remember(fixedAdjustmentText) {
+        TransferConversionCalculator.parseSignedDecimalOrZero(fixedAdjustmentText)
+    }
+    val transferBreakdown = remember(
+        mode,
+        evaluatedAmount,
+        activeAccount?.currencyCode,
+        destAccount?.currencyCode,
+        effectiveTransferRate,
+        parsedAdjustmentPercent,
+        parsedFixedAdjustment
+    ) {
+        if (mode == TransactionType.TRANSFER && activeAccount != null && destAccount != null) {
+            TransferConversionCalculator.calculate(
+                sourceAmount = evaluatedAmount,
+                sourceCurrencyCode = activeAccount.currencyCode,
+                destCurrencyCode = destAccount.currencyCode,
+                exchangeRate = effectiveTransferRate,
+                adjustmentPercent = parsedAdjustmentPercent,
+                fixedAdjustmentAmount = parsedFixedAdjustment
+            )
+        } else {
+            null
+        }
+    }
 
+    val appHaptics = com.example.core.LocalAppHaptics.current
+    val hapticContext = androidx.compose.ui.platform.LocalContext.current
+    val hapticView = androidx.compose.ui.platform.LocalView.current
     fun triggerHaptic() {
-        if (hapticEnabled) {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        if (!hapticEnabled) return
+        if (appHaptics !== com.example.core.NoOpAppHapticController) {
+            appHaptics.trigger(com.example.core.HapticStyle.LIGHT_TAP)
+        } else {
+            com.example.core.DeviceHapticEngine.vibrate(
+                context = hapticContext,
+                view = hapticView,
+                composeHaptic = haptic,
+                style = com.example.core.HapticStyle.LIGHT_TAP,
+                enabled = true
+            )
         }
     }
 
     fun onKeypadPress(key: String) {
         triggerHaptic()
         when (key) {
-            "C" -> expression = ""
-            "⌫" -> if (expression.isNotEmpty()) expression = expression.dropLast(1)
-            "=" -> {
-                CalculatorEngine.evaluate(expression)?.let { valRes ->
-                    expression = CalculatorEngine.formatResult(valRes)
-                }
+            "C" -> {
+                expression = ""
+                lastResolvedExpression = ""
             }
-            "+", "-", "×", "÷" -> {
-                if (expression.isEmpty() && key == "-") {
-                    expression = "-"
-                } else if (expression.isNotEmpty()) {
-                    val last = expression.last().toString()
-                    expression = if (last in listOf("+", "-", "×", "÷")) {
-                        expression.dropLast(1) + key
+            "=" -> {
+                if (expression.isNotEmpty() && !CalculatorEngine.isDivisionByZero(expression)) {
+                    val formattedExpr = if (CalculatorEngine.hasOperator(expression)) {
+                        "${CalculatorEngine.formatExpressionDisplay(expression)} ="
                     } else {
-                        expression + key
+                        ""
+                    }
+                    CalculatorEngine.evaluate(expression)?.let { valRes ->
+                        expression = CalculatorEngine.formatResult(valRes, currencyMaxDecimals)
+                        lastResolvedExpression = formattedExpr
                     }
                 }
             }
-            "." -> {
-                val lastSegment = expression.split("+", "-", "×", "÷").lastOrNull().orEmpty()
-                if (!lastSegment.contains(".")) {
-                    expression += if (lastSegment.isEmpty()) "0." else "."
-                }
-            }
             else -> {
-                if (expression.length < 22) expression += key
+                lastResolvedExpression = ""
+                expression = CalculatorEngine.applyKeypadInput(
+                    currentExpression = expression,
+                    key = key,
+                    maxDecimals = currencyMaxDecimals
+                )
             }
         }
     }
 
     val activeTzId = java.util.TimeZone.getDefault().id
-    val dateFormatter = remember(activeTzId) {
-        SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()).apply {
+    val is24Hour = DateFormat.is24HourFormat(context)
+    val dateOnlyFormatter = remember(activeTzId, language) {
+        SimpleDateFormat("dd MMM yyyy", Locale.forLanguageTag(language.localeTag)).apply {
+            timeZone = java.util.TimeZone.getTimeZone(activeTzId)
+        }
+    }
+    val timeOnlyFormatter = remember(activeTzId, language, is24Hour) {
+        SimpleDateFormat(
+            if (is24Hour) "HH:mm" else "hh:mm a",
+            Locale.forLanguageTag(language.localeTag)
+        ).apply {
             timeZone = java.util.TimeZone.getTimeZone(activeTzId)
         }
     }
@@ -301,9 +531,14 @@ fun SmartTransactionModal(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = strings.addTransactionTitle,
+                text = if (isEditMode) {
+                    if (language == AppLanguage.BN) "লেনদেন এডিট করুন" else "Edit Transaction"
+                } else {
+                    strings.addTransactionTitle
+                },
                 style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.testTag("smart_tx_modal_title")
             )
 
             // 3 Transaction Modes: Expense, Income, Transfer
@@ -352,15 +587,41 @@ fun SmartTransactionModal(
                 }
             }
 
-            // Calculator Display + Built-in Smart Keypad
+            // Clean Amount & Live Financial Calculator Display Box
+            val amountHeaderTitle = if (language == AppLanguage.BN) {
+                "পরিমাণ (${activeCurrency.code})"
+            } else {
+                "Amount (${activeCurrency.code})"
+            }
+            val liveExpressionLine = remember(expression, lastResolvedExpression) {
+                when {
+                    CalculatorEngine.hasOperator(expression) ->
+                        CalculatorEngine.formatExpressionDisplay(expression)
+                    lastResolvedExpression.isNotBlank() ->
+                        lastResolvedExpression
+                    expression.contains(".") ->
+                        expression
+                    else -> ""
+                }
+            }
+
             Surface(
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
-                shape = RoundedCornerShape(18.dp),
+                color = if (crystal.isDark) Color(0xFF101929) else MaterialTheme.colorScheme.primary.copy(alpha = 0.07f),
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isDivisionByZero) {
+                        crystal.liabilityRed.copy(alpha = 0.65f)
+                    } else {
+                        crystal.glassBorder
+                    }
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, crystal.glassBorder, RoundedCornerShape(18.dp))
+                    .testTag("calc_amount_card")
             ) {
-                Column(modifier = Modifier.padding(14.dp)) {
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                    // Concise Header: "পরিমাণ (BDT)" + Currency Flag/Code Badge (no redundant helper sentences)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -368,7 +629,8 @@ fun SmartTransactionModal(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Calculate,
@@ -377,31 +639,115 @@ fun SmartTransactionModal(
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = "${strings.amountLabel} • ${activeCurrency.shortBadge()}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = crystal.mutedText
+                                text = amountHeaderTitle,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = crystal.mutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("calc_amount_header_title")
                             )
                         }
-                        Text(
-                            text = expression.ifBlank { strings.calculatorExprHint },
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
-                            color = crystal.mutedText
-                        )
+
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary.copy(
+                                alpha = if (crystal.isDark) 0.18f else 0.12f
+                            ),
+                            border = BorderStroke(
+                                width = 0.8.dp,
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
+                            ),
+                            modifier = Modifier.testTag("calc_currency_badge")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Text(
+                                    text = activeCurrency.flag,
+                                    fontSize = 13.sp
+                                )
+                                Text(
+                                    text = activeCurrency.code,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
                     }
-                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // Live Calculation Expression Preview Line directly above the main amount
+                    if (liveExpressionLine.isNotEmpty() || isDivisionByZero) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (isDivisionByZero) {
+                                Text(
+                                    text = if (language == AppLanguage.BN) {
+                                        "০ দিয়ে ভাগ করা যাবে না"
+                                    } else {
+                                        "Cannot divide by 0"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = crystal.liabilityRed,
+                                    modifier = Modifier.testTag("calc_div_zero_error")
+                                )
+                            } else {
+                                Spacer(modifier = Modifier.size(1.dp))
+                            }
+                            if (liveExpressionLine.isNotEmpty()) {
+                                Text(
+                                    text = liveExpressionLine,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontWeight = FontWeight.Medium,
+                                        letterSpacing = 0.4.sp
+                                    ),
+                                    color = if (CalculatorEngine.hasOperator(expression)) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.92f)
+                                    } else {
+                                        crystal.mutedText
+                                    },
+                                    textAlign = TextAlign.End,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .testTag("calc_expression_preview")
+                                )
+                            }
+                        }
+                    }
+
                     Text(
                         text = BdtFormatter.formatCurrency(evaluatedAmount, activeCurrencyCode, language),
                         style = MaterialTheme.typography.headlineLarge.copy(
                             fontFamily = JetBrainsMonoFamily,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 32.sp
                         ),
                         color = when (mode) {
                             TransactionType.EXPENSE -> crystal.liabilityRed
                             TransactionType.INCOME -> crystal.assetGreen
                             TransactionType.TRANSFER -> MaterialTheme.colorScheme.primary
                         },
-                        modifier = Modifier.testTag("calc_display_amount")
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("calc_display_amount")
                     )
+
                     if (mode == TransactionType.TRANSFER && activeAccount != null && destAccount != null) {
                         val routePreview = AccountNameResolver.formatTransferRouteTitle(
                             fromAccount = activeAccount,
@@ -417,24 +763,54 @@ fun SmartTransactionModal(
                             maxLines = 2,
                             modifier = Modifier.testTag("transfer_route_preview")
                         )
-                        if (isCrossCurrencyTransfer) {
+                        if (activeAccount.type == AccountType.INVESTMENT || destAccount.type == AccountType.INVESTMENT) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            val investmentTransferHint = when {
+                                destAccount.type == AccountType.INVESTMENT -> if (language == AppLanguage.BN) {
+                                    "মূলধন বিনিয়োগ • দৈনিক খরচ হিসেবে গণ্য হবে না"
+                                } else {
+                                    "Capital Allocation • Not counted as a daily expense"
+                                }
+                                else -> if (language == AppLanguage.BN) {
+                                    "মূলধন ফেরত • বিনিয়োগকৃত মূলধন কমে ওয়ালেটে যোগ হবে"
+                                } else {
+                                    "Capital Return • Reduces invested capital & credits wallet"
+                                }
+                            }
+                            Text(
+                                text = investmentTransferHint,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = crystal.assetGreen,
+                                modifier = Modifier.testTag("transfer_investment_rule_hint")
+                            )
+                        }
+                        if (transferBreakdown != null && (isCrossCurrencyTransfer || transferBreakdown.hasAdjustment)) {
                             val srcLabel = AccountNameResolver.currencyShortLabel(activeAccount.currencyCode)
                             val dstCur = AppCurrency.fromCode(destAccount.currencyCode)
-                            val converted = evaluatedAmount * effectiveTransferRate
                             val rateFormatted = BdtFormatter.formatCurrency(effectiveTransferRate, dstCur.code, language)
                             val oneDigit = if (language == AppLanguage.BN) "১" else "1"
+                            val adjBadge = TransferNoteCodec.formatAdjustmentBadge(
+                                adjustmentPercent = transferBreakdown.adjustmentPercent,
+                                fixedAdjustmentAmount = transferBreakdown.fixedAdjustmentAmount,
+                                destCurrencyCode = dstCur.code,
+                                language = language
+                            )
+                            val adjSuffix = if (adjBadge.isNotBlank()) " ($adjBadge)" else ""
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = if (evaluatedAmount > 0.0) {
-                                    "${BdtFormatter.formatCurrency(evaluatedAmount, activeAccount.currencyCode, language)} → ${BdtFormatter.formatCurrency(converted, dstCur.code, language)} • $oneDigit $srcLabel = $rateFormatted"
-                                } else {
-                                    "$oneDigit $srcLabel = $rateFormatted"
+                                text = when {
+                                    evaluatedAmount > 0.0 && isCrossCurrencyTransfer ->
+                                        "${BdtFormatter.formatCurrency(evaluatedAmount, activeAccount.currencyCode, language)} → ${BdtFormatter.formatCurrency(transferBreakdown.finalCreditedAmount, dstCur.code, language)} • $oneDigit $srcLabel = $rateFormatted$adjSuffix"
+                                    evaluatedAmount > 0.0 ->
+                                        "${BdtFormatter.formatCurrency(evaluatedAmount, activeAccount.currencyCode, language)} → ${BdtFormatter.formatCurrency(transferBreakdown.finalCreditedAmount, dstCur.code, language)}$adjSuffix"
+                                    else ->
+                                        "$oneDigit $srcLabel = $rateFormatted$adjSuffix"
                                 },
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     fontFamily = JetBrainsMonoFamily,
                                     fontWeight = FontWeight.SemiBold
                                 ),
-                                color = MaterialTheme.colorScheme.primary,
+                                color = crystal.assetGreen,
                                 modifier = Modifier.testTag("transfer_conversion_preview")
                             )
                         }
@@ -444,21 +820,34 @@ fun SmartTransactionModal(
 
             if (keypadVisible) {
                 SmartCalculatorKeypad(
+                    decimalEnabled = currencyMaxDecimals > 0,
+                    language = language,
                     onKeyPress = ::onKeypadPress
                 )
             } else {
                 OutlinedTextField(
                     value = expression,
-                    onValueChange = { expression = it.filter { c -> c.isDigit() || c == '.' || c in listOf('+', '-', '×', '÷', '*', '/') } },
-                    label = { Text(strings.amountLabel) },
+                    onValueChange = { raw ->
+                        lastResolvedExpression = ""
+                        expression = raw
+                            .replace("*", "×")
+                            .replace("/", "÷")
+                            .filter { c -> c.isDigit() || c == '.' || c in listOf('+', '-', '×', '÷', '%') }
+                            .take(32)
+                    },
+                    label = { Text(if (language.isBangla) "পরিমাণ" else "Amount") },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("calc_manual_amount_input")
                 )
             }
             androidx.compose.material3.TextButton(
                 onClick = { keypadVisible = !keypadVisible },
-                modifier = Modifier.align(Alignment.End)
+                modifier = Modifier
+                    .align(Alignment.End)
+                    .testTag("calc_keypad_toggle_button")
             ) {
                 Text(if (keypadVisible) strings.hideKeypadBtn else strings.showKeypadBtn)
             }
@@ -466,42 +855,30 @@ fun SmartTransactionModal(
             // Account / Wallet Selectors
             if (mode == TransactionType.TRANSFER) {
                 Text(text = strings.fromWalletLabel, style = MaterialTheme.typography.labelLarge)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    accounts.forEach { acc ->
-                        val chipName = AccountNameResolver.formatTransferEndpoint(acc, accounts, language)
-                        FilterChip(
-                            selected = selectedAccountId == acc.id,
-                            onClick = { selectedAccountId = acc.id },
-                            label = {
-                                Text("$chipName • ${BdtFormatter.formatBalance(acc.balance, acc.currencyCode, language)}")
-                            }
-                        )
+                WalletSelectionPillGroup(
+                    accounts = accounts,
+                    allAccounts = accounts,
+                    selectedAccountId = selectedAccountId,
+                    language = language,
+                    testTagPrefix = "tx_from_account",
+                    onSelectAccount = { acc ->
+                        triggerHaptic()
+                        selectedAccountId = acc.id
                     }
-                }
+                )
 
                 Text(text = strings.toWalletLabel, style = MaterialTheme.typography.labelLarge)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    accounts.forEach { acc ->
-                        val chipName = AccountNameResolver.formatTransferEndpoint(acc, accounts, language)
-                        FilterChip(
-                            selected = toAccountId == acc.id,
-                            onClick = { toAccountId = acc.id },
-                            label = {
-                                Text("$chipName • ${BdtFormatter.formatBalance(acc.balance, acc.currencyCode, language)}")
-                            }
-                        )
+                WalletSelectionPillGroup(
+                    accounts = accounts,
+                    allAccounts = accounts,
+                    selectedAccountId = toAccountId,
+                    language = language,
+                    testTagPrefix = "tx_to_account",
+                    onSelectAccount = { acc ->
+                        triggerHaptic()
+                        toAccountId = acc.id
                     }
-                }
+                )
 
                 if (isCrossCurrencyTransfer && activeAccount != null && destAccount != null) {
                     val srcLabel = AccountNameResolver.currencyShortLabel(activeAccount.currencyCode)
@@ -523,17 +900,391 @@ fun SmartTransactionModal(
                         },
                         placeholder = { Text(rateHint) },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("transfer_rate_input")
                     )
                 }
+
+                if (activeAccount != null && destAccount != null && activeAccount.id != destAccount.id) {
+                    val dstCur = AppCurrency.fromCode(destAccount.currencyCode)
+                    val dstLabel = AccountNameResolver.currencyShortLabel(destAccount.currencyCode)
+                    val isBn = language == AppLanguage.BN
+
+                    // Smart auto-fill badge + quick adjustment chips
+                    Surface(
+                        color = if (autoDefaultAdjPercent > 0.0) {
+                            crystal.assetGreenBg
+                        } else if (crystal.isDark) {
+                            Color.White.copy(alpha = 0.05f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(
+                            width = 0.8.dp,
+                            color = if (autoDefaultAdjPercent > 0.0) {
+                                crystal.assetGreen.copy(alpha = 0.36f)
+                            } else {
+                                crystal.glassBorder
+                            }
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (autoDefaultAdjPercent > 0.0) {
+                                if (isBn) {
+                                    "বাংলাদেশ রেমিট্যান্স প্রণোদনা (+২.৫% স্বয়ংক্রিয় • পরিবর্তনযোগ্য)"
+                                } else {
+                                    "Bangladesh remittance incentive (+2.5% auto • editable)"
+                                }
+                            } else {
+                                if (isBn) {
+                                    "সমন্বয় ডিফল্ট ০% • ম্যানুয়ালি % বা নির্দিষ্ট পরিমাণ দিন"
+                                } else {
+                                    "Default 0% • Enter custom % or fixed adjustment"
+                                }
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (autoDefaultAdjPercent > 0.0) crystal.assetGreen else crystal.mutedText,
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .testTag("transfer_adjustment_auto_badge")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (autoDefaultAdjPercent > 0.0) {
+                            val is25Selected = kotlin.math.abs(parsedAdjustmentPercent - TransferConversionCalculator.BANGLADESH_REMITTANCE_INCENTIVE_PERCENT) < 0.001
+                            FilterChip(
+                                selected = is25Selected,
+                                onClick = {
+                                    triggerHaptic()
+                                    adjustmentPercentText = TransferConversionCalculator.formatEditableDecimal(
+                                        TransferConversionCalculator.BANGLADESH_REMITTANCE_INCENTIVE_PERCENT
+                                    )
+                                },
+                                label = {
+                                    Text(if (isBn) "+২.৫%" else "+2.5%")
+                                },
+                                modifier = Modifier.testTag("transfer_percent_chip_bd_2_5")
+                            )
+                        }
+                        val isZeroSelected = kotlin.math.abs(parsedAdjustmentPercent) < 0.001
+                        FilterChip(
+                            selected = isZeroSelected,
+                            onClick = {
+                                triggerHaptic()
+                                adjustmentPercentText = ""
+                            },
+                            label = {
+                                Text(if (isBn) "০%" else "0%")
+                            },
+                            modifier = Modifier.testTag("transfer_percent_chip_0")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = adjustmentPercentText,
+                            onValueChange = { raw ->
+                                adjustmentPercentText = TransferConversionCalculator.sanitizeSignedDecimalInput(raw, maxLength = 8)
+                            },
+                            label = {
+                                Text(if (isBn) "সমন্বয় (%)" else "Adjustment (%)")
+                            },
+                            placeholder = { Text(if (isBn) "০" else "0") },
+                            suffix = { Text("%") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("transfer_adjustment_percent_input")
+                        )
+                        OutlinedTextField(
+                            value = fixedAdjustmentText,
+                            onValueChange = { raw ->
+                                fixedAdjustmentText = TransferConversionCalculator.sanitizeSignedDecimalInput(raw, maxLength = 12)
+                            },
+                            label = {
+                                Text(if (isBn) "নির্দিষ্ট ($dstLabel)" else "Fixed ($dstLabel)")
+                            },
+                            placeholder = { Text(if (isBn) "০" else "0") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("transfer_fixed_adjustment_input")
+                        )
+                    }
+
+                    if (transferBreakdown != null && (evaluatedAmount > 0.0 || isCrossCurrencyTransfer || transferBreakdown.hasAdjustment)) {
+                        val destBaseBalance = remember(destAccount, editingTransaction, initialParsedTransfer) {
+                            var bal = destAccount.balance
+                            val oldTx = editingTransaction
+                            if (oldTx != null && oldTx.type == TransactionType.TRANSFER) {
+                                if (oldTx.toAccountId == destAccount.id) {
+                                    val revAmt = if (initialParsedTransfer != null && initialParsedTransfer.isRecordedRate) {
+                                        initialParsedTransfer.receivedAmount
+                                    } else {
+                                        oldTx.amount
+                                    }
+                                    bal = if (destAccount.type == AccountType.CREDIT_CARD) {
+                                        AccountBalanceGuard.clampNonNegative(bal + revAmt)
+                                    } else {
+                                        AccountBalanceGuard.deductOrZero(bal, revAmt)
+                                    }
+                                }
+                                if (oldTx.accountId == destAccount.id) {
+                                    bal = if (destAccount.type == AccountType.CREDIT_CARD) {
+                                        AccountBalanceGuard.deductOrZero(bal, oldTx.amount)
+                                    } else {
+                                        AccountBalanceGuard.clampNonNegative(AccountBalanceGuard.clampNonNegative(bal) + oldTx.amount)
+                                    }
+                                }
+                            }
+                            bal
+                        }
+                        val projectedTargetBalance = if (destAccount.type == AccountType.CREDIT_CARD) {
+                            AccountBalanceGuard.deductOrZero(destBaseBalance, transferBreakdown.finalCreditedAmount)
+                        } else {
+                            AccountBalanceGuard.clampNonNegative(
+                                AccountBalanceGuard.clampNonNegative(destBaseBalance) + transferBreakdown.finalCreditedAmount
+                            )
+                        }
+                        val targetDisplayName = AccountNameResolver.formatTransferEndpoint(destAccount, accounts, language)
+                        val deltaSign = if (destAccount.type == AccountType.CREDIT_CARD) "-" else "+"
+
+                        Surface(
+                            color = if (crystal.isDark) Color(0xFF132033) else Color(0xFFF1F8F5),
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, crystal.assetGreen.copy(alpha = if (crystal.isDark) 0.42f else 0.32f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("transfer_final_summary_card")
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = if (isBn) {
+                                        "চূড়ান্ত স্থানান্তর ও প্রাপক অ্যাকাউন্ট প্রিভিউ"
+                                    } else {
+                                        "Final Transfer & Target Account Preview"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = crystal.mutedText
+                                )
+
+                                if (transferBreakdown.isCrossCurrency) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("transfer_base_converted_row"),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = if (isBn) "মূল রূপান্তর" else "Base Converted",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = crystal.mutedText
+                                        )
+                                        Text(
+                                            text = BdtFormatter.formatCurrency(transferBreakdown.baseConvertedAmount, dstCur.code, language),
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontFamily = JetBrainsMonoFamily,
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+
+                                if (kotlin.math.abs(transferBreakdown.adjustmentPercent) >= 0.0001) {
+                                    val pctLabel = TransferConversionCalculator.formatLocalizedPercent(
+                                        transferBreakdown.adjustmentPercent,
+                                        language
+                                    )
+                                    val pctSign = if (transferBreakdown.percentAdjustmentAmount >= 0.0) "+" else "-"
+                                    val pctAmountFmt = BdtFormatter.formatCurrency(
+                                        kotlin.math.abs(transferBreakdown.percentAdjustmentAmount),
+                                        dstCur.code,
+                                        language
+                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("transfer_percent_adjustment_row"),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = if (isBn) "সমন্বয় ($pctLabel)" else "Adjustment ($pctLabel)",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = crystal.mutedText
+                                        )
+                                        Text(
+                                            text = "$pctSign$pctAmountFmt",
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontFamily = JetBrainsMonoFamily,
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            color = if (transferBreakdown.percentAdjustmentAmount >= 0.0) {
+                                                crystal.assetGreen
+                                            } else {
+                                                crystal.liabilityRed
+                                            }
+                                        )
+                                    }
+                                }
+
+                                if (kotlin.math.abs(transferBreakdown.fixedAdjustmentAmount) >= 0.0005) {
+                                    val fixSign = if (transferBreakdown.fixedAdjustmentAmount >= 0.0) "+" else "-"
+                                    val fixAmountFmt = BdtFormatter.formatCurrency(
+                                        kotlin.math.abs(transferBreakdown.fixedAdjustmentAmount),
+                                        dstCur.code,
+                                        language
+                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("transfer_fixed_adjustment_row"),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = if (isBn) "নির্দিষ্ট সমন্বয়" else "Fixed Adjustment",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = crystal.mutedText
+                                        )
+                                        Text(
+                                            text = "$fixSign$fixAmountFmt",
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontFamily = JetBrainsMonoFamily,
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            color = if (transferBreakdown.fixedAdjustmentAmount >= 0.0) {
+                                                crystal.assetGreen
+                                            } else {
+                                                crystal.liabilityRed
+                                            }
+                                        )
+                                    }
+                                }
+
+                                HorizontalDivider(thickness = 0.7.dp, color = crystal.glassBorder)
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (isBn) "চূড়ান্ত প্রাপ্য পরিমাণ" else "Final Credited Amount",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = BdtFormatter.formatCurrency(transferBreakdown.finalCreditedAmount, dstCur.code, language),
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontFamily = JetBrainsMonoFamily,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = crystal.assetGreen,
+                                        modifier = Modifier.testTag("transfer_final_credited_amount")
+                                    )
+                                }
+
+                                Surface(
+                                    color = if (crystal.isDark) Color.White.copy(alpha = 0.05f) else Color.White,
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(0.7.dp, crystal.glassBorder),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .semantics(mergeDescendants = true) {}
+                                        .testTag("transfer_target_card_preview")
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 11.dp, vertical = 9.dp),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = targetDisplayName,
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            if (transferBreakdown.finalCreditedAmount > 0.0) {
+                                                Text(
+                                                    text = "$deltaSign${BdtFormatter.formatCurrency(transferBreakdown.finalCreditedAmount, dstCur.code, language)}",
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontFamily = JetBrainsMonoFamily,
+                                                        fontWeight = FontWeight.Bold
+                                                    ),
+                                                    color = crystal.assetGreen
+                                                )
+                                            }
+                                        }
+                                        val curBalStr = BdtFormatter.formatBalance(destBaseBalance, dstCur.code, language)
+                                        val nextBalStr = BdtFormatter.formatBalance(projectedTargetBalance, dstCur.code, language)
+                                        Text(
+                                            text = if (isBn) {
+                                                "নতুন ব্যালেন্স: $curBalStr → $nextBalStr"
+                                            } else {
+                                                "New Balance: $curBalStr → $nextBalStr"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = JetBrainsMonoFamily,
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            color = crystal.mutedText
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             } else {
+                val dynamicTitleLabel = when (mode) {
+                    TransactionType.INCOME -> if (language.isBangla) {
+                        "ক্রেতা / গ্রাহক / আয়ের উৎস"
+                    } else {
+                        "Buyer / Customer / Income Source"
+                    }
+                    else -> if (language.isBangla) {
+                        "দোকান / রেস্টুরেন্ট / খরচের বিবরণ"
+                    } else {
+                        "Store / Merchant / Expense Title"
+                    }
+                }
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
-                    label = { Text(strings.titleOrMerchantLabel) },
+                    label = { Text(dynamicTitleLabel) },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
@@ -541,21 +1292,59 @@ fun SmartTransactionModal(
                         .testTag("tx_title_input")
                 )
 
-                Text(text = strings.selectWalletLabel, style = MaterialTheme.typography.labelLarge)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    accounts.forEach { acc ->
-                        val chipName = AccountNameResolver.formatTransferEndpoint(acc, accounts, language)
-                        FilterChip(
-                            selected = selectedAccountId == acc.id,
-                            onClick = { selectedAccountId = acc.id },
-                            label = {
-                                Text("$chipName (${BdtFormatter.formatBalance(acc.balance, acc.currencyCode, language)})")
-                            }
+                val selectableAccounts = if (isInvestmentReturnSelected && liquidAccounts.isNotEmpty()) {
+                    liquidAccounts
+                } else {
+                    accounts
+                }
+                val walletSelectorTitle = when {
+                    isInvestmentReturnSelected -> if (language.isBangla) {
+                        "লাভ গ্রহণের ওয়ালেট (ব্যাংক / এমএফএস / ক্যাশ)"
+                    } else {
+                        "Receiving Wallet (Bank / MFS / Cash)"
+                    }
+                    mode == TransactionType.INCOME -> if (language.isBangla) {
+                        "জমা হওয়ার ওয়ালেট / অ্যাকাউন্ট"
+                    } else {
+                        "Receiving Wallet / Account"
+                    }
+                    else -> if (language.isBangla) {
+                        "পেমেন্ট ওয়ালেট / কার্ড"
+                    } else {
+                        strings.selectWalletLabel
+                    }
+                }
+                Text(text = walletSelectorTitle, style = MaterialTheme.typography.labelLarge)
+                WalletSelectionPillGroup(
+                    accounts = selectableAccounts,
+                    allAccounts = accounts,
+                    selectedAccountId = selectedAccountId,
+                    language = language,
+                    testTagPrefix = "tx_select_account",
+                    onSelectAccount = { acc ->
+                        triggerHaptic()
+                        selectedAccountId = acc.id
+                    }
+                )
+
+                if (mode == TransactionType.EXPENSE && activeAccount?.type == AccountType.INVESTMENT) {
+                    Surface(
+                        color = crystal.warningAmberBg,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(0.8.dp, crystal.warningAmber.copy(alpha = 0.40f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("tx_business_expense_hint")
+                    ) {
+                        Text(
+                            text = if (language == AppLanguage.BN) {
+                                "ব্যবসায়িক খরচ • এই খরচ নির্বাচিত ব্যবসার মূলধন থেকে কাটা হবে এবং খরচে যুক্ত থাকবে।"
+                            } else {
+                                "Business Expense • Deducts from this business card's capital and logs as an expense."
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = crystal.warningAmber,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                         )
                     }
                 }
@@ -582,10 +1371,59 @@ fun SmartTransactionModal(
                     onAddCustomCategory = onAddCustomCategory
                 )
 
+                if (isInvestmentReturnSelected) {
+                    Surface(
+                        color = crystal.assetGreenBg,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(0.8.dp, crystal.assetGreen.copy(alpha = 0.36f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("tx_investment_profit_hint")
+                    ) {
+                        Text(
+                            text = if (language == AppLanguage.BN) {
+                                "মূলধন অপরিবর্তিত রেখে নির্বাচিত ওয়ালেটে ব্যবসায়িক লাভ জমা হবে এবং অর্জিত লাভে যুক্ত হবে।"
+                            } else {
+                                "Credits profit to the selected wallet while keeping invested capital intact and tracking cumulative return."
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = crystal.assetGreen,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+
+                    if (investmentAccounts.isNotEmpty()) {
+                        Text(
+                            text = if (language == AppLanguage.BN) {
+                                "উৎস ব্যবসা / বিনিয়োগ"
+                            } else {
+                                "Source Business / Investment"
+                            },
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .testTag("tx_investment_source_selector"),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            investmentAccounts.forEach { invAcc ->
+                                FilterChip(
+                                    selected = selectedSourceInvestmentId == invAcc.id,
+                                    onClick = { selectedSourceInvestmentId = invAcc.id },
+                                    label = { Text(AccountNameResolver.resolveAccountName(invAcc, language)) },
+                                    modifier = Modifier.testTag("tx_source_investment_${invAcc.id}")
+                                )
+                            }
+                        }
+                    }
+                }
+
                 if (enableSubcategories) {
                     val subs = selectedManagedCategory?.subcategories.orEmpty()
+                    Text(text = strings.subcategoryLabel, style = MaterialTheme.typography.labelLarge)
                     if (subs.isNotEmpty()) {
-                        Text(text = strings.subcategoryLabel, style = MaterialTheme.typography.labelLarge)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -593,59 +1431,86 @@ fun SmartTransactionModal(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             subs.forEach { sub ->
+                                val isSubSelected = selectedSubcategory.equals(sub.key, ignoreCase = true) ||
+                                    selectedSubcategory.equals(sub.en, ignoreCase = true) ||
+                                    selectedSubcategory.equals(sub.bn, ignoreCase = true)
                                 FilterChip(
-                                    selected = selectedSubcategory == sub.key,
-                                    onClick = { selectedSubcategory = sub.key },
+                                    selected = isSubSelected,
+                                    onClick = { selectedSubcategory = sub.label(language) },
                                     label = { Text(sub.label(language)) }
                                 )
                             }
                         }
                     }
+                    OutlinedTextField(
+                        value = selectedSubcategory,
+                        onValueChange = { selectedSubcategory = it },
+                        label = { Text(strings.subcategoryLabel) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("tx_subcategory_input")
+                    )
                 }
             }
 
-            // Date & Time Selector
+            // Date & Time Selector (separate Date & Time chips preserving local time accurately)
+            val nowMillis = System.currentTimeMillis()
+            val yesterdayMillis = Calendar.getInstance().apply { add(Calendar.DAY_OF_MONTH, -1) }.timeInMillis
+            val isSelectedToday = ReceiptVoucherMatcher.isSameLocalDay(selectedTimestamp, nowMillis)
+            val isSelectedYesterday = ReceiptVoucherMatcher.isSameLocalDay(selectedTimestamp, yesterdayMillis)
+
             Text(text = strings.dateTimeLabel, style = MaterialTheme.typography.labelLarge)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+                    .horizontalScroll(rememberScrollState())
+                    .testTag("tx_date_time_row"),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 FilterChip(
-                    selected = false,
-                    onClick = { selectedTimestamp = System.currentTimeMillis() },
-                    label = { Text(strings.todayLabel) }
-                )
-                FilterChip(
-                    selected = false,
+                    selected = isSelectedToday,
                     onClick = {
-                        selectedTimestamp = System.currentTimeMillis() - 86_400_000L
+                        val todayCal = Calendar.getInstance()
+                        selectedTimestamp = ReceiptVoucherMatcher.mergeLocalDatePreservingTime(
+                            year = todayCal.get(Calendar.YEAR),
+                            monthZeroBased = todayCal.get(Calendar.MONTH),
+                            dayOfMonth = todayCal.get(Calendar.DAY_OF_MONTH),
+                            existingTimestampMillis = selectedTimestamp
+                        )
                     },
-                    label = { Text(strings.yesterdayLabel) }
+                    label = { Text(strings.todayLabel) },
+                    modifier = Modifier.testTag("tx_date_today")
                 )
                 FilterChip(
-                    selected = true,
+                    selected = isSelectedYesterday,
+                    onClick = {
+                        val yCal = Calendar.getInstance().apply { add(Calendar.DAY_OF_MONTH, -1) }
+                        selectedTimestamp = ReceiptVoucherMatcher.mergeLocalDatePreservingTime(
+                            year = yCal.get(Calendar.YEAR),
+                            monthZeroBased = yCal.get(Calendar.MONTH),
+                            dayOfMonth = yCal.get(Calendar.DAY_OF_MONTH),
+                            existingTimestampMillis = selectedTimestamp
+                        )
+                    },
+                    label = { Text(strings.yesterdayLabel) },
+                    modifier = Modifier.testTag("tx_date_yesterday")
+                )
+                FilterChip(
+                    selected = !isSelectedToday && !isSelectedYesterday,
                     onClick = {
                         val cal = Calendar.getInstance().apply { timeInMillis = selectedTimestamp }
                         DatePickerDialog(
                             context,
                             { _, y, m, d ->
-                                cal.set(Calendar.YEAR, y)
-                                cal.set(Calendar.MONTH, m)
-                                cal.set(Calendar.DAY_OF_MONTH, d)
-                                TimePickerDialog(
-                                    context,
-                                    { _, hr, min ->
-                                        cal.set(Calendar.HOUR_OF_DAY, hr)
-                                        cal.set(Calendar.MINUTE, min)
-                                        selectedTimestamp = cal.timeInMillis
-                                    },
-                                    cal.get(Calendar.HOUR_OF_DAY),
-                                    cal.get(Calendar.MINUTE),
-                                    false
-                                ).show()
+                                selectedTimestamp = ReceiptVoucherMatcher.mergeLocalDatePreservingTime(
+                                    year = y,
+                                    monthZeroBased = m,
+                                    dayOfMonth = d,
+                                    existingTimestampMillis = selectedTimestamp
+                                )
                             },
                             cal.get(Calendar.YEAR),
                             cal.get(Calendar.MONTH),
@@ -655,24 +1520,117 @@ fun SmartTransactionModal(
                     leadingIcon = {
                         Icon(Icons.Filled.CalendarMonth, contentDescription = null, modifier = Modifier.size(16.dp))
                     },
-                    label = { Text(dateFormatter.format(Date(selectedTimestamp))) }
+                    label = { Text(dateOnlyFormatter.format(Date(selectedTimestamp))) },
+                    modifier = Modifier.testTag("tx_date_picker_chip")
+                )
+                FilterChip(
+                    selected = true,
+                    onClick = {
+                        val cal = Calendar.getInstance().apply { timeInMillis = selectedTimestamp }
+                        TimePickerDialog(
+                            context,
+                            { _, hr, min ->
+                                selectedTimestamp = ReceiptVoucherMatcher.mergeLocalTimePreservingDate(
+                                    hourOfDay = hr,
+                                    minute = min,
+                                    existingTimestampMillis = selectedTimestamp
+                                )
+                            },
+                            cal.get(Calendar.HOUR_OF_DAY),
+                            cal.get(Calendar.MINUTE),
+                            is24Hour
+                        ).show()
+                    },
+                    leadingIcon = {
+                        Icon(Icons.Filled.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    label = { Text(timeOnlyFormatter.format(Date(selectedTimestamp))) },
+                    modifier = Modifier.testTag("tx_time_picker_chip")
                 )
             }
 
+            val dynamicNoteLabel = when (mode) {
+                TransactionType.TRANSFER -> if (language.isBangla) {
+                    "উদ্দেশ্য / প্রাপক / রেফারেন্স / TrxID (ঐচ্ছিক)"
+                } else {
+                    "Purpose / Recipient / Ref / TrxID (Optional)"
+                }
+                TransactionType.INCOME -> if (language.isBangla) {
+                    "ইনভয়েস / বিক্রিত পণ্য / রেফারেন্স (ঐচ্ছিক)"
+                } else {
+                    "Invoice / Sold Items / Ref (Optional)"
+                }
+                TransactionType.EXPENSE -> if (language.isBangla) {
+                    "বিবরণ / পণ্য / রেফারেন্স / TrxID (ঐচ্ছিক)"
+                } else {
+                    "Details / Items / Ref / TrxID (Optional)"
+                }
+            }
+            val dynamicNotePlaceholder = when (mode) {
+                TransactionType.TRANSFER -> "Ref: OWS100139031117 / TrxID: ..."
+                TransactionType.INCOME -> if (language.isBangla) {
+                    "Invoice #INV-102 • বিক্রিত পণ্য / রেফারেন্স"
+                } else {
+                    "Invoice #INV-102 • Sold items / Ref"
+                }
+                TransactionType.EXPENSE -> if (language.isBangla) {
+                    "Bill #402 / Ref: OWS100139031117 / TrxID: ..."
+                } else {
+                    "Bill #402 / Ref: OWS100139031117 / TrxID: ..."
+                }
+            }
             OutlinedTextField(
                 value = note,
                 onValueChange = { note = it },
-                label = { Text(strings.noteOptionalLabel) },
-                singleLine = true,
+                label = { Text(dynamicNoteLabel) },
+                placeholder = {
+                    Text(
+                        text = dynamicNotePlaceholder,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                maxLines = 3,
                 shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("tx_note_input")
             )
+
+            val effectiveAccountForGuard = remember(activeAccount, editingTransaction, initialParsedTransfer) {
+                val acc = activeAccount ?: return@remember null
+                val oldTx = editingTransaction ?: return@remember acc
+                var adjustedBalance = acc.balance
+                if (oldTx.accountId == acc.id) {
+                    adjustedBalance = when (oldTx.type) {
+                        TransactionType.EXPENSE, TransactionType.TRANSFER ->
+                            if (acc.type == AccountType.CREDIT_CARD) AccountBalanceGuard.deductOrZero(adjustedBalance, oldTx.amount)
+                            else AccountBalanceGuard.clampNonNegative(AccountBalanceGuard.clampNonNegative(adjustedBalance) + oldTx.amount)
+                        TransactionType.INCOME ->
+                            if (acc.type == AccountType.CREDIT_CARD) AccountBalanceGuard.clampNonNegative(adjustedBalance + oldTx.amount)
+                            else AccountBalanceGuard.deductOrZero(adjustedBalance, oldTx.amount)
+                    }
+                }
+                if (oldTx.type == TransactionType.TRANSFER && oldTx.toAccountId == acc.id) {
+                    val revAmt = if (initialParsedTransfer != null && initialParsedTransfer.isRecordedRate) {
+                        initialParsedTransfer.receivedAmount
+                    } else {
+                        oldTx.amount
+                    }
+                    adjustedBalance = if (acc.type == AccountType.CREDIT_CARD) {
+                        AccountBalanceGuard.clampNonNegative(adjustedBalance + revAmt)
+                    } else {
+                        AccountBalanceGuard.deductOrZero(adjustedBalance, revAmt)
+                    }
+                }
+                acc.copy(balance = adjustedBalance)
+            }
 
             val isOutgoingMode = mode == TransactionType.EXPENSE || mode == TransactionType.TRANSFER
             val isInsufficientBalance = isOutgoingMode &&
-                AccountBalanceGuard.isInsufficientForDeduction(activeAccount, evaluatedAmount)
+                AccountBalanceGuard.isInsufficientForDeduction(effectiveAccountForGuard, evaluatedAmount)
 
-            if (isInsufficientBalance && activeAccount != null) {
+            if (isInsufficientBalance && effectiveAccountForGuard != null) {
                 Surface(
                     color = crystal.liabilityRedBg,
                     shape = RoundedCornerShape(14.dp),
@@ -682,7 +1640,7 @@ fun SmartTransactionModal(
                         .testTag("tx_insufficient_balance_error")
                 ) {
                     Text(
-                        text = AccountBalanceGuard.insufficientBalanceMessage(activeAccount, evaluatedAmount, language),
+                        text = AccountBalanceGuard.insufficientBalanceMessage(effectiveAccountForGuard, evaluatedAmount, language),
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                         color = crystal.liabilityRed,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
@@ -690,47 +1648,79 @@ fun SmartTransactionModal(
                 }
             }
 
-            val canSave = evaluatedAmount > 0.0 && selectedAccountId > 0L && !isInsufficientBalance &&
+            val canSave = !isDivisionByZero && evaluatedAmount > 0.0 && selectedAccountId > 0L && !isInsufficientBalance &&
                 (mode != TransactionType.TRANSFER || (toAccountId > 0L && toAccountId != selectedAccountId))
 
             Button(
                 onClick = {
-                    if (isInsufficientBalance) return@Button
+                    if (isInsufficientBalance || isDivisionByZero) return@Button
+                    val resolvedFinalAmount = CalculatorEngine.evaluate(expression)
+                        ?.takeIf { it > 0.0 && it.isFinite() }
+                        ?.let { CalculatorEngine.roundToCurrency(it, currencyMaxDecimals) }
+                        ?: return@Button
+                    // Resolve any pending calculation cleanly before saving
+                    expression = CalculatorEngine.formatResult(resolvedFinalAmount, currencyMaxDecimals)
                     triggerHaptic()
                     if (mode == TransactionType.TRANSFER) {
                         val parsedCustomRate = customRateText.toDoubleOrNull()?.takeIf { it > 0.0 && it.isFinite() }
-                        if (onExecuteTransferWithRate != null) {
+                        if (onExecuteTransferWithAdjustment != null) {
+                            onExecuteTransferWithAdjustment(
+                                selectedAccountId,
+                                toAccountId,
+                                resolvedFinalAmount,
+                                note,
+                                selectedTimestamp,
+                                parsedCustomRate,
+                                parsedAdjustmentPercent,
+                                parsedFixedAdjustment
+                            )
+                        } else if (onExecuteTransferWithRate != null) {
                             onExecuteTransferWithRate(
                                 selectedAccountId,
                                 toAccountId,
-                                evaluatedAmount,
+                                resolvedFinalAmount,
                                 note,
                                 selectedTimestamp,
                                 parsedCustomRate
                             )
                         } else {
-                            onExecuteTransfer(selectedAccountId, toAccountId, evaluatedAmount, note, selectedTimestamp)
+                            onExecuteTransfer(selectedAccountId, toAccountId, resolvedFinalAmount, note, selectedTimestamp)
                         }
                     } else {
                         val managedLabel = selectedManagedCategory?.label(language).orEmpty()
+                        val linkedInvestmentAccount = if (isInvestmentReturnSelected) {
+                            investmentAccounts.firstOrNull { it.id == selectedSourceInvestmentId }
+                        } else null
                         val finalSubcat = when {
+                            isInvestmentReturnSelected -> {
+                                if (enableSubcategories && selectedSubcategory.isNotBlank()) selectedSubcategory
+                                else InvestmentReturnCodec.SUBCATEGORY_KEY_MONTHLY
+                            }
                             selectedManagedCategory != null && !selectedManagedCategory.isBuiltIn -> managedLabel
                             enableSubcategories && selectedSubcategory.isNotBlank() -> selectedSubcategory
                             else -> managedLabel
                         }
                         val finalTitle = title.ifBlank {
-                            if (managedLabel.isNotBlank()) managedLabel
+                            if (isInvestmentReturnSelected && linkedInvestmentAccount != null) {
+                                val ventureName = AccountNameResolver.resolveAccountName(linkedInvestmentAccount, language)
+                                if (language == AppLanguage.BN) "$ventureName • লাভ" else "$ventureName • Profit"
+                            } else if (managedLabel.isNotBlank()) managedLabel
                             else if (enableSubcategories && selectedSubcategory.isNotBlank()) selectedSubcategory
                             else selectedCategory.label(language)
                         }
+                        val encodedNote = if (isInvestmentReturnSelected && linkedInvestmentAccount != null) {
+                            InvestmentReturnCodec.encode(note, linkedInvestmentAccount)
+                        } else {
+                            note
+                        }
                         onSaveExpenseOrIncome(
                             finalTitle,
-                            evaluatedAmount,
+                            resolvedFinalAmount,
                             mode,
                             selectedCategory,
                             finalSubcat,
                             selectedAccountId,
-                            note,
+                            encodedNote,
                             selectedTimestamp
                         )
                     }
@@ -744,8 +1734,11 @@ fun SmartTransactionModal(
                     .testTag("tx_save_button")
             ) {
                 Text(
-                    if (mode == TransactionType.TRANSFER) strings.executeTransfer
-                    else strings.saveTransaction
+                    when {
+                        isEditMode -> if (language == AppLanguage.BN) "পরিবর্তন সংরক্ষণ করুন" else "Save Changes"
+                        mode == TransactionType.TRANSFER -> strings.executeTransfer
+                        else -> strings.saveTransaction
+                    }
                 )
             }
             Spacer(modifier = Modifier.height(14.dp))
@@ -755,69 +1748,126 @@ fun SmartTransactionModal(
 
 @Composable
 private fun SmartCalculatorKeypad(
+    decimalEnabled: Boolean,
+    language: AppLanguage,
     onKeyPress: (String) -> Unit
 ) {
-    val rows = listOf(
-        listOf("7", "8", "9", "÷"),
-        listOf("4", "5", "6", "×"),
-        listOf("1", "2", "3", "-"),
-        listOf("C", "0", ".", "+"),
-        listOf("⌫", "=")
-    )
+    val rows = remember {
+        listOf(
+            listOf("C", "⌫", "%", "÷"),
+            listOf("7", "8", "9", "×"),
+            listOf("4", "5", "6", "-"),
+            listOf("1", "2", "3", "+"),
+            listOf("00", "0", ".", "=")
+        )
+    }
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.testTag("smart_calculator_keypad")
+    ) {
         rows.forEach { row ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 row.forEach { key ->
-                    val isOp = key in listOf("+", "-", "×", "÷", "=")
-                    val isClear = key == "C" || key == "⌫"
-                    val weight = if (row.size == 2 && key == "=") 3f else 1f
-                    val crystal = LocalCrystalColors.current
-                    val bgColor = when {
-                        key == "=" -> MaterialTheme.colorScheme.primary
-                        isOp -> MaterialTheme.colorScheme.primary.copy(alpha = if (crystal.isDark) 0.20f else 0.14f)
-                        isClear -> crystal.liabilityRedBg
-                        else -> if (crystal.isDark) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
-                    }
-                    val textColor = when {
-                        key == "=" -> MaterialTheme.colorScheme.onPrimary
-                        isOp -> MaterialTheme.colorScheme.primary
-                        isClear -> crystal.liabilityRed
-                        else -> MaterialTheme.colorScheme.onSurface
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .weight(weight)
-                            .height(44.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(bgColor)
-                            .clickable { onKeyPress(key) }
-                            .testTag("calc_key_$key"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (key == "⌫") {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Backspace,
-                                contentDescription = "Backspace",
-                                tint = textColor,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        } else {
-                            Text(
-                                text = key,
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = textColor
-                            )
-                        }
-                    }
+                    CalculatorKeyButton(
+                        key = key,
+                        enabled = key != "." || decimalEnabled,
+                        language = language,
+                        onClick = { onKeyPress(key) },
+                        modifier = Modifier.weight(1f)
+                    )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CalculatorKeyButton(
+    key: String,
+    enabled: Boolean,
+    language: AppLanguage,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val crystal = LocalCrystalColors.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed && enabled) 0.94f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessHigh
+        ),
+        label = "calc_key_scale"
+    )
+
+    val isEquals = key == "="
+    val isOperator = key in setOf("+", "-", "×", "÷", "%")
+    val isClear = key == "C"
+    val isBackspace = key == "⌫"
+
+    val bgColor = when {
+        isEquals -> MaterialTheme.colorScheme.primary
+        isOperator -> MaterialTheme.colorScheme.primary.copy(alpha = if (crystal.isDark) 0.18f else 0.12f)
+        isClear -> crystal.liabilityRedBg
+        isBackspace -> if (crystal.isDark) Color(0xFF1F2739) else MaterialTheme.colorScheme.surfaceVariant
+        else -> if (crystal.isDark) Color(0xFF161F31) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+    }
+    val borderColor = when {
+        isEquals -> MaterialTheme.colorScheme.primary
+        isOperator -> MaterialTheme.colorScheme.primary.copy(alpha = if (crystal.isDark) 0.34f else 0.24f)
+        isClear -> crystal.liabilityRed.copy(alpha = 0.32f)
+        else -> crystal.glassBorder
+    }
+    val contentColor = when {
+        !enabled -> crystal.mutedText.copy(alpha = 0.38f)
+        isEquals -> MaterialTheme.colorScheme.onPrimary
+        isOperator -> MaterialTheme.colorScheme.primary
+        isClear -> crystal.liabilityRed
+        isBackspace -> MaterialTheme.colorScheme.onSurface
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        interactionSource = interactionSource,
+        shape = RoundedCornerShape(14.dp),
+        color = bgColor,
+        border = BorderStroke(1.dp, borderColor),
+        shadowElevation = if (isEquals) 4.dp else 0.dp,
+        modifier = modifier
+            .height(48.dp)
+            .scale(pressScale)
+            .testTag("calc_key_$key")
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            if (isBackspace) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Backspace,
+                    contentDescription = if (language == AppLanguage.BN) "মুছুন" else "Backspace",
+                    tint = contentColor,
+                    modifier = Modifier.size(20.dp)
+                )
+            } else {
+                Text(
+                    text = key,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = if (isEquals || isOperator || isClear) FontWeight.Bold else FontWeight.SemiBold,
+                        fontSize = when {
+                            isEquals -> 22.sp
+                            isOperator -> 20.sp
+                            key == "00" -> 16.sp
+                            else -> 19.sp
+                        }
+                    ),
+                    color = contentColor
+                )
             }
         }
     }

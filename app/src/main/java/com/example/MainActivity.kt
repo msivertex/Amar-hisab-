@@ -1,11 +1,14 @@
 package com.example
 
 import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Bundle
 import android.view.WindowManager
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -17,21 +20,31 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.example.core.LocalAppHaptics
+import com.example.core.LocalRuntimeEnvironment
+import com.example.core.ProvideRuntimeEnvironment
+import com.example.core.rememberAppHapticController
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -44,8 +57,11 @@ import com.example.data.model.AppThemeMode
 import com.example.data.model.TransactionType
 import com.example.localization.AppLanguage
 import com.example.localization.StringsProvider
+import com.example.core.AppSecurityCallbacks
+import com.example.core.LocalAppSecurityCallbacks
 import com.example.ui.components.CrystalMeshBackground
 import com.example.ui.components.FloatingCrystalBottomBar
+import com.example.ui.components.FloatingCrystalNavigationRail
 import com.example.ui.screens.AccountsScreen
 import com.example.ui.screens.ActivityScreen
 import com.example.ui.screens.AddAccountWizardSheet
@@ -77,20 +93,53 @@ class MainActivity : FragmentActivity() {
     private val pendingNotificationRoute: StateFlow<NotificationActionRoute?> =
         _pendingNotificationRoute.asStateFlow()
 
+    private val _pendingSpeakVoiceAlert = MutableStateFlow(false)
+    private val pendingSpeakVoiceAlert: StateFlow<Boolean> =
+        _pendingSpeakVoiceAlert.asStateFlow()
+
+    private val userPresentReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_USER_PRESENT) {
+                if (AmarHisabNotificationManager.getPendingVoiceAlert(this@MainActivity) != null) {
+                    val started = com.example.notifications.VoiceAlertAlarmService.startPendingDelivery(this@MainActivity)
+                    if (!started) {
+                        _pendingSpeakVoiceAlert.value = true
+                    }
+                }
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         AmarHisabNotificationManager.ensureChannels(this)
         dispatchNotificationRoute(intent)
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                userPresentReceiver,
+                IntentFilter(Intent.ACTION_USER_PRESENT),
+                ContextCompat.RECEIVER_EXPORTED
+            )
+        }
 
         enableEdgeToEdge()
         setContent {
             val externalRoute by pendingNotificationRoute.collectAsStateWithLifecycle()
+            val pendingSpeak by pendingSpeakVoiceAlert.collectAsStateWithLifecycle()
             AmarHisabApp(
                 pendingNotificationRoute = externalRoute,
-                onConsumeNotificationRoute = { _pendingNotificationRoute.value = null }
+                onConsumeNotificationRoute = { _pendingNotificationRoute.value = null },
+                pendingSpeakVoiceAlert = pendingSpeak,
+                onConsumePendingSpeakVoiceAlert = { _pendingSpeakVoiceAlert.value = false }
             )
         }
+    }
+
+    override fun onDestroy() {
+        runCatching { unregisterReceiver(userPresentReceiver) }
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -106,6 +155,10 @@ class MainActivity : FragmentActivity() {
             _pendingNotificationRoute.value = parsed
             intent?.removeExtra(AmarHisabNotificationManager.EXTRA_NOTIFICATION_ROUTE)
         }
+        if (intent?.getBooleanExtra(AmarHisabNotificationManager.EXTRA_SPEAK_PENDING_VOICE_ALERT, false) == true) {
+            _pendingSpeakVoiceAlert.value = true
+            intent.removeExtra(AmarHisabNotificationManager.EXTRA_SPEAK_PENDING_VOICE_ALERT)
+        }
     }
 }
 
@@ -113,7 +166,9 @@ class MainActivity : FragmentActivity() {
 fun AmarHisabApp(
     viewModel: MainViewModel = viewModel(),
     pendingNotificationRoute: NotificationActionRoute? = null,
-    onConsumeNotificationRoute: () -> Unit = {}
+    onConsumeNotificationRoute: () -> Unit = {},
+    pendingSpeakVoiceAlert: Boolean = false,
+    onConsumePendingSpeakVoiceAlert: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val receiptState by viewModel.receiptState.collectAsStateWithLifecycle()
@@ -136,6 +191,7 @@ fun AmarHisabApp(
     var showVoiceEntrySheet by remember { mutableStateOf(false) }
     var showAddAccountWizard by remember { mutableStateOf(false) }
     var editingAccount by remember { mutableStateOf<com.example.data.local.AccountEntity?>(null) }
+    var editingTransaction by remember { mutableStateOf<com.example.data.local.TransactionEntity?>(null) }
     var showGlobalSearch by remember { mutableStateOf(false) }
     var showNotifications by remember { mutableStateOf(false) }
     var showProfileBudgetDialog by remember { mutableStateOf(false) }
@@ -145,6 +201,7 @@ fun AmarHisabApp(
         when (route) {
             NotificationActionRoute.QUICK_ADD_TX -> {
                 viewModel.selectTab(AppTab.HOME)
+                editingTransaction = null
                 smartModalInitialMode = TransactionType.EXPENSE
                 showSmartTxModal = true
             }
@@ -180,6 +237,28 @@ fun AmarHisabApp(
         if (canNavigate && route != null) {
             navigateNotificationRoute(route)
             onConsumeNotificationRoute()
+        }
+    }
+
+    // Trigger in-app or deferred Voice Alert safely once unlocked (keeps App Lock completely intact)
+    LaunchedEffect(
+        uiState.isPrefsLoaded,
+        uiState.prefs.hasCompletedWelcome,
+        uiState.prefs.voiceAlertEnabled,
+        showSplash,
+        isAppUnlocked,
+        pendingSpeakVoiceAlert
+    ) {
+        val canSpeakInApp = uiState.isPrefsLoaded &&
+            !showSplash &&
+            uiState.prefs.hasCompletedWelcome &&
+            uiState.prefs.voiceAlertEnabled &&
+            (!uiState.prefs.isLaunchLockActive || isAppUnlocked)
+        if (canSpeakInApp) {
+            viewModel.triggerInAppVoiceAlertIfDue(forceSpeakPending = pendingSpeakVoiceAlert)
+            if (pendingSpeakVoiceAlert) {
+                onConsumePendingSpeakVoiceAlert()
+            }
         }
     }
 
@@ -242,7 +321,20 @@ fun AmarHisabApp(
             when (event) {
                 Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
                 Lifecycle.Event.ON_START -> viewModel.onAppForegrounded()
-                Lifecycle.Event.ON_RESUME -> viewModel.onAppResumed()
+                Lifecycle.Event.ON_RESUME -> {
+                    viewModel.onAppResumed()
+                    val curState = viewModel.uiState.value
+                    val unlockedNow = !curState.prefs.isLaunchLockActive || viewModel.isAppUnlocked.value
+                    if (
+                        curState.isPrefsLoaded &&
+                        !showSplash &&
+                        curState.prefs.hasCompletedWelcome &&
+                        curState.prefs.voiceAlertEnabled &&
+                        unlockedNow
+                    ) {
+                        viewModel.triggerInAppVoiceAlertIfDue()
+                    }
+                }
                 else -> Unit
             }
         }
@@ -264,12 +356,39 @@ fun AmarHisabApp(
         AppThemeMode.DARK -> true
     }
 
+    val appHaptics = rememberAppHapticController(enabled = uiState.prefs.hapticFeedbackEnabled)
+    val appSecurityCallbacks = remember(viewModel) {
+        AppSecurityCallbacks(
+            onSetupCredentialWithQuestions = { credential, mode, nickname, favPerson, favPlace ->
+                viewModel.setupAppCredentialWithSecurityQuestions(
+                    credential = credential,
+                    mode = mode,
+                    childhoodNickname = nickname,
+                    favouritePerson = favPerson,
+                    favouritePlace = favPlace
+                )
+            },
+            onResetCredentialAfterRecovery = { newCred, mode ->
+                viewModel.resetAppCredentialAfterRecovery(newCred, mode)
+            },
+            onRecordAppLockFailedAttempt = { viewModel.recordAppLockFailedAttempt() },
+            onClearAppLockFailures = { viewModel.clearAppLockFailures() },
+            onRecordRecoveryFailedAttempt = { viewModel.recordRecoveryFailedAttempt() },
+            onClearRecoveryFailures = { viewModel.clearRecoveryFailures() }
+        )
+    }
+
     AmarHisabTheme(
         darkTheme = resolvedDark,
         colourTheme = uiState.prefs.colourTheme,
         isBangla = uiState.prefs.language.isBangla,
         isRtl = uiState.prefs.language.isRtl
     ) {
+        ProvideRuntimeEnvironment {
+        CompositionLocalProvider(
+            LocalAppHaptics provides appHaptics,
+            LocalAppSecurityCallbacks provides appSecurityCallbacks
+        ) {
         AnimatedContent(
             targetState = rootScreenKey,
             transitionSpec = { fadeIn() togetherWith fadeOut() },
@@ -289,7 +408,24 @@ fun AmarHisabApp(
                         biometricEnabled = uiState.prefs.biometricUnlockEnabled,
                         hapticEnabled = uiState.prefs.hapticFeedbackEnabled,
                         strings = strings,
-                        onUnlocked = { viewModel.unlockApp() }
+                        onUnlocked = { viewModel.unlockApp() },
+                        prefs = uiState.prefs,
+                        onRecordFailedAttempt = { viewModel.recordAppLockFailedAttempt() },
+                        onClearFailedAttempts = { viewModel.clearAppLockFailures() },
+                        onRecordRecoveryFailedAttempt = { viewModel.recordRecoveryFailedAttempt() },
+                        onClearRecoveryFailedAttempts = { viewModel.clearRecoveryFailures() },
+                        onResetCredentialAfterRecovery = { newCred, mode ->
+                            viewModel.resetAppCredentialAfterRecovery(newCred, mode)
+                        },
+                        onSetupAppCredentialWithQuestions = { cred, mode, nick, person, place ->
+                            viewModel.setupAppCredentialWithSecurityQuestions(
+                                credential = cred,
+                                mode = mode,
+                                childhoodNickname = nick,
+                                favouritePerson = person,
+                                favouritePlace = place
+                            )
+                        }
                     )
                 }
 
@@ -311,17 +447,23 @@ fun AmarHisabApp(
                 }
 
                 else -> {
+                    val runtimeEnv = LocalRuntimeEnvironment.current
+                    val showMainTabNavigation =
+                        !uiState.showAccountsScreen && !uiState.showSettingsScreen && !uiState.showLiveMarketScreen
+                    val useNavigationRail = runtimeEnv.layoutSpec.useNavigationRail
+
                     CrystalMeshBackground {
                     Scaffold(
                         containerColor = Color.Transparent,
                         contentWindowInsets = WindowInsets.statusBars,
                         bottomBar = {
-                            if (!uiState.showAccountsScreen && !uiState.showSettingsScreen && !uiState.showLiveMarketScreen) {
+                            if (showMainTabNavigation && !useNavigationRail) {
                                 FloatingCrystalBottomBar(
                                     selectedTab = uiState.selectedTab,
                                     strings = strings,
                                     onSelectTab = { viewModel.selectTab(it) },
                                     onAddClick = {
+                                        editingTransaction = null
                                         smartModalInitialMode = TransactionType.EXPENSE
                                         showSmartTxModal = true
                                     }
@@ -329,11 +471,34 @@ fun AmarHisabApp(
                             }
                         }
                     ) { innerPadding ->
-                        Box(
+                        Row(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(innerPadding)
                         ) {
+                            if (showMainTabNavigation && useNavigationRail) {
+                                FloatingCrystalNavigationRail(
+                                    selectedTab = uiState.selectedTab,
+                                    strings = strings,
+                                    onSelectTab = { viewModel.selectTab(it) },
+                                    onAddClick = {
+                                        editingTransaction = null
+                                        smartModalInitialMode = TransactionType.EXPENSE
+                                        showSmartTxModal = true
+                                    }
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight(),
+                                contentAlignment = Alignment.TopCenter
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .widthIn(max = runtimeEnv.layoutSpec.contentMaxWidthDp.dp)
+                                        .fillMaxSize()
+                                ) {
                             when {
                                 uiState.showAccountsScreen -> {
                                     AccountsScreen(
@@ -351,9 +516,16 @@ fun AmarHisabApp(
                                             editingAccount = accountToEdit
                                             showAddAccountWizard = true
                                         },
+                                        onReorderAccounts = { orderedIds ->
+                                            viewModel.updateAccountOrder(orderedIds)
+                                        },
                                         mainCurrencyCode = uiState.prefs.mainCurrencyCode,
                                         secondaryCurrencyCode = uiState.prefs.secondaryCurrencyCode,
-                                        marketSnapshot = marketSyncState.snapshot
+                                        marketSnapshot = marketSyncState.snapshot,
+                                        investmentProfitByAccountId = uiState.investmentProfitByAccountId,
+                                        totalInvestedCapital = uiState.totalInvestedCapital,
+                                        investedBalancesByCurrency = uiState.investedBalancesByCurrency,
+                                        prefs = uiState.prefs
                                     )
                                 }
 
@@ -386,6 +558,15 @@ fun AmarHisabApp(
                                         },
                                         onSetAppLock = { enabled, pin ->
                                             viewModel.setAppLock(enabled, pin)
+                                        },
+                                        onSetupAppCredentialWithQuestions = { cred, mode, q1, q2, q3 ->
+                                            viewModel.setupAppCredentialWithSecurityQuestions(
+                                                credential = cred,
+                                                mode = mode,
+                                                childhoodNickname = q1,
+                                                favouritePerson = q2,
+                                                favouritePlace = q3
+                                            )
                                         },
                                         onSetBiometricUnlock = { enabled ->
                                             viewModel.setBiometricUnlock(enabled)
@@ -448,6 +629,15 @@ fun AmarHisabApp(
                                         onSetHighSpendAlert = { enabled ->
                                             viewModel.setHighSpendAlertEnabled(enabled)
                                         },
+                                        onSetVoiceAlertEnabled = { enabled ->
+                                            viewModel.setVoiceAlertEnabled(enabled)
+                                        },
+                                        onSetVoiceAlertHonorific = { honorific ->
+                                            viewModel.setVoiceAlertHonorific(honorific)
+                                        },
+                                        onNotificationPermissionChanged = { granted ->
+                                            viewModel.onNotificationPermissionUpdated(granted)
+                                        },
                                         onShareBackupJson = { onReady ->
                                             viewModel.prepareShareBackupJson(onReady)
                                         }
@@ -481,6 +671,7 @@ fun AmarHisabApp(
                                                 onOpenAllAccounts = { viewModel.openAccountsScreen() },
                                                 onOpenAddAccount = { showAddAccountWizard = true },
                                                 onOpenTransfer = {
+                                                    editingTransaction = null
                                                     smartModalInitialMode = TransactionType.TRANSFER
                                                     showSmartTxModal = true
                                                 },
@@ -489,6 +680,7 @@ fun AmarHisabApp(
                                                     showReceiptScanSheet = true
                                                 },
                                                 onOpenQuickExpense = {
+                                                    editingTransaction = null
                                                     smartModalInitialMode = TransactionType.EXPENSE
                                                     showSmartTxModal = true
                                                 },
@@ -513,6 +705,11 @@ fun AmarHisabApp(
                                                     showReceiptScanSheet = true
                                                 },
                                                 onDeleteTransaction = { viewModel.deleteTransaction(it) },
+                                                onEditTransaction = { tx ->
+                                                    editingTransaction = tx
+                                                    smartModalInitialMode = tx.type
+                                                    showSmartTxModal = true
+                                                },
                                                 marketSnapshot = marketSyncState.snapshot
                                             )
 
@@ -525,8 +722,14 @@ fun AmarHisabApp(
                                                 onUpsertCategoryBudget = { cat, limit ->
                                                     viewModel.upsertCategoryBudget(cat, limit)
                                                 },
+                                                onUpsertCategoryBudgetWithCurrency = { cat, limit, currencyCode ->
+                                                    viewModel.upsertCategoryBudget(cat, limit, currencyCode)
+                                                },
                                                 onAddGoal = { name, target, dueDate, color ->
                                                     viewModel.addSavingsGoal(name, target, dueDate, color)
+                                                },
+                                                onAddGoalWithCurrency = { name, target, dueDate, color, currencyCode ->
+                                                    viewModel.addSavingsGoal(name, target, dueDate, color, currencyCode)
                                                 },
                                                 onFundGoalFromWallet = { goal, amt, walletId ->
                                                     viewModel.fundGoalFromWallet(goal, amt, walletId)
@@ -572,57 +775,128 @@ fun AmarHisabApp(
                                     }
                                 }
                             }
+                                }
+                            }
                         }
                     }
 
                     // Interactive Modals & Wizards
                     if (showSmartTxModal) {
+                        val activeEditTx = editingTransaction
                         SmartTransactionModal(
                             accounts = uiState.accounts,
-                            initialMode = smartModalInitialMode,
+                            initialMode = activeEditTx?.type ?: smartModalInitialMode,
                             defaultAccountId = uiState.prefs.defaultAccountId,
                             autoOpenKeypad = uiState.prefs.autoOpenKeypad,
                             enableSubcategories = uiState.prefs.enableSubcategories,
                             hapticEnabled = uiState.prefs.hapticFeedbackEnabled,
                             language = uiState.prefs.language,
                             strings = strings,
-                            onDismiss = { showSmartTxModal = false },
+                            onDismiss = {
+                                showSmartTxModal = false
+                                editingTransaction = null
+                            },
                             onSaveExpenseOrIncome = { title, amount, type, category, subcat, accountId, note, timestamp ->
-                                viewModel.addTransaction(
-                                    title = title,
-                                    amount = amount,
-                                    type = type,
-                                    category = category,
-                                    accountId = accountId,
-                                    subcategory = subcat,
-                                    note = note,
-                                    timestamp = timestamp
-                                )
+                                if (activeEditTx != null) {
+                                    viewModel.updateTransaction(
+                                        transactionId = activeEditTx.id,
+                                        title = title,
+                                        amount = amount,
+                                        type = type,
+                                        category = category,
+                                        accountId = accountId,
+                                        subcategory = subcat,
+                                        note = note,
+                                        timestamp = timestamp
+                                    )
+                                } else {
+                                    viewModel.addTransaction(
+                                        title = title,
+                                        amount = amount,
+                                        type = type,
+                                        category = category,
+                                        accountId = accountId,
+                                        subcategory = subcat,
+                                        note = note,
+                                        timestamp = timestamp
+                                    )
+                                }
                             },
                             onExecuteTransfer = { fromId, toId, amount, note, timestamp ->
-                                viewModel.transferFunds(
-                                    fromAccountId = fromId,
-                                    toAccountId = toId,
-                                    amount = amount,
-                                    note = note,
-                                    timestamp = timestamp
-                                )
+                                if (activeEditTx != null) {
+                                    viewModel.updateTransferTransaction(
+                                        transactionId = activeEditTx.id,
+                                        fromAccountId = fromId,
+                                        toAccountId = toId,
+                                        amount = amount,
+                                        note = note,
+                                        timestamp = timestamp
+                                    )
+                                } else {
+                                    viewModel.transferFunds(
+                                        fromAccountId = fromId,
+                                        toAccountId = toId,
+                                        amount = amount,
+                                        note = note,
+                                        timestamp = timestamp
+                                    )
+                                }
                             },
                             onExecuteTransferWithRate = { fromId, toId, amount, note, timestamp, customRate ->
-                                viewModel.transferFunds(
-                                    fromAccountId = fromId,
-                                    toAccountId = toId,
-                                    amount = amount,
-                                    note = note,
-                                    timestamp = timestamp,
-                                    customConversionRate = customRate
-                                )
+                                if (activeEditTx != null) {
+                                    viewModel.updateTransferTransaction(
+                                        transactionId = activeEditTx.id,
+                                        fromAccountId = fromId,
+                                        toAccountId = toId,
+                                        amount = amount,
+                                        note = note,
+                                        timestamp = timestamp,
+                                        customConversionRate = customRate
+                                    )
+                                } else {
+                                    viewModel.transferFunds(
+                                        fromAccountId = fromId,
+                                        toAccountId = toId,
+                                        amount = amount,
+                                        note = note,
+                                        timestamp = timestamp,
+                                        customConversionRate = customRate
+                                    )
+                                }
                             },
+                            onExecuteTransferWithAdjustment = { fromId, toId, amount, note, timestamp, customRate, adjPct, fixedAdj ->
+                                if (activeEditTx != null) {
+                                    viewModel.updateTransferTransaction(
+                                        transactionId = activeEditTx.id,
+                                        fromAccountId = fromId,
+                                        toAccountId = toId,
+                                        amount = amount,
+                                        note = note,
+                                        timestamp = timestamp,
+                                        customConversionRate = customRate,
+                                        adjustmentPercent = adjPct,
+                                        fixedAdjustmentAmount = fixedAdj
+                                    )
+                                } else {
+                                    viewModel.transferFunds(
+                                        fromAccountId = fromId,
+                                        toAccountId = toId,
+                                        amount = amount,
+                                        note = note,
+                                        timestamp = timestamp,
+                                        customConversionRate = customRate,
+                                        adjustmentPercent = adjPct,
+                                        fixedAdjustmentAmount = fixedAdj
+                                    )
+                                }
+                            },
+                            userCountryCode = uiState.prefs.userCountryCode,
                             defaultCurrencyCode = uiState.prefs.mainCurrencyCode,
                             marketSnapshot = marketSyncState.snapshot,
                             managedCategoryOverrides = uiState.prefs.managedCategoryOverrides,
                             deletedCategoryIds = uiState.prefs.deletedCategoryIds,
-                            onAddCustomCategory = { item -> viewModel.upsertManagedCategory(item) }
+                            onAddCustomCategory = { item -> viewModel.upsertManagedCategory(item) },
+                            editingTransaction = activeEditTx
                         )
                     }
 
@@ -799,18 +1073,30 @@ fun AmarHisabApp(
                     }
 
                     if (showProfileBudgetDialog) {
+                        val activeCurrenciesForDialog = uiState.activeCurrencyCodes.ifEmpty {
+                            buildList {
+                                add(uiState.prefs.mainCurrency.code)
+                                uiState.prefs.secondaryCurrency?.code?.let { add(it) }
+                            }
+                        }
+                        val budgetsForDialog = activeCurrenciesForDialog.associateWith { code ->
+                            uiState.prefs.monthlyBudgetFor(code)
+                        }
                         EditProfileBudgetDialog(
                             currentName = uiState.prefs.userName.ifBlank { strings.profileDetails.guestUserFallback },
-                            currentBudget = uiState.prefs.monthlyBudget,
+                            activeCurrencyCodes = activeCurrenciesForDialog,
+                            currentBudgetsByCurrency = budgetsForDialog,
                             strings = strings,
                             onDismiss = { showProfileBudgetDialog = false },
-                            onSave = { name, budget ->
-                                viewModel.updateProfileAndBudget(name, budget)
+                            onSave = { name, budgetsByCurrency ->
+                                viewModel.updateProfileAndCurrencyBudgets(name, budgetsByCurrency)
                             }
                         )
                     }
                 }
             }
+        }
+        }
         }
         }
     }

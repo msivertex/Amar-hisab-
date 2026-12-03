@@ -52,6 +52,8 @@ import com.example.localization.AppLanguage
 import com.example.localization.AppStrings
 import com.example.localization.BdtFormatter
 import com.example.ui.theme.LocalCrystalColors
+import com.example.core.HapticStyle
+import com.example.core.LocalAppHaptics
 import com.example.ui.theme.NumericCardBalanceStyle
 import com.example.ui.theme.NumericCompactCardBalanceStyle
 import com.example.ui.theme.NumericPeekingBadgeStyle
@@ -73,6 +75,7 @@ fun CashWalletVisualCard(
     onClick: (() -> Unit)? = null
 ) {
     val crystal = LocalCrystalColors.current
+    val appHaptics = LocalAppHaptics.current
     val shape = RoundedCornerShape(24.dp)
     val accountCurrency = AppCurrency.fromCode(account.currencyCode)
     val cardTypeLabel = strings.dashboard.cardTypeCash
@@ -112,7 +115,16 @@ fun CashWalletVisualCard(
                 ),
                 shape = shape
             )
-            .let { m -> if (onClick != null) m.clickable(onClick = onClick) else m }
+            .let { m ->
+                if (onClick != null) {
+                    m.clickable {
+                        appHaptics.trigger(HapticStyle.LIGHT_TAP)
+                        onClick()
+                    }
+                } else {
+                    m
+                }
+            }
             .testTag("cash_wallet_visual_card_${account.id}")
     ) {
         // 1. High-polish banknote & gold coin artwork anchored cleanly to the right

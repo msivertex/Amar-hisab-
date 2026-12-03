@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -56,6 +57,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import com.example.core.HapticStyle
+import com.example.core.LocalAppHaptics
 import com.example.data.ai.ReceiptVoucherMatcher
 import com.example.data.local.AccountEntity
 import com.example.data.local.LoanEntity
@@ -104,16 +108,21 @@ object LoanCurrencyAggregator {
     fun computeSummaries(
         loans: List<LoanEntity>,
         mainCurrencyCode: String,
-        secondaryCurrencyCode: String
+        secondaryCurrencyCode: String,
+        extraActiveCurrencyCodes: List<String> = emptyList()
     ): List<LoanCurrencySummary> {
         val mainCur = AppCurrency.fromCode(mainCurrencyCode)
         val secondaryCur = AppCurrency.fromCodeOrNull(secondaryCurrencyCode)
             ?.takeIf { it != mainCur }
+        val extraCurrencies = extraActiveCurrencyCodes
+            .map { AppCurrency.fromCode(it) }
+            .distinct()
 
         val grouped = loans.groupBy { AppCurrency.fromCode(it.currencyCode) }
         val orderedCurrencies = linkedSetOf<AppCurrency>().apply {
             if (secondaryCur != null) add(secondaryCur)
             add(mainCur)
+            extraCurrencies.forEach { add(it) }
             grouped.keys.sortedBy { it.code }.forEach { add(it) }
         }
 
@@ -130,8 +139,13 @@ object LoanCurrencyAggregator {
             )
         }
 
-        // Keep zero-state clean: when there are loans, prioritize currencies that actually have loans
-        // alongside active user currencies; when empty, display user's active currency(ies) with 0.
+        // When extra active currencies are explicitly supplied (e.g., from PlanScreen), include
+        // all configured/active currencies plus any currencies with loans so zero-states stay visible.
+        if (extraActiveCurrencyCodes.isNotEmpty()) {
+            return summaries
+        }
+
+        // Legacy behavior when called without extraActiveCurrencyCodes:
         return if (loans.isEmpty()) {
             summaries.filter { it.currency == mainCur || it.currency == secondaryCur }
         } else {
@@ -352,12 +366,12 @@ fun LoanCurrencyEntryCard(
     language: AppLanguage,
     strings: AppStrings,
     dateFormatter: SimpleDateFormat,
-    onEdit: () -> Unit,
+    onCardClick: () -> Unit,
     onSettle: () -> Unit,
-    onDelete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val crystal = LocalCrystalColors.current
+    val haptics = LocalAppHaptics.current
     val isBn = language == AppLanguage.BN
     val loanCurrency = AppCurrency.fromCode(loan.currencyCode)
     val ratio = if (loan.totalAmount > 0.0) {
@@ -368,130 +382,101 @@ fun LoanCurrencyEntryCard(
     CrystalCard(
         modifier = modifier
             .fillMaxWidth()
-            .testTag("loan_card_${loan.id}")
+            .testTag("loan_card_${loan.id}"),
+        onClick = onCardClick
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Top
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(accent.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(accent.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center
+                Icon(
+                    imageVector = if (loan.isSettled) Icons.Filled.CheckCircle else Icons.Filled.Handshake,
+                    contentDescription = null,
+                    tint = accent
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(
-                        imageVector = if (loan.isSettled) Icons.Filled.CheckCircle else Icons.Filled.Handshake,
-                        contentDescription = null,
-                        tint = accent
+                    Text(
+                        text = loan.personName,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Surface(
+                        color = accent.copy(alpha = if (crystal.isDark) 0.22f else 0.12f),
+                        shape = RoundedCornerShape(8.dp)
                     ) {
                         Text(
-                            text = loan.personName,
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
+                            text = loanCurrency.cleanBadgeLabel(),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = accent,
+                            modifier = Modifier
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                                .testTag("loan_card_currency_badge_${loan.id}")
                         )
-                        Surface(
-                            color = accent.copy(alpha = if (crystal.isDark) 0.22f else 0.12f),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text(
-                                text = loanCurrency.cleanBadgeLabel(),
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = accent,
-                                modifier = Modifier
-                                    .padding(horizontal = 7.dp, vertical = 2.dp)
-                                    .testTag("loan_card_currency_badge_${loan.id}")
-                            )
-                        }
                     }
+                }
 
+                Text(
+                    text = "${strings.remainingDueLabel}: ${
+                        formatLoanCurrencyAmount(loan.remainingAmount, loanCurrency.code, language)
+                    } / ${
+                        formatLoanCurrencyAmount(loan.totalAmount, loanCurrency.code, language)
+                    }",
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = crystal.mutedText,
+                    modifier = Modifier.testTag("loan_card_amount_${loan.id}")
+                )
+
+                if (loan.paidAmount > 0.001 && !loan.isSettled) {
                     Text(
-                        text = "${strings.remainingDueLabel}: ${
-                            formatLoanCurrencyAmount(loan.remainingAmount, loanCurrency.code, language)
-                        } / ${
-                            formatLoanCurrencyAmount(loan.totalAmount, loanCurrency.code, language)
-                        }",
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = JetBrainsMonoFamily,
-                            fontWeight = FontWeight.SemiBold
-                        ),
+                        text = if (isBn) {
+                            "পরিশোধিত: ${formatLoanCurrencyAmount(loan.paidAmount, loanCurrency.code, language)}"
+                        } else {
+                            "Paid so far: ${formatLoanCurrencyAmount(loan.paidAmount, loanCurrency.code, language)}"
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                        color = crystal.assetGreen
+                    )
+                }
+
+                if (loan.note.isNotBlank()) {
+                    Text(
+                        text = loan.note,
+                        style = MaterialTheme.typography.bodySmall,
                         color = crystal.mutedText,
-                        modifier = Modifier.testTag("loan_card_amount_${loan.id}")
-                    )
-
-                    if (loan.paidAmount > 0.001 && !loan.isSettled) {
-                        Text(
-                            text = if (isBn) {
-                                "পরিশোধিত: ${formatLoanCurrencyAmount(loan.paidAmount, loanCurrency.code, language)}"
-                            } else {
-                                "Paid so far: ${formatLoanCurrencyAmount(loan.paidAmount, loanCurrency.code, language)}"
-                            },
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                            color = crystal.assetGreen
-                        )
-                    }
-
-                    if (loan.note.isNotBlank()) {
-                        Text(
-                            text = loan.note,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = crystal.mutedText,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    if (loan.dueDateMillis != null) {
-                        Text(
-                            text = "${strings.dueDateLabel}: ${dateFormatter.format(Date(loan.dueDateMillis))}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = accent
-                        )
-                    }
-                }
-            }
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = onEdit,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("loan_edit_button_${loan.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Edit,
-                        contentDescription = if (isBn) "সম্পাদনা করুন" else "Edit entry",
-                        tint = MaterialTheme.colorScheme.primary
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("loan_delete_button_${loan.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.DeleteOutline,
-                        contentDescription = strings.deleteAccount,
-                        tint = crystal.mutedText
+                if (loan.dueDateMillis != null) {
+                    Text(
+                        text = "${strings.dueDateLabel}: ${dateFormatter.format(Date(loan.dueDateMillis))}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = accent
                     )
                 }
             }
@@ -530,7 +515,10 @@ fun LoanCurrencyEntryCard(
             }
         } else {
             FilledTonalButton(
-                onClick = onSettle,
+                onClick = {
+                    haptics.trigger(HapticStyle.LIGHT_TAP)
+                    onSettle()
+                },
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -541,6 +529,195 @@ fun LoanCurrencyEntryCard(
             }
         }
     }
+}
+
+/**
+ * Clean, refined action dialog opened when tapping a Dues / Payables & Receivables entry card.
+ * Displays compact Edit & Delete options (both subsequently protected by biometric/PIN + 3s hold).
+ */
+@Composable
+fun LoanEntryActionDialog(
+    loan: LoanEntity,
+    language: AppLanguage,
+    strings: AppStrings,
+    dateFormatter: SimpleDateFormat,
+    onEditClick: () -> Unit,
+    onDeleteClick: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val crystal = LocalCrystalColors.current
+    val haptics = LocalAppHaptics.current
+    val isBn = language == AppLanguage.BN
+    val loanCurrency = AppCurrency.fromCode(loan.currencyCode)
+    val accent = if (loan.loanType == LoanType.I_OWE) crystal.liabilityRed else crystal.assetGreen
+    val typeBadge = if (loan.loanType == LoanType.I_OWE) strings.moneyIOwe else strings.moneyOwedToMe
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = if (crystal.isDark) androidx.compose.ui.graphics.Color(0xFF161C2B) else MaterialTheme.colorScheme.surfaceContainerHigh,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurface,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = loan.personName,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Surface(
+                        color = accent.copy(alpha = if (crystal.isDark) 0.22f else 0.12f),
+                        shape = RoundedCornerShape(7.dp)
+                    ) {
+                        Text(
+                            text = typeBadge,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = accent,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = "${strings.remainingDueLabel}: ${
+                        formatLoanCurrencyAmount(loan.remainingAmount, loanCurrency.code, language)
+                    } / ${
+                        formatLoanCurrencyAmount(loan.totalAmount, loanCurrency.code, language)
+                    }",
+                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
+                    color = crystal.mutedText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (loan.note.isNotBlank()) {
+                    Text(
+                        text = loan.note,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = crystal.mutedText,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (loan.dueDateMillis != null) {
+                    Text(
+                        text = "${strings.dueDateLabel}: ${dateFormatter.format(Date(loan.dueDateMillis))}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = accent
+                    )
+                }
+            }
+        },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("loan_action_modal")
+            ) {
+                Surface(
+                    onClick = {
+                        haptics.trigger(HapticStyle.LIGHT_TAP)
+                        onEditClick()
+                    },
+                    shape = RoundedCornerShape(13.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = if (crystal.isDark) 0.16f else 0.08f),
+                    border = BorderStroke(0.9.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("loan_action_edit_button")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = if (crystal.isDark) 0.24f else 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Edit,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Text(
+                            text = if (isBn) "সম্পাদনা করুন" else "Edit",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+
+                Surface(
+                    onClick = {
+                        haptics.trigger(HapticStyle.WARNING)
+                        onDeleteClick()
+                    },
+                    shape = RoundedCornerShape(13.dp),
+                    color = androidx.compose.ui.graphics.Color(0xFFDC2626).copy(alpha = if (crystal.isDark) 0.15f else 0.07f),
+                    border = BorderStroke(0.9.dp, androidx.compose.ui.graphics.Color(0xFFEF4444).copy(alpha = 0.32f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("loan_action_delete_button")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(androidx.compose.ui.graphics.Color(0xFFDC2626).copy(alpha = if (crystal.isDark) 0.24f else 0.12f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DeleteOutline,
+                                contentDescription = null,
+                                tint = androidx.compose.ui.graphics.Color(0xFFEF4444),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Text(
+                            text = if (isBn) "মুছে ফেলুন" else "Delete",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = androidx.compose.ui.graphics.Color(0xFFEF4444)
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(
+                onClick = {
+                    haptics.trigger(HapticStyle.LIGHT_TAP)
+                    onDismiss()
+                },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("loan_action_cancel_button")
+            ) {
+                Text(strings.cancel, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    )
 }
 
 /**
@@ -619,10 +796,15 @@ fun LoanEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         titleContentColor = MaterialTheme.colorScheme.onSurface,
         textContentColor = MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier.testTag("loan_editor_dialog"),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .widthIn(max = 420.dp)
+            .testTag("loan_editor_dialog"),
         title = {
             Text(
                 text = if (isEditing) {
@@ -716,11 +898,17 @@ fun LoanEditorDialog(
                 OutlinedTextField(
                     value = amountText,
                     onValueChange = { amountText = sanitizeLoanDecimal(it) },
-                    label = { Text("${strings.loanAmountLabel} (${selectedCurrency.cleanBadgeLabel()})") },
-                    prefix = {
+                    label = {
                         Text(
-                            text = "${selectedCurrency.code} ",
-                            style = MaterialTheme.typography.bodyLarge.copy(
+                            text = "${strings.loanAmountLabel} (${selectedCurrency.cleanBadgeLabel()})",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    leadingIcon = {
+                        Text(
+                            text = selectedCurrency.code,
+                            style = MaterialTheme.typography.bodyMedium.copy(
                                 fontFamily = JetBrainsMonoFamily,
                                 fontWeight = FontWeight.Bold
                             ),
@@ -862,40 +1050,50 @@ fun LoanSettlementDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         titleContentColor = MaterialTheme.colorScheme.onSurface,
         textContentColor = MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier.testTag("loan_settle_dialog"),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .widthIn(max = 420.dp)
+            .testTag("loan_settle_dialog"),
         title = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "${strings.settleLoan}: ${loan.personName}",
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                Surface(
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = if (crystal.isDark) 0.22f else 0.12f),
-                    shape = RoundedCornerShape(8.dp)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = loanCurrency.cleanBadgeLabel(),
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = JetBrainsMonoFamily,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        text = "${strings.settleLoan}: ${loan.personName}",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
+                    Surface(
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = if (crystal.isDark) 0.22f else 0.12f),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            text = loanCurrency.cleanBadgeLabel(),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
                 }
             }
         },
         text = {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
@@ -912,11 +1110,17 @@ fun LoanSettlementDialog(
                 OutlinedTextField(
                     value = settleText,
                     onValueChange = { settleText = sanitizeLoanDecimal(it) },
-                    label = { Text("${strings.settlementAmountLabel} (${loanCurrency.cleanBadgeLabel()})") },
-                    prefix = {
+                    label = {
                         Text(
-                            text = "${loanCurrency.code} ",
-                            style = MaterialTheme.typography.bodyLarge.copy(
+                            text = "${strings.settlementAmountLabel} (${loanCurrency.cleanBadgeLabel()})",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    leadingIcon = {
+                        Text(
+                            text = loanCurrency.code,
+                            style = MaterialTheme.typography.bodyMedium.copy(
                                 fontFamily = JetBrainsMonoFamily,
                                 fontWeight = FontWeight.Bold
                             ),
@@ -960,7 +1164,9 @@ fun LoanSettlementDialog(
 
                 Text(strings.selectWalletLabel, style = MaterialTheme.typography.labelLarge)
                 Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FilterChip(
@@ -1072,7 +1278,10 @@ fun LoanSettlementDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(strings.cancel) }
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("loan_settle_cancel_button")
+            ) { Text(strings.cancel) }
         }
     )
 }

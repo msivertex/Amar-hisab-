@@ -24,7 +24,7 @@
         "userId": { "type": "string", "description": "Firebase Auth UID of the owner" },
         "localId": { "type": "integer", "description": "Local Room primary key ID" },
         "name": { "type": "string", "description": "Card or account display name" },
-        "type": { "type": "string", "description": "Account type enum (CASH, MFS, DEBIT_BANK, CREDIT_CARD)" },
+        "type": { "type": "string", "description": "Account type enum (CASH, MFS, DEBIT_BANK, CREDIT_CARD, INVESTMENT)" },
         "balance": { "type": "number", "description": "Current balance or credit card used amount" },
         "creditLimit": { "type": "number", "description": "Credit limit for credit cards, 0 otherwise" },
         "bankOrProvider": { "type": "string", "description": "Bank or MFS provider name" },

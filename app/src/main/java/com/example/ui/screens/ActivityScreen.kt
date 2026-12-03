@@ -28,7 +28,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Search
@@ -57,10 +56,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.core.BiometricCapabilityInfo
 import com.example.data.local.TransactionEntity
 import com.example.data.market.MarketSnapshot
 import com.example.data.model.AccountNameResolver
 import com.example.data.model.AppCurrency
+import com.example.data.model.InvestmentReturnCodec
 import com.example.data.model.TransactionSortOption
 import com.example.data.model.TransactionType
 import com.example.data.model.TransferNoteCodec
@@ -90,7 +91,10 @@ fun ActivityScreen(
     strings: AppStrings,
     onOpenReceiptScan: () -> Unit,
     onDeleteTransaction: (Long) -> Unit,
-    marketSnapshot: MarketSnapshot = MarketSnapshot.defaultReference()
+    onEditTransaction: ((TransactionEntity) -> Unit)? = null,
+    marketSnapshot: MarketSnapshot = MarketSnapshot.defaultReference(),
+    biometricCapabilityOverride: BiometricCapabilityInfo? = null,
+    biometricAuthenticatorOverride: ((BiometricPromptRequest) -> Unit)? = null
 ) {
     val crystal = LocalCrystalColors.current
     val lang = state.prefs.language
@@ -466,11 +470,14 @@ fun ActivityScreen(
                         val accName = accountsById[tx.accountId]?.let {
                             AccountNameResolver.resolveAccountName(it, lang)
                         }.orEmpty()
-                        val displayNote = if (tx.type == TransactionType.TRANSFER) {
-                            TransferNoteCodec.stripEncodedSegment(tx.note)
-                        } else {
-                            tx.note.trim()
+                        val invReturnRef = InvestmentReturnCodec.parseRef(tx.note)
+                        val displayNote = when {
+                            tx.type == TransactionType.TRANSFER -> TransferNoteCodec.stripEncodedSegment(tx.note)
+                            else -> InvestmentReturnCodec.stripTag(tx.note)
                         }
+                        val ventureMeta = invReturnRef?.ventureName?.takeIf { it.isNotBlank() }?.let { name ->
+                            if (lang.isBangla) "ব্যবসা: $name" else "Business: $name"
+                        }.orEmpty()
                         val displaySubcat = if (tx.type == TransactionType.TRANSFER) "" else tx.subcategory.trim()
                         CrystalCard(
                             modifier = Modifier
@@ -478,34 +485,16 @@ fun ActivityScreen(
                                 .testTag("activity_tx_card_${tx.id}"),
                             onClick = { selectedVoucherTx = tx }
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(modifier = Modifier.weight(1f)) {
-                                    TransactionRowItem(
-                                        tx = tx,
-                                        accountName = accName,
-                                        language = lang,
-                                        accountsById = accountsById,
-                                        marketSnapshot = marketSnapshot
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { onDeleteTransaction(tx.id) },
-                                    modifier = Modifier.size(48.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.DeleteOutline,
-                                        contentDescription = strings.deleteAccount,
-                                        tint = crystal.mutedText,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                            if (displaySubcat.isNotBlank() || displayNote.isNotBlank()) {
+                            TransactionRowItem(
+                                tx = tx,
+                                accountName = accName,
+                                language = lang,
+                                accountsById = accountsById,
+                                marketSnapshot = marketSnapshot
+                            )
+                            if (displaySubcat.isNotBlank() || ventureMeta.isNotBlank() || displayNote.isNotBlank()) {
                                 Spacer(modifier = Modifier.height(4.dp))
-                                val meta = listOf(displaySubcat, displayNote).filter { it.isNotBlank() }.joinToString(" • ")
+                                val meta = listOf(displaySubcat, ventureMeta, displayNote).filter { it.isNotBlank() }.joinToString(" • ")
                                 Text(
                                     text = meta,
                                     style = MaterialTheme.typography.bodySmall,
@@ -526,8 +515,12 @@ fun ActivityScreen(
             language = lang,
             strings = strings,
             marketSnapshot = marketSnapshot,
+            prefs = state.prefs,
+            onEdit = onEditTransaction?.let { editCb -> { editCb(voucherTx) } },
             onDelete = { onDeleteTransaction(voucherTx.id) },
-            onDismiss = { selectedVoucherTx = null }
+            onDismiss = { selectedVoucherTx = null },
+            biometricCapabilityOverride = biometricCapabilityOverride,
+            biometricAuthenticatorOverride = biometricAuthenticatorOverride
         )
     }
 }

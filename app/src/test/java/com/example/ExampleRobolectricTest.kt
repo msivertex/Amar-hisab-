@@ -686,10 +686,11 @@ class ExampleRobolectricTest {
         composeRule.waitForIdle()
         assertEquals(HomeLayoutStyle.BALANCE_CARD, latestStyle)
 
-        // Move BUDGET up from index 2 to index 1
+        // Move BUDGET up one slot from its default index
+        val expectedBudgetIndexAfterMoveUp = HomeSectionId.entries.indexOf(HomeSectionId.BUDGET) - 1
         composeRule.onNodeWithTag("move_up_BUDGET").performScrollTo().performClick()
         composeRule.waitForIdle()
-        assertEquals(HomeSectionId.BUDGET, latestOrder[1])
+        assertEquals(HomeSectionId.BUDGET, latestOrder[expectedBudgetIndexAfterMoveUp])
 
         // Toggle STREAK visibility off
         composeRule.onNodeWithTag("toggle_section_STREAK").performScrollTo().performClick()
@@ -1112,19 +1113,18 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithText("গুগল সাইন-ইন আবশ্যক").assertIsDisplayed()
         composeRule.onNodeWithTag("backup_cloud_google_signin_button").assertIsDisplayed()
 
-        // Danger Zone section + confirmation dialog
+        // Danger Zone section (no warning text under button, no intermediate popup -> direct security verification)
         composeRule.onNodeWithTag("backup_restore_list")
             .performScrollToNode(hasTestTag("backup_danger_zone_card"))
         composeRule.onNodeWithTag("backup_danger_zone_card").assertIsDisplayed()
         composeRule.onNodeWithText("বিপদ অঞ্চল").assertIsDisplayed()
-        composeRule.onNodeWithText("ডিভাইসের সব ওয়ালেট ও লেনদেন স্থায়ীভাবে ডিলিট হবে").assertIsDisplayed()
+        composeRule.onNodeWithText("ডিভাইসের সব ওয়ালেট ও লেনদেন স্থায়ীভাবে ডিলিট হবে").assertDoesNotExist()
         composeRule.onNodeWithTag("backup_delete_all_data_button").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithTag("delete_all_confirm_dialog").assertIsDisplayed()
-        composeRule.onNodeWithTag("confirm_delete_all_data_button").performClick()
-        composeRule.waitForIdle()
-        assertTrue(deleteAllTriggered)
+        composeRule.onNodeWithTag("delete_all_confirm_dialog").assertDoesNotExist()
+        composeRule.onNodeWithTag("tx_security_guard_dialog").assertIsDisplayed()
+        assertFalse(deleteAllTriggered)
     }
 
     @Test
@@ -2301,12 +2301,12 @@ class ExampleRobolectricTest {
         assertTrue(verifyPromptTriggered)
         assertTrue(prefs.biometricUnlockEnabled)
         assertTrue(prefs.isLaunchLockActive)
-        composeRule.onNodeWithTag("settings_vault_protected_badge").assertIsDisplayed()
-        composeRule.onNodeWithTag("settings_biometric_feedback").assertIsDisplayed()
-        composeRule.onNodeWithTag("settings_section_list").performTouchInput { swipeUp() }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("lock_vault_now_button").assertIsDisplayed().performClick()
-        assertTrue(lockedNowClicked)
+        composeRule.onNodeWithTag("settings_vault_protected_badge").assertDoesNotExist()
+        composeRule.onNodeWithTag("settings_biometric_status_text").assertDoesNotExist()
+        composeRule.onNodeWithTag("settings_biometric_feedback").assertDoesNotExist()
+        composeRule.onNodeWithTag("lock_vault_now_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("settings_toggle_app_lock").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_toggle_haptic").assertIsDisplayed()
 
         // 3. MainViewModel background auto-lock with 2s grace window
         val app = ApplicationProvider.getApplicationContext<android.app.Application>()

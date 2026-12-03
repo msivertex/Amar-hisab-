@@ -154,6 +154,13 @@ object UnifiedCategoryDetector {
         "বোনাস", "ঈদ বোনাস", "উৎসব বোনাস", "ইনসেনটিভ", "কমিশন", "পুরস্কার", "ইনক্রিমেন্ট"
     )
 
+    private val incomeInvestmentReturnKeywords = listOf(
+        "investment return", "business profit", "profit share", "dividend", "roi", "payout",
+        "quarterly return", "monthly profit", "capital return profit",
+        "বিনিয়োগ রিটার্ন", "বিনিয়োগ রিটার্ন", "ব্যবসায়িক লাভ", "ব্যবসায়িক লাভ",
+        "লভ্যাংশ", "ব্যবসায়িক মুনাফা", "ব্যবসায়িক মুনাফা", "মাসিক লাভ", "প্রফিট", "রিটার্ন"
+    )
+
     private val incomeBusinessKeywords = listOf(
         "business", "side income", "side hustle", "freelance", "freelancing", "client", "project",
         "consulting", "sales", "shop income", "profit", "revenue", "dividend", "dps", "fdr",
@@ -238,11 +245,14 @@ object UnifiedCategoryDetector {
         val raw = text.trim()
         val lower = ReceiptVoucherMatcher.toAsciiDigits(raw).lowercase(Locale.US)
 
-        // 1. Check user-created custom categories FIRST (exact or phrase match on en / bn / subcategories)
+        // 1. Check user-created custom categories FIRST (exact, punctuation-normalized, or semantic narration match)
         if (lower.isNotBlank()) {
             val customMatch = activeForType
                 .filter { !it.isBuiltIn }
-                .firstOrNull { item -> matchesCustomCategory(lower, item) }
+                .map { item -> item to scoreCustomCategoryMatch(lower, item) }
+                .filter { (_, score) -> score > 0 }
+                .maxByOrNull { (_, score) -> score }
+                ?.first
             if (customMatch != null) {
                 return DetectedCategoryMatch(
                     managedCategory = customMatch,
@@ -283,6 +293,8 @@ object UnifiedCategoryDetector {
     private fun detectIncomeCategoryId(lower: String): String {
         if (lower.isBlank()) return "inc_salary"
         return when {
+            incomeInvestmentReturnKeywords.any { matchesKeyword(lower, it) } ->
+                com.example.data.model.InvestmentReturnCodec.INVESTMENT_RETURN_CATEGORY_ID
             incomeRefundKeywords.any { matchesKeyword(lower, it) } -> "inc_refund"
             incomeBonusKeywords.any { matchesKeyword(lower, it) } -> "inc_bonus"
             incomeBusinessKeywords.any { matchesKeyword(lower, it) } -> "inc_business"
@@ -317,6 +329,9 @@ object UnifiedCategoryDetector {
             // Raw grocery items when no dining/eating context is present
             hasRawGroceryItem -> "exp_groceries"
 
+            // Charity & Gifts (explicit gift/donation/charity/zakat/salami takes priority over generic family/shopping)
+            charityGiftsKeywords.any { matchesKeyword(lower, it) } -> "exp_charity_gifts"
+
             // Family & Remittance (check before generic transport/other)
             familyRemittanceKeywords.any { matchesKeyword(lower, it) } -> "exp_family_remittance"
 
@@ -335,9 +350,6 @@ object UnifiedCategoryDetector {
             // Transport & Commute
             transportKeywords.any { matchesKeyword(lower, it) } -> "exp_transport"
 
-            // Charity & Gifts (check before shopping so "gift/উপহার/দান" maps to Charity & Gifts)
-            charityGiftsKeywords.any { matchesKeyword(lower, it) } -> "exp_charity_gifts"
-
             // Subscriptions & Digital Services
             subscriptionsKeywords.any { matchesKeyword(lower, it) } -> "exp_subscriptions"
 
@@ -348,7 +360,144 @@ object UnifiedCategoryDetector {
         }
     }
 
-    private fun matchesCustomCategory(lower: String, item: ManagedCategoryItem): Boolean {
+    private data class SemanticCustomConcept(
+        val categoryLabelHints: List<String>,
+        val receiptNarrationHints: List<String>,
+        val bonusScore: Int = 50
+    )
+
+    private val semanticCustomConcepts = listOf(
+        // Government deduction / tax / levy / statutory withholding (e.g., "10% Govt Ded" -> "সরকারি কর্তন।")
+        SemanticCustomConcept(
+            categoryLabelHints = listOf(
+                "সরকারি কর্তন", "সরকারি", "কর্তন", "ট্যাক্স", "আয়কর", "আয়কর", "ভ্যাট", "শুল্ক",
+                "govt ded", "gov ded", "govt deduction", "government deduction", "deduction",
+                "tax", "income tax", "vat", "withholding", "levy", "excise", "duty", "surcharge"
+            ),
+            receiptNarrationHints = listOf(
+                "govt ded", "gov ded", "govt. ded", "govt deduction", "gov deduction",
+                "government deduction", "government ded", "govt tax", "gov tax", "govt fee",
+                "govt levy", "govt charge", "deduction", "deducted", "withholding tax",
+                "income tax", "tax ded", "tax deduction", "excise duty", "customs duty",
+                "vat", "surcharge", "cess", "সরকারি কর্তন", "কর্তন", "আয়কর", "আয়কর", "ট্যাক্স", "ভ্যাট", "শুল্ক"
+            ),
+            bonusScore = 75
+        ),
+        // Loan / EMI / Installment repayment
+        SemanticCustomConcept(
+            categoryLabelHints = listOf(
+                "লোন", "ঋণ", "কিস্তি", "ইএমআই", "loan", "emi", "installment", "repayment", "mortgage"
+            ),
+            receiptNarrationHints = listOf(
+                "loan", "emi", "installment", "instalment", "repayment", "mortgage", "debt",
+                "লোন", "ঋণ", "কিস্তি", "ইএমআই"
+            ),
+            bonusScore = 60
+        ),
+        // Savings / DPS / FDR / Investment
+        SemanticCustomConcept(
+            categoryLabelHints = listOf(
+                "সঞ্চয়", "সঞ্চয়", "ডিপিএস", "এফডিআর", "বিনিয়োগ", "বিনিয়োগ", "শেয়ার", "শেয়ার",
+                "saving", "savings", "dps", "fdr", "investment", "mutual fund", "stock", "share"
+            ),
+            receiptNarrationHints = listOf(
+                "dps", "fdr", "savings", "saving deposit", "fixed deposit", "investment",
+                "mutual fund", "sanchaypatra", "সঞ্চয়", "সঞ্চয়", "ডিপিএস", "এফডিআর", "বিনিয়োগ", "বিনিয়োগ"
+            ),
+            bonusScore = 60
+        ),
+        // Insurance / Policy premium
+        SemanticCustomConcept(
+            categoryLabelHints = listOf(
+                "বীমা", "বিমা", "ইনস্যুরেন্স", "পলিসি", "insurance", "premium", "policy"
+            ),
+            receiptNarrationHints = listOf(
+                "insurance", "premium", "policy", "metlife", "green delta", "বীমা", "বিমা", "ইনস্যুরেন্স"
+            ),
+            bonusScore = 60
+        ),
+        // Bank charges / service fee / fine / penalty
+        SemanticCustomConcept(
+            categoryLabelHints = listOf(
+                "ব্যাংক চার্জ", "সার্ভিস চার্জ", "চার্জ", "জরিমানা", "ফি",
+                "bank charge", "service charge", "fee", "fine", "penalty", "charge"
+            ),
+            receiptNarrationHints = listOf(
+                "bank charge", "service charge", "annual fee", "card fee", "sms fee",
+                "maintenance fee", "late fee", "penalty", "fine", "ব্যাংক চার্জ", "সার্ভিস চার্জ", "জরিমানা"
+            ),
+            bonusScore = 50
+        ),
+        // Education / Tuition / School / Books
+        SemanticCustomConcept(
+            categoryLabelHints = listOf(
+                "শিক্ষা", "পড়াশোনা", "পড়াশোনা", "স্কুল", "কলেজ", "বিশ্ববিদ্যালয়", "বিশ্ববিদ্যালয়",
+                "টিউশন", "বই", "education", "tuition", "school", "college", "university", "books", "course"
+            ),
+            receiptNarrationHints = listOf(
+                "tuition", "school fee", "college fee", "university", "semester", "exam fee",
+                "admission", "course", "books", "stationery", "শিক্ষা", "স্কুল", "কলেজ", "টিউশন"
+            ),
+            bonusScore = 55
+        ),
+        // Vehicle / Car / Bike maintenance & repair
+        SemanticCustomConcept(
+            categoryLabelHints = listOf(
+                "গাড়ি", "গাড়ি", "বাইক", "মোটরসাইকেল", "মেরামত", "সার্ভিসিং",
+                "car", "vehicle", "bike", "repair", "maintenance", "servicing", "garage"
+            ),
+            receiptNarrationHints = listOf(
+                "car service", "car wash", "garage", "workshop", "auto repair", "vehicle",
+                "spare parts", "tyre", "tire", "engine oil", "maintenance", "মেরামত", "সার্ভিসিং"
+            ),
+            bonusScore = 55
+        ),
+        // Gym / Fitness / Salon / Laundry / Personal care
+        SemanticCustomConcept(
+            categoryLabelHints = listOf(
+                "জিম", "ব্যায়াম", "ব্যায়াম", "স্যালন", "সেলুন", "লন্ড্রি", "পার্সোনাল কেয়ার",
+                "gym", "fitness", "salon", "barber", "laundry", "personal care", "grooming"
+            ),
+            receiptNarrationHints = listOf(
+                "gym", "fitness", "workout", "salon", "barber", "haircut", "laundry", "dry clean",
+                "জিম", "স্যালন", "সেলুন", "লন্ড্রি"
+            ),
+            bonusScore = 55
+        ),
+        // Office / Work supplies
+        SemanticCustomConcept(
+            categoryLabelHints = listOf(
+                "অফিস", "অফিস খরচ", "কাজ", "office", "work", "supplies", "stationery"
+            ),
+            receiptNarrationHints = listOf(
+                "office supply", "office supplies", "stationery", "printing", "photocopy", "courier",
+                "অফিস", "কুরিয়ার", "কুরিয়ার"
+            ),
+            bonusScore = 50
+        ),
+        // Pet care
+        SemanticCustomConcept(
+            categoryLabelHints = listOf(
+                "পোষা", "পোষা প্রাণী", "বিড়াল", "বিড়াল", "কুকুর", "pet", "pets", "vet"
+            ),
+            receiptNarrationHints = listOf(
+                "pet shop", "pet food", "cat food", "dog food", "vet", "veterinary", "পোষা"
+            ),
+            bonusScore = 55
+        )
+    )
+
+    private val stripCategoryPunctuationRegex = Regex("[।.,!?:;\\-–—()\\[\\]{}\"'/\\\\|]+")
+
+    private fun normalizeCategoryText(raw: String): String =
+        ReceiptVoucherMatcher.toAsciiDigits(raw)
+            .lowercase(Locale.US)
+            .replace(stripCategoryPunctuationRegex, " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+    private fun scoreCustomCategoryMatch(lower: String, item: ManagedCategoryItem): Int {
+        val normalizedInput = normalizeCategoryText(lower)
         val candidates = buildList {
             if (item.en.isNotBlank()) add(item.en)
             if (item.bn.isNotBlank()) add(item.bn)
@@ -357,12 +506,50 @@ object UnifiedCategoryDetector {
                 if (sub.bn.isNotBlank()) add(sub.bn)
             }
         }
-            .map { ReceiptVoucherMatcher.toAsciiDigits(it).lowercase(Locale.US).trim() }
+            .map { normalizeCategoryText(it) }
             .filter { it.length >= 2 }
             .distinct()
 
-        return candidates.any { candidate -> matchesKeyword(lower, candidate) }
+        if (candidates.isEmpty()) return 0
+
+        // 1. Exact/phrase match against punctuation-normalized label or subcategory
+        if (candidates.any { candidate -> matchesKeyword(lower, candidate) || matchesKeyword(normalizedInput, candidate) }) {
+            return 120
+        }
+
+        // 2. Bilingual semantic concept match (e.g., "10% Govt Ded" -> custom category "সরকারি কর্তন।")
+        var bestConceptScore = 0
+        for (concept in semanticCustomConcepts) {
+            val categoryHitCount = concept.categoryLabelHints.count { hint ->
+                candidates.any { cand -> matchesKeyword(cand, hint) }
+            }
+            if (categoryHitCount > 0) {
+                val narrationHitCount = concept.receiptNarrationHints.count { hint ->
+                    matchesKeyword(lower, hint) || matchesKeyword(normalizedInput, hint)
+                }
+                if (narrationHitCount > 0) {
+                    val score = concept.bonusScore + (categoryHitCount * 10) + (narrationHitCount * 8)
+                    if (score > bestConceptScore) {
+                        bestConceptScore = score
+                    }
+                }
+            }
+        }
+        if (bestConceptScore > 0) return bestConceptScore
+
+        // 3. Multi-word token match when all significant words of a custom category appear in the text
+        for (candidate in candidates) {
+            val words = candidate.split(" ").filter { it.length >= 3 }
+            if (words.size >= 2 && words.all { w -> matchesKeyword(normalizedInput, w) }) {
+                return 90
+            }
+        }
+
+        return 0
     }
+
+    private fun matchesCustomCategory(lower: String, item: ManagedCategoryItem): Boolean =
+        scoreCustomCategoryMatch(lower, item) > 0
 
     private fun fallbackLegacy(type: TransactionType): ExpenseCategory = when (type) {
         TransactionType.INCOME -> ExpenseCategory.SALARY_INCOME

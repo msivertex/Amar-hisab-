@@ -65,6 +65,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import com.example.core.BiometricCapabilityInfo
+import com.example.core.HapticStyle
+import com.example.core.LocalAppHaptics
 import com.example.data.backup.BackupManager
 import com.example.data.backup.DriveSyncStatus
 import com.example.data.backup.DriveSyncUiState
@@ -100,18 +103,21 @@ fun BackupRestoreSubPage(
     driveSyncState: DriveSyncUiState = DriveSyncUiState(),
     onSyncDriveNow: (() -> Unit)? = null,
     onRestoreFromDrive: () -> Unit = {},
-    onGrantDriveAccess: () -> Unit = {}
+    onGrantDriveAccess: () -> Unit = {},
+    biometricCapabilityOverride: BiometricCapabilityInfo? = null,
+    biometricAuthenticatorOverride: ((BiometricPromptRequest) -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
     val crystal = LocalCrystalColors.current
     val context = LocalContext.current
+    val haptics = LocalAppHaptics.current
     val br = strings.backupRestore
     val isBn = prefs.language == AppLanguage.BN
     val syncTimeFmt = remember(prefs.language) {
         SimpleDateFormat("dd MMM, hh:mm a", if (isBn) Locale.forLanguageTag("bn-BD") else Locale.ENGLISH)
     }
 
-    var showDeleteConfirmDialog by remember { mutableStateOf(false) }
+    var showDeleteSecurityDialog by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -657,11 +663,6 @@ fun BackupRestoreSubPage(
                 } else {
                     Color(0xFFBE123C)
                 }
-                val dangerDescColor = if (crystal.isDark) {
-                    Color(0xFFF8FAFC).copy(alpha = 0.88f)
-                } else {
-                    Color(0xFF881337)
-                }
 
                 Surface(
                     color = dangerContainerColor,
@@ -703,7 +704,10 @@ fun BackupRestoreSubPage(
                         }
 
                         Button(
-                            onClick = { showDeleteConfirmDialog = true },
+                            onClick = {
+                                haptics.trigger(HapticStyle.WARNING)
+                                showDeleteSecurityDialog = true
+                            },
                             shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = Color(0xFFDC2626),
@@ -725,64 +729,29 @@ fun BackupRestoreSubPage(
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                             )
                         }
-
-                        Text(
-                            text = br.deleteAllDataDesc,
-                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                            color = dangerDescColor
-                        )
                     }
                 }
             }
         }
     }
 
-    if (showDeleteConfirmDialog) {
-        AlertDialog(
-            onDismissRequest = { showDeleteConfirmDialog = false },
-            containerColor = if (crystal.isDark) Color(0xFF161C2B) else MaterialTheme.colorScheme.surfaceContainerHigh,
-            titleContentColor = MaterialTheme.colorScheme.onSurface,
-            textContentColor = MaterialTheme.colorScheme.onSurface,
-            icon = {
-                Icon(
-                    imageVector = Icons.Filled.Warning,
-                    contentDescription = null,
-                    tint = Color(0xFFDC2626)
-                )
+    if (showDeleteSecurityDialog) {
+        TransactionActionSecurityDialog(
+            action = ProtectedTransactionAction.DELETE,
+            entityType = ProtectedEntityType.ALL_FINANCIAL_DATA,
+            txSummaryTitle = br.deleteAllDataBtn,
+            txFormattedAmount = if (isBn) "স্থায়ীভাবে মুছুন" else "Permanent Wipe",
+            prefs = prefs,
+            language = prefs.language,
+            strings = strings,
+            biometricCapabilityOverride = biometricCapabilityOverride,
+            biometricAuthenticatorOverride = biometricAuthenticatorOverride,
+            onConfirmed = {
+                showDeleteSecurityDialog = false
+                onDeleteAllFinancialData()
             },
-            title = {
-                Text(
-                    text = br.deleteConfirmTitle,
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
-                Text(
-                    text = br.deleteConfirmMessage,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = crystal.mutedText,
-                    modifier = Modifier.testTag("delete_all_confirm_dialog")
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showDeleteConfirmDialog = false
-                        onDeleteAllFinancialData()
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFFDC2626),
-                        contentColor = Color.White
-                    ),
-                    modifier = Modifier.testTag("confirm_delete_all_data_button")
-                ) {
-                    Text(br.deleteConfirmBtn, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDeleteConfirmDialog = false }) {
-                    Text(strings.cancel)
-                }
+            onDismiss = {
+                showDeleteSecurityDialog = false
             }
         )
     }

@@ -50,6 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.core.LocalRuntimeEnvironment
 import com.example.data.local.UserPrefs
 import com.example.data.model.AppColourTheme
 import com.example.data.model.AppThemeMode
@@ -71,6 +72,7 @@ fun ThemeCustomizationScreen(
 ) {
     BackHandler(onBack = onBack)
     val crystal = LocalCrystalColors.current
+    val runtimeEnv = LocalRuntimeEnvironment.current
     val lang = prefs.language
     val systemDark = isSystemInDarkTheme()
     val previewDark = when (prefs.themeMode) {
@@ -143,11 +145,19 @@ fun ThemeCustomizationScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = strings.themeSettings.livePreviewLabel,
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = strings.themeSettings.livePreviewLabel,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = runtimeEnv.environmentBadgeText(lang),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = crystal.mutedText,
+                                modifier = Modifier.testTag("theme_preview_runtime_badge")
+                            )
+                        }
                         Surface(
                             color = MaterialTheme.colorScheme.primary.copy(alpha = if (crystal.isDark) 0.20f else 0.12f),
                             shape = CircleShape,
@@ -307,53 +317,116 @@ fun ThemeCustomizationScreen(
                                 }
                             }
 
-                            // Mini Bottom Navigation Bar
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = previewCrystal.navBarBackground,
-                                border = BorderStroke(0.8.dp, previewCrystal.glassBorder),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
+                            val navItems = listOf(
+                                Triple(Icons.Filled.Home, strings.navHome, true),
+                                Triple(Icons.Filled.ReceiptLong, strings.navActivity, false),
+                                Triple(Icons.Filled.EventNote, strings.navPlan, false),
+                                Triple(Icons.Filled.Analytics, strings.navInsights, false)
+                            )
+                            if (runtimeEnv.layoutSpec.useNavigationRail) {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = previewCrystal.navBarBackground,
+                                    border = BorderStroke(0.8.dp, previewCrystal.glassBorder),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 8.dp, vertical = 7.dp),
-                                    horizontalArrangement = Arrangement.SpaceAround,
-                                    verticalAlignment = Alignment.CenterVertically
+                                        .testTag("theme_preview_wide_nav")
                                 ) {
-                                    val navItems = listOf(
-                                        Triple(Icons.Filled.Home, strings.navHome, true),
-                                        Triple(Icons.Filled.ReceiptLong, strings.navActivity, false),
-                                        Triple(Icons.Filled.EventNote, strings.navPlan, false),
-                                        Triple(Icons.Filled.Analytics, strings.navInsights, false)
-                                    )
-                                    navItems.forEach { (icon, label, selected) ->
-                                        Column(
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(
-                                                    if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                                                    else Color.Transparent
-                                                )
-                                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Icon(
-                                                imageVector = icon,
-                                                contentDescription = null,
-                                                tint = if (selected) MaterialTheme.colorScheme.primary else previewCrystal.mutedText,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Text(
-                                                text = label,
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontSize = 9.sp,
-                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                                ),
-                                                color = if (selected) MaterialTheme.colorScheme.primary else previewCrystal.mutedText,
-                                                maxLines = 1
-                                            )
+                                            navItems.forEach { (icon, label, selected) ->
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .background(
+                                                            if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                                            else Color.Transparent
+                                                        )
+                                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = icon,
+                                                        contentDescription = null,
+                                                        tint = if (selected) MaterialTheme.colorScheme.primary else previewCrystal.mutedText,
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                    Text(
+                                                        text = label,
+                                                        style = MaterialTheme.typography.labelSmall.copy(
+                                                            fontSize = 10.sp,
+                                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                                        ),
+                                                        color = if (selected) MaterialTheme.colorScheme.primary else previewCrystal.mutedText,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Text(
+                                            text = "${runtimeEnv.layoutSpec.gridColumns}x",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = JetBrainsMonoFamily,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            } else {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = previewCrystal.navBarBackground,
+                                    border = BorderStroke(0.8.dp, previewCrystal.glassBorder),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("theme_preview_compact_nav")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                                        horizontalArrangement = Arrangement.SpaceAround,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        navItems.forEach { (icon, label, selected) ->
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(
+                                                        if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                                        else Color.Transparent
+                                                    )
+                                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = icon,
+                                                    contentDescription = null,
+                                                    tint = if (selected) MaterialTheme.colorScheme.primary else previewCrystal.mutedText,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Text(
+                                                    text = label,
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontSize = 9.sp,
+                                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                                    ),
+                                                    color = if (selected) MaterialTheme.colorScheme.primary else previewCrystal.mutedText,
+                                                    maxLines = 1
+                                                )
+                                            }
                                         }
                                     }
                                 }

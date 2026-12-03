@@ -34,23 +34,31 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.Dialpad
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -60,24 +68,39 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.example.core.AppCredentialMode
+import com.example.core.AppPinSecurityManager
 import com.example.core.BiometricAuthFailureReason
 import com.example.core.BiometricAuthHelper
 import com.example.core.BiometricAvailability
 import com.example.core.BiometricCapabilityInfo
+import com.example.core.DeviceHapticEngine
+import com.example.core.HapticStyle
+import com.example.core.LocalAppHaptics
+import com.example.core.LocalAppSecurityCallbacks
+import com.example.core.LocalRuntimeEnvironment
+import com.example.core.NoOpAppHapticController
+import com.example.data.local.UserPrefs
+import com.example.localization.AppLanguage
 import com.example.localization.AppStrings
+import com.example.localization.StringsProvider
 import com.example.ui.components.CrystalCard
 import com.example.ui.components.CrystalMeshBackground
 import com.example.ui.theme.HindSiliguriFamily
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalCrystalColors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -98,26 +121,104 @@ fun AppLockScreen(
     strings: AppStrings,
     onUnlocked: () -> Unit,
     capabilityOverride: BiometricCapabilityInfo? = null,
-    biometricAuthenticatorOverride: ((BiometricPromptRequest) -> Unit)? = null
+    biometricAuthenticatorOverride: ((BiometricPromptRequest) -> Unit)? = null,
+    prefs: UserPrefs? = null,
+    onRecordFailedAttempt: (() -> Unit)? = null,
+    onClearFailedAttempts: (() -> Unit)? = null,
+    onRecordRecoveryFailedAttempt: (() -> Unit)? = null,
+    onClearRecoveryFailedAttempts: (() -> Unit)? = null,
+    onResetCredentialAfterRecovery: ((String, AppCredentialMode) -> Unit)? = null,
+    onSetupAppCredentialWithQuestions: ((String, AppCredentialMode, String, String, String) -> Unit)? = null
 ) {
     val crystal = LocalCrystalColors.current
     val context = LocalContext.current
+    val view = LocalView.current
     val haptic = LocalHapticFeedback.current
+    val appHaptics = LocalAppHaptics.current
+    val securityCallbacks = LocalAppSecurityCallbacks.current
     val scope = rememberCoroutineScope()
     val bioStrings = strings.biometricSecurity
 
+    val fallbackLanguage = if (strings == StringsProvider.bangla) AppLanguage.BN else AppLanguage.EN
+    val effectivePrefs = remember(prefs, expectedPin, biometricEnabled, fallbackLanguage) {
+        prefs ?: UserPrefs(
+            language = fallbackLanguage,
+            appLockEnabled = expectedPin.length >= 4,
+            appLockPin = expectedPin,
+            appLockCredentialMode = AppCredentialMode.PIN.name,
+            biometricUnlockEnabled = biometricEnabled
+        )
+    }
+    val language = effectivePrefs.language
+    val isBn = language.isBangla
+    val credentialMode = effectivePrefs.credentialModeEnum
+    val isLegacyFourDigitPin = effectivePrefs.isLegacyFourDigitPin
+    val maxPinLength = if (isLegacyFourDigitPin) 4 else AppPinSecurityManager.MAX_PIN_LENGTH
+
+    fun triggerLockHaptic(style: HapticStyle) {
+        if (!hapticEnabled) return
+        if (appHaptics !== NoOpAppHapticController) {
+            appHaptics.trigger(style)
+        } else {
+            DeviceHapticEngine.vibrate(
+                context = context,
+                view = view,
+                composeHaptic = haptic,
+                style = style,
+                enabled = true
+            )
+        }
+    }
+
+    val runtimeEnv = LocalRuntimeEnvironment.current
     val capability = remember(context, capabilityOverride) {
         capabilityOverride ?: BiometricAuthHelper.inspectCapabilities(context)
     }
-    val hasValidPin = expectedPin.length == 4
-    val canRunBiometrics = biometricEnabled && capability.canAuthenticate
+    val adaptiveSecurity = remember(runtimeEnv, capability, language) {
+        BiometricAuthHelper.resolveAdaptiveSecurityLabels(runtimeEnv, capability, language)
+    }
+    val hasValidPin = effectivePrefs.hasAppCredentialConfigured || expectedPin.length >= 4
+    // Always prioritize active native device security (Face / Fingerprint / Device PIN / Passcode / Password) first.
+    val canRunBiometrics = capability.canAuthenticate
 
     var showPinPad by remember(hasValidPin, canRunBiometrics) {
         mutableStateOf(hasValidPin && !canRunBiometrics)
     }
+    var forceAppPinSetupFallback by remember { mutableStateOf(false) }
     var enteredPin by remember { mutableStateOf("") }
+    var enteredPassword by remember { mutableStateOf("") }
+    var showPasswordPlain by remember { mutableStateOf(false) }
     var showPinError by remember { mutableStateOf(false) }
     var biometricNotice by remember { mutableStateOf<String?>(null) }
+    var showForgotRecoveryDialog by remember { mutableStateOf(false) }
+    var showSetupPinDialog by remember { mutableStateOf(false) }
+
+    var localFailedAttempts by remember(effectivePrefs.appLockFailedAttempts) {
+        mutableIntStateOf(effectivePrefs.appLockFailedAttempts)
+    }
+    var localLockoutUntilMillis by remember(effectivePrefs.appLockLockoutUntilMillis) {
+        mutableLongStateOf(effectivePrefs.appLockLockoutUntilMillis)
+    }
+    var remainingCooldownSec by remember {
+        mutableIntStateOf(
+            AppPinSecurityManager.remainingCooldownSeconds(
+                effectivePrefs.appLockLockoutUntilMillis,
+                System.currentTimeMillis()
+            )
+        )
+    }
+    LaunchedEffect(localLockoutUntilMillis) {
+        while (true) {
+            val rem = AppPinSecurityManager.remainingCooldownSeconds(
+                localLockoutUntilMillis,
+                System.currentTimeMillis()
+            )
+            remainingCooldownSec = rem
+            if (rem <= 0) break
+            delay(500L)
+        }
+    }
+    val isCooldownActive = remainingCooldownSec > 0
 
     val shakeOffset = remember { Animatable(0f) }
 
@@ -133,16 +234,16 @@ fun AppLockScreen(
     fun triggerBiometricPrompt() {
         biometricNotice = null
         showPinError = false
-        val allowDeviceCredential = !hasValidPin
+        // Always enable native OS Device PIN / Password / Pattern fallback when available so
+        // biometric failure (wet hands, mask, low light, or desktop/PIN-only devices) never locks users out.
+        val allowDeviceCredential = capability.canUseDeviceCredential
         val request = BiometricPromptRequest(
             title = strings.unlockVaultTitle,
-            subtitle = if (hasValidPin) strings.enterPinToUnlock else bioStrings.biometricOnlySubtitle,
+            subtitle = bioStrings.biometricOnlySubtitle,
             negativeButtonText = strings.usePinFallback,
             allowDeviceCredentialFallback = allowDeviceCredential,
             onSucceeded = {
-                if (hapticEnabled) {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                }
+                triggerLockHaptic(HapticStyle.CONFIRM)
                 onUnlocked()
             },
             onFailure = { reason, raw ->
@@ -152,8 +253,10 @@ fun AppLockScreen(
                     }
                 } else {
                     biometricNotice = localizedBiometricMessage(reason, raw)
-                    if (hasValidPin && (reason == BiometricAuthFailureReason.LOCKOUT || reason == BiometricAuthFailureReason.LOCKOUT_PERMANENT)) {
+                    if (hasValidPin) {
                         showPinPad = true
+                    } else {
+                        forceAppPinSetupFallback = true
                     }
                 }
             }
@@ -182,31 +285,46 @@ fun AppLockScreen(
         }
     }
 
+    fun verifySubmittedCredential(candidate: String) {
+        if (!hasValidPin || isCooldownActive || candidate.isEmpty()) return
+        val matched = AppPinSecurityManager.verifyAppCredential(candidate, effectivePrefs)
+        if (matched) {
+            triggerLockHaptic(HapticStyle.CONFIRM)
+            localFailedAttempts = 0
+            localLockoutUntilMillis = 0L
+            (onClearFailedAttempts ?: securityCallbacks?.onClearAppLockFailures)?.invoke()
+            onUnlocked()
+        } else {
+            triggerLockHaptic(HapticStyle.WARNING)
+            showPinError = true
+            enteredPin = ""
+            enteredPassword = ""
+            val now = System.currentTimeMillis()
+            val update = AppPinSecurityManager.computeAppLockFailureCooldown(localFailedAttempts, now)
+            localFailedAttempts = update.failedAttempts
+            if (update.lockoutUntilMillis > 0L) {
+                localLockoutUntilMillis = update.lockoutUntilMillis
+                remainingCooldownSec = update.cooldownSecondsApplied
+            }
+            (onRecordFailedAttempt ?: securityCallbacks?.onRecordAppLockFailedAttempt)?.invoke()
+            scope.launch {
+                for (x in listOf(-18f, 18f, -12f, 12f, -6f, 0f)) {
+                    shakeOffset.animateTo(x, animationSpec = tween(45))
+                }
+            }
+        }
+    }
+
     fun onDigit(digit: String) {
-        if (!hasValidPin) return
+        if (!hasValidPin || isCooldownActive) return
         showPinError = false
         biometricNotice = null
-        if (hapticEnabled) {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        }
-        if (enteredPin.length < 4) {
+        triggerLockHaptic(HapticStyle.LIGHT_TAP)
+        if (enteredPin.length < maxPinLength) {
             val next = enteredPin + digit
             enteredPin = next
-            if (next.length == 4) {
-                if (next == expectedPin) {
-                    onUnlocked()
-                } else {
-                    if (hapticEnabled) {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    }
-                    showPinError = true
-                    enteredPin = ""
-                    scope.launch {
-                        for (x in listOf(-18f, 18f, -12f, 12f, -6f, 0f)) {
-                            shakeOffset.animateTo(x, animationSpec = tween(45))
-                        }
-                    }
-                }
+            if (isLegacyFourDigitPin && next.length == 4) {
+                verifySubmittedCredential(next)
             }
         }
     }
@@ -219,7 +337,11 @@ fun AppLockScreen(
         capability.availability == BiometricAvailability.AVAILABLE ->
             bioStrings.fingerprintReady
         capability.canUseDeviceCredential ->
-            bioStrings.deviceLockFallbackReady
+            if (runtimeEnv.isCompactPhone && runtimeEnv.os == com.example.core.RuntimeOs.ANDROID) {
+                bioStrings.deviceLockFallbackReady
+            } else {
+                adaptiveSecurity.deviceReadinessBadge
+            }
         capability.availability == BiometricAvailability.NONE_ENROLLED ->
             bioStrings.notEnrolledErrorMsg
         else ->
@@ -235,13 +357,13 @@ fun AppLockScreen(
                 .fillMaxSize()
                 .safeDrawingPadding()
                 .verticalScroll(scrollState)
-                .padding(horizontal = 24.dp, vertical = 16.dp),
+                .padding(horizontal = runtimeEnv.layoutSpec.horizontalPaddingDp.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             CrystalCard(
                 modifier = Modifier
-                    .widthIn(max = 420.dp)
+                    .widthIn(max = runtimeEnv.layoutSpec.modalMaxWidthDp.dp)
                     .testTag("app_lock_card"),
                 elevated = true
             ) {
@@ -302,7 +424,18 @@ fun AppLockScreen(
                     )
 
                     Text(
-                        text = if (showPinPad) strings.enterPinToUnlock else bioStrings.biometricOnlySubtitle,
+                        text = when {
+                            isPinModeActive && credentialMode == AppCredentialMode.PASSWORD ->
+                                if (isBn) "আনলক করতে অ্যাপ পাসওয়ার্ড দিন" else "Enter your App Password to unlock"
+                            isPinModeActive && !isLegacyFourDigitPin ->
+                                if (isBn) "আনলক করতে আপনার অ্যাপ পিন দিন (সর্বনিম্ন ৬ ডিজিট)" else "Enter your App PIN to unlock (min 6 digits)"
+                            isPinModeActive ->
+                                strings.enterPinToUnlock
+                            canRunBiometrics ->
+                                if (runtimeEnv.isCompactPhone) bioStrings.biometricOnlySubtitle else adaptiveSecurity.unlockPromptSubtitle
+                            else ->
+                                adaptiveSecurity.noDeviceLockHint
+                        },
                         style = MaterialTheme.typography.bodySmall.copy(
                             fontFamily = HindSiliguriFamily
                         ),
@@ -311,7 +444,7 @@ fun AppLockScreen(
                     )
 
                     // Hardware Readiness Pill
-                    if (biometricEnabled) {
+                    if (biometricEnabled || canRunBiometrics) {
                         Surface(
                             shape = CircleShape,
                             color = if (capability.canAuthenticate) {
@@ -383,102 +516,257 @@ fun AppLockScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                // 4 PIN Dots with subtle error shake
-                                Row(
-                                    modifier = Modifier.offset { IntOffset(shakeOffset.value.roundToInt(), 0) },
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                                ) {
-                                    repeat(4) { idx ->
-                                        val filled = idx < enteredPin.length
-                                        Box(
-                                            modifier = Modifier
-                                                .size(16.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    when {
-                                                        showPinError -> crystal.liabilityRed
-                                                        filled -> MaterialTheme.colorScheme.primary
-                                                        else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
-                                                    }
-                                                )
-                                                .border(1.dp, crystal.glassBorder, CircleShape)
-                                        )
+                                if (isCooldownActive) {
+                                    Surface(
+                                        color = crystal.liabilityRedBg,
+                                        border = BorderStroke(1.dp, crystal.liabilityRed.copy(alpha = 0.45f)),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("app_lock_cooldown_banner")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Timer,
+                                                contentDescription = null,
+                                                tint = crystal.liabilityRed,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = if (isBn) {
+                                                    "অনেকবার ভুল চেষ্টা হয়েছে। অনুগ্রহ করে ${remainingCooldownSec} সেকেন্ড অপেক্ষা করুন।"
+                                                } else {
+                                                    "Too many failed attempts. Try again in ${remainingCooldownSec}s."
+                                                },
+                                                style = MaterialTheme.typography.bodySmall.copy(
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontFamily = HindSiliguriFamily
+                                                ),
+                                                color = crystal.liabilityRed
+                                            )
+                                        }
                                     }
                                 }
 
-                                if (showPinError) {
-                                    Text(
-                                        text = strings.incorrectPinError,
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontFamily = HindSiliguriFamily
-                                        ),
-                                        color = crystal.liabilityRed,
-                                        modifier = Modifier.testTag("pin_error_text")
+                                if (credentialMode == AppCredentialMode.PASSWORD) {
+                                    // App Password Verification Field
+                                    OutlinedTextField(
+                                        value = enteredPassword,
+                                        onValueChange = {
+                                            enteredPassword = it.take(AppPinSecurityManager.MAX_PASSWORD_LENGTH)
+                                            showPinError = false
+                                        },
+                                        enabled = !isCooldownActive,
+                                        label = {
+                                            Text(if (isBn) "অ্যাপ পাসওয়ার্ড দিন" else "Enter App Password")
+                                        },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                        visualTransformation = if (showPasswordPlain) {
+                                            VisualTransformation.None
+                                        } else {
+                                            PasswordVisualTransformation()
+                                        },
+                                        trailingIcon = {
+                                            IconButton(onClick = { showPasswordPlain = !showPasswordPlain }) {
+                                                Icon(
+                                                    imageVector = if (showPasswordPlain) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                                    contentDescription = if (showPasswordPlain) {
+                                                        if (isBn) "লুকান" else "Hide"
+                                                    } else {
+                                                        if (isBn) "দেখুন" else "Show"
+                                                    }
+                                                )
+                                            }
+                                        },
+                                        isError = showPinError,
+                                        singleLine = true,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .offset { IntOffset(shakeOffset.value.roundToInt(), 0) }
+                                            .testTag("lock_password_input")
                                     )
-                                }
 
-                                val padRows = listOf(
-                                    listOf("1", "2", "3"),
-                                    listOf("4", "5", "6"),
-                                    listOf("7", "8", "9"),
-                                    listOf("", "0", "⌫")
-                                )
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    padRows.forEach { row ->
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                        ) {
-                                            row.forEach { key ->
-                                                if (key.isEmpty()) {
-                                                    Spacer(modifier = Modifier.weight(1f))
-                                                } else {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .weight(1f)
-                                                            .height(52.dp)
-                                                            .clip(RoundedCornerShape(14.dp))
-                                                            .background(
-                                                                if (crystal.isDark) MaterialTheme.colorScheme.surfaceVariant
-                                                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                                                            )
-                                                            .border(1.dp, crystal.glassBorder, RoundedCornerShape(14.dp))
-                                                            .clickable {
-                                                                if (key == "⌫") {
-                                                                    if (hapticEnabled) {
-                                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    if (showPinError && !isCooldownActive) {
+                                        Text(
+                                            text = if (isBn) "পাসওয়ার্ড সঠিক নয়। আবার চেষ্টা করুন।" else "Incorrect password. Please try again.",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = HindSiliguriFamily),
+                                            color = crystal.liabilityRed,
+                                            modifier = Modifier.testTag("pin_error_text")
+                                        )
+                                    }
+
+                                    Button(
+                                        onClick = { verifySubmittedCredential(enteredPassword) },
+                                        enabled = !isCooldownActive && enteredPassword.isNotEmpty(),
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 50.dp)
+                                            .testTag("lock_password_submit_button")
+                                    ) {
+                                        Text(
+                                            text = if (isBn) "আনলক করুন" else "Unlock",
+                                            style = MaterialTheme.typography.titleSmall.copy(
+                                                fontWeight = FontWeight.Bold,
+                                                fontFamily = HindSiliguriFamily
+                                            )
+                                        )
+                                    }
+                                } else {
+                                    // Dynamic 6+ digit PIN Dots (or legacy 4-digit) with subtle error shake
+                                    val dotCount = if (isLegacyFourDigitPin) {
+                                        4
+                                    } else {
+                                        maxOf(AppPinSecurityManager.MIN_PIN_LENGTH, enteredPin.length)
+                                    }
+                                    val dotSize = when {
+                                        dotCount >= 12 -> 10.dp
+                                        dotCount >= 9 -> 12.dp
+                                        dotCount >= 6 -> 14.dp
+                                        else -> 16.dp
+                                    }
+                                    val dotSpacing = when {
+                                        dotCount >= 12 -> 6.dp
+                                        dotCount >= 9 -> 8.dp
+                                        dotCount >= 6 -> 10.dp
+                                        else -> 14.dp
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .offset { IntOffset(shakeOffset.value.roundToInt(), 0) }
+                                            .testTag("app_lock_pin_dots"),
+                                        horizontalArrangement = Arrangement.spacedBy(dotSpacing)
+                                    ) {
+                                        repeat(dotCount) { idx ->
+                                            val filled = idx < enteredPin.length
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(dotSize)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        when {
+                                                            showPinError -> crystal.liabilityRed
+                                                            filled -> MaterialTheme.colorScheme.primary
+                                                            else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                                                        }
+                                                    )
+                                                    .border(1.dp, crystal.glassBorder, CircleShape)
+                                            )
+                                        }
+                                    }
+
+                                    if (showPinError && !isCooldownActive) {
+                                        Text(
+                                            text = strings.incorrectPinError,
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontFamily = HindSiliguriFamily
+                                            ),
+                                            color = crystal.liabilityRed,
+                                            modifier = Modifier.testTag("pin_error_text")
+                                        )
+                                    }
+
+                                    val padRows = listOf(
+                                        listOf("1", "2", "3"),
+                                        listOf("4", "5", "6"),
+                                        listOf("7", "8", "9"),
+                                        listOf("", "0", "⌫")
+                                    )
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        padRows.forEach { row ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                row.forEach { key ->
+                                                    if (key.isEmpty()) {
+                                                        Spacer(modifier = Modifier.weight(1f))
+                                                    } else {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .height(52.dp)
+                                                                .clip(RoundedCornerShape(14.dp))
+                                                                .background(
+                                                                    if (crystal.isDark) MaterialTheme.colorScheme.surfaceVariant
+                                                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                                                )
+                                                                .border(1.dp, crystal.glassBorder, RoundedCornerShape(14.dp))
+                                                                .clickable(enabled = !isCooldownActive) {
+                                                                    if (key == "⌫") {
+                                                                        triggerLockHaptic(HapticStyle.LIGHT_TAP)
+                                                                        if (enteredPin.isNotEmpty()) {
+                                                                            enteredPin = enteredPin.dropLast(1)
+                                                                        }
+                                                                    } else {
+                                                                        onDigit(key)
                                                                     }
-                                                                    if (enteredPin.isNotEmpty()) {
-                                                                        enteredPin = enteredPin.dropLast(1)
-                                                                    }
-                                                                } else {
-                                                                    onDigit(key)
                                                                 }
+                                                                .testTag("lock_key_$key"),
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
+                                                            if (key == "⌫") {
+                                                                Icon(
+                                                                    imageVector = Icons.AutoMirrored.Filled.Backspace,
+                                                                    contentDescription = if (isBn) "মুছুন" else "Delete",
+                                                                    tint = MaterialTheme.colorScheme.onSurface
+                                                                )
+                                                            } else {
+                                                                Text(
+                                                                    text = key,
+                                                                    style = MaterialTheme.typography.titleLarge.copy(
+                                                                        fontFamily = JetBrainsMonoFamily,
+                                                                        fontWeight = FontWeight.Bold
+                                                                    ),
+                                                                    color = MaterialTheme.colorScheme.onSurface
+                                                                )
                                                             }
-                                                            .testTag("lock_key_$key"),
-                                                        contentAlignment = Alignment.Center
-                                                    ) {
-                                                        if (key == "⌫") {
-                                                            Icon(
-                                                                imageVector = Icons.AutoMirrored.Filled.Backspace,
-                                                                contentDescription = "Delete",
-                                                                tint = MaterialTheme.colorScheme.onSurface
-                                                            )
-                                                        } else {
-                                                            Text(
-                                                                text = key,
-                                                                style = MaterialTheme.typography.titleLarge.copy(
-                                                                    fontFamily = JetBrainsMonoFamily,
-                                                                    fontWeight = FontWeight.Bold
-                                                                ),
-                                                                color = MaterialTheme.colorScheme.onSurface
-                                                            )
                                                         }
                                                     }
                                                 }
                                             }
                                         }
                                     }
+
+                                    if (!isLegacyFourDigitPin) {
+                                        Button(
+                                            onClick = { verifySubmittedCredential(enteredPin) },
+                                            enabled = !isCooldownActive && enteredPin.length >= AppPinSecurityManager.MIN_PIN_LENGTH,
+                                            shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 50.dp)
+                                                .testTag("lock_pin_submit_button")
+                                        ) {
+                                            Text(
+                                                text = if (isBn) "আনলক করুন" else "Unlock",
+                                                style = MaterialTheme.typography.titleSmall.copy(
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontFamily = HindSiliguriFamily
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // Forgot PIN / Password via 3 local security questions
+                                TextButton(
+                                    onClick = { showForgotRecoveryDialog = true },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("app_lock_forgot_pin_button")
+                                ) {
+                                    Text(
+                                        text = if (isBn) "পিন / পাসওয়ার্ড ভুলে গেছেন?" else "Forgot PIN / Password?",
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontFamily = HindSiliguriFamily
+                                        )
+                                    )
                                 }
 
                                 if (canRunBiometrics) {
@@ -543,11 +831,61 @@ fun AppLockScreen(
                                             )
                                         )
                                     }
-                                } else if (capability.availability == BiometricAvailability.NONE_ENROLLED) {
+
+                                    if (forceAppPinSetupFallback && !hasValidPin) {
+                                        OutlinedButton(
+                                            onClick = { showSetupPinDialog = true },
+                                            shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("lock_setup_app_pin_button")
+                                        ) {
+                                            Icon(Icons.Filled.Lock, contentDescription = null)
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = if (isBn) "অ্যাপ পিন / পাসওয়ার্ড সেট করুন" else "Set App PIN / Password",
+                                                style = MaterialTheme.typography.labelLarge.copy(
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontFamily = HindSiliguriFamily
+                                                )
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    // Device has no OS biometric/screen lock and no App PIN configured yet:
+                                    // prompt user to set an App PIN (min 6 digits) or Password (min 6 chars) before opening.
+                                    Button(
+                                        onClick = { showSetupPinDialog = true },
+                                        shape = RoundedCornerShape(16.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = MaterialTheme.colorScheme.primary,
+                                            contentColor = Color.White
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 52.dp)
+                                            .testTag("lock_setup_app_pin_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Lock,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = if (isBn) "অ্যাপ পিন সেট করুন" else "Set App PIN",
+                                            style = MaterialTheme.typography.titleSmall.copy(
+                                                fontWeight = FontWeight.Bold,
+                                                fontFamily = HindSiliguriFamily
+                                            )
+                                        )
+                                    }
+
                                     OutlinedButton(
                                         onClick = {
                                             runCatching {
-                                                context.startActivity(BiometricAuthHelper.createEnrollIntent())
+                                                context.startActivity(BiometricAuthHelper.createEnrollIntent(context))
                                             }
                                         },
                                         shape = RoundedCornerShape(14.dp),
@@ -599,5 +937,54 @@ fun AppLockScreen(
                 }
             }
         }
+    }
+
+    if (showSetupPinDialog) {
+        AppCredentialSetupDialog(
+            initialMode = AppCredentialMode.PIN,
+            language = language,
+            strings = strings,
+            requiredReasonSubtitle = if (isBn) {
+                "ডিভাইস লক না থাকায় অ্যাপ খুলতে সর্বনিম্ন ৬ ডিজিটের অ্যাপ পিন বা ৬ অক্ষরের পাসওয়ার্ড সেট করুন।"
+            } else {
+                "No device lock detected. Set an App PIN (min 6 digits) or Password (min 6 characters) to protect and open the app."
+            },
+            onSave = { credential, mode, nickname, favPerson, favPlace ->
+                showSetupPinDialog = false
+                (onSetupAppCredentialWithQuestions ?: securityCallbacks?.onSetupCredentialWithQuestions)?.invoke(
+                    credential,
+                    mode,
+                    nickname,
+                    favPerson,
+                    favPlace
+                )
+                triggerLockHaptic(HapticStyle.CONFIRM)
+                onUnlocked()
+            },
+            onDismiss = { showSetupPinDialog = false }
+        )
+    }
+
+    if (showForgotRecoveryDialog) {
+        ForgotPinRecoveryDialog(
+            prefs = effectivePrefs,
+            language = language,
+            strings = strings,
+            onRecordRecoveryFailure = {
+                (onRecordRecoveryFailedAttempt ?: securityCallbacks?.onRecordRecoveryFailedAttempt)?.invoke()
+            },
+            onClearRecoveryFailures = {
+                (onClearRecoveryFailedAttempts ?: securityCallbacks?.onClearRecoveryFailures)?.invoke()
+            },
+            onResetCredential = { newCredential, newMode ->
+                showForgotRecoveryDialog = false
+                localFailedAttempts = 0
+                localLockoutUntilMillis = 0L
+                (onResetCredentialAfterRecovery ?: securityCallbacks?.onResetCredentialAfterRecovery)
+                    ?.invoke(newCredential, newMode)
+                onUnlocked()
+            },
+            onDismiss = { showForgotRecoveryDialog = false }
+        )
     }
 }
