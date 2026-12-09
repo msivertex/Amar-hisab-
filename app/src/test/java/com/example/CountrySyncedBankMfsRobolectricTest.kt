@@ -216,22 +216,35 @@ class CountrySyncedBankMfsRobolectricTest {
 
         composeRule.waitForIdle()
 
-        // 1. Default country KW loads Kuwait banks (NBK, KFH, Gulf Bank, Boubyan) immediately
+        // 1. Default country KW opens arrow-tab Bank bottom sheet with Kuwait banks (NBK, KFH) and excludes BD banks
+        composeRule.onNodeWithTag("wizard_bank_selector_card")
+            .performScrollTo()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("wizard_bank_kw_nbk").assertExists()
         composeRule.onNodeWithTag("wizard_bank_kw_kfh").assertExists()
         composeRule.onNodeWithTag("wizard_bank_bd_sonali").assertDoesNotExist()
+        composeRule.onNodeWithTag("wizard_bank_picker_close")
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
 
-        // 2. Switch account type to MFS -> automatically loads Kuwait MFS/payment wallets (KNET, MyFatoorah, Weyay) & KWD
+        // 2. Switch account type to MFS -> open arrow-tab MFS bottom sheet -> loads Kuwait MFS/payment wallets (KNET, MyFatoorah, Weyay) & KWD
         composeRule.onNodeWithTag("wizard_type_MFS")
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("wizard_mfs_selector_card")
+            .performScrollTo()
             .performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("wizard_mfs_kw_knet").assertExists()
         composeRule.onNodeWithTag("wizard_mfs_kw_myfatoorah").assertExists()
-        composeRule.onNodeWithTag("wizard_mfs_kw_weyay").assertExists()
         composeRule.onNodeWithTag("wizard_mfs_bd_bkash").assertDoesNotExist()
-
+        composeRule.onNodeWithTag("wizard_mfs_search_input").performTextReplacement("Weyay")
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("wizard_mfs_kw_weyay")
+            .assertExists()
             .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("wizard_balance_input").performScrollTo().performTextReplacement("125.750")
         composeRule.onNodeWithTag("wizard_save_account_button")
             .performScrollTo()
@@ -244,7 +257,7 @@ class CountrySyncedBankMfsRobolectricTest {
         assertEquals("KWD", firstSaved.currencyCode)
         assertEquals(125.75, firstSaved.balance, 0.001)
 
-        // 3. Edit an existing Indian MFS account -> loads Indian UPI/wallets & preserves account ID
+        // 3. Edit an existing Indian MFS account -> loads Indian UPI/wallets in bottom sheet & preserves account ID
         countryCode = "IN"
         editTarget = AccountEntity(
             id = 55L,
@@ -256,8 +269,15 @@ class CountrySyncedBankMfsRobolectricTest {
             currencyCode = "INR"
         )
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("wizard_mfs_selector_card")
+            .performScrollTo()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("wizard_mfs_search_input").performTextReplacement("PhonePe")
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("wizard_mfs_in_phonepe")
             .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("wizard_save_account_button")
             .performScrollTo()
             .performSemanticsAction(SemanticsActions.OnClick)

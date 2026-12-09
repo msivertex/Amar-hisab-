@@ -145,8 +145,21 @@ enum class TransactionType {
     TRANSFER
 }
 
-data class SubcategoryOption(val key: String, val en: String, val bn: String) {
-    fun label(lang: AppLanguage): String = if (lang.isBangla) bn else en
+data class SubcategoryOption(
+    val key: String,
+    val en: String,
+    val bn: String,
+    val originalLabel: String = "",
+    val translations: Map<String, String> = emptyMap()
+) {
+    fun label(lang: AppLanguage): String =
+        com.example.localization.CustomLabelLocalizationEngine.resolveLabel(
+            en = en,
+            bn = bn,
+            targetLang = lang,
+            originalLabel = originalLabel,
+            translations = translations
+        )
 }
 
 enum class ExpenseCategory(
@@ -232,49 +245,221 @@ data class ManagedCategoryItem(
     val subcategories: List<SubcategoryOption>,
     val isBuiltIn: Boolean = true,
     val isActive: Boolean = true,
-    val legacyCategory: ExpenseCategory? = null
+    val legacyCategory: ExpenseCategory? = null,
+    val sortOrder: Int = Int.MAX_VALUE,
+    val originalLabel: String = "",
+    val translations: Map<String, String> = emptyMap()
 ) {
-    fun label(lang: AppLanguage): String = if (lang.isBangla) bn else en
+    fun label(lang: AppLanguage): String =
+        com.example.localization.CustomLabelLocalizationEngine.resolveLabel(
+            en = en,
+            bn = bn,
+            targetLang = lang,
+            originalLabel = originalLabel,
+            translations = translations
+        )
 }
 
 object CategoryEditorCatalog {
+    /**
+     * Clean, ordered sequence of 10 distinct universal colors (zero repeats or near-duplicates).
+     * Additional colors and custom HEX/spectrum shades are accessible via the custom color picker.
+     */
     val colorSwatches: List<Color> = listOf(
-        Color(0xFFEA580C), // Tangerine Orange
+        Color(0xFFDC2626), // Crimson Red
+        Color(0xFFEA580C), // Sunset Orange
+        Color(0xFFD97706), // Sovereign Amber
         Color(0xFF16A34A), // Emerald Green
-        Color(0xFF0284C7), // Sky Cyan Blue
-        Color(0xFF2563EB), // Royal Blue
-        Color(0xFF7C3AED), // Violet Purple
-        Color(0xFFDB2777), // Vibrant Pink
-        Color(0xFFE11D48), // Crimson Red
-        Color(0xFF0D9488), // Teal
-        Color(0xFFD97706), // Amber Gold
-        Color(0xFF4F46E5), // Indigo
-        Color(0xFF059669), // Jade
-        Color(0xFF475569)  // Slate Ocean
+        Color(0xFF0D9488), // Ocean Teal
+        Color(0xFF0284C7), // Sky Sapphire
+        Color(0xFF2563EB), // Royal Cobalt
+        Color(0xFF7C3AED), // Amethyst Violet
+        Color(0xFFDB2777), // Rose Magenta
+        Color(0xFF475569)  // Slate Charcoal
     )
 
+    /**
+     * Curated set of 30 distinct everyday life & financial category icons (fits cleanly in 5 compact rows of 6).
+     * Zero duplicate keys or duplicate vector glyphs; all legacy icon keys remain supported in [ManagedCategoryIcon].
+     */
     val iconKeys: List<String> = listOf(
+        // Food, Home & Utilities
         "restaurant",
         "groceries",
+        "coffee",
         "home",
+        "bolt",
+        "wifi",
+        // Transport, Shopping, Health & Family
         "transport",
+        "local_gas_station",
         "shopping",
         "health",
-        "entertainment",
+        "fitness",
+        "child_care",
+        // Banking, Cards, MFS, Savings & Lending
+        "bank",
+        "credit_card",
+        "mfs",
+        "wallet",
+        "savings",
+        "handshake",
+        // Income, Work, Bills & Govt/Legal
         "payments",
         "work",
         "business",
         "trending_up",
-        "gift",
-        "transfer",
-        "bank",
-        "mfs",
+        "bills",
+        "gavel",
+        // Education, Travel, Lifestyle & Giving
         "education",
         "travel",
-        "bills",
-        "savings",
+        "entertainment",
+        "gift",
+        "volunteer_activism",
         "other"
     )
+
+    /**
+     * Vibrant signature color for each category icon so the icon picker displays colorful,
+     * visually scannable everyday & finance icons (paired with auto-contrast in Light/Dark modes).
+     */
+    fun iconAccentColor(iconKey: String): Color = when (iconKey) {
+        "restaurant" -> Color(0xFFEA580C)         // Warm Coral Orange
+        "groceries" -> Color(0xFF16A34A)          // Fresh Emerald
+        "coffee" -> Color(0xFFB45309)             // Roasted Amber
+        "home" -> Color(0xFF4F46E5)               // Royal Indigo
+        "bolt" -> Color(0xFFD97706)               // Electric Gold
+        "wifi" -> Color(0xFF0284C7)               // Sky Cyan
+        "water_drop" -> Color(0xFF0EA5E9)         // Aqua Blue
+        "transport" -> Color(0xFF2563EB)          // Cobalt Blue
+        "local_gas_station" -> Color(0xFFDC2626)  // Crimson Red
+        "directions_bus" -> Color(0xFF0369A1)     // Transit Blue
+        "shopping" -> Color(0xFFDB2777)           // Vibrant Magenta
+        "health" -> Color(0xFFE11D48)             // Medical Rose
+        "fitness" -> Color(0xFF0D9488)            // Teal Pulse
+        "child_care" -> Color(0xFF9333EA)         // Playful Purple
+        "pets" -> Color(0xFFD97706)               // Warm Ochre
+        "build" -> Color(0xFF475569)              // Steel Slate
+        "bank" -> Color(0xFF0F766E)               // Sovereign Teal
+        "credit_card" -> Color(0xFF1D4ED8)        // Card Cobalt
+        "mfs" -> Color(0xFFE2136E)                // MFS Berry Pink
+        "wallet" -> Color(0xFF15803D)             // Forest Green
+        "savings" -> Color(0xFFCA8A04)            // Sovereign Gold
+        "handshake" -> Color(0xFFEA580C)          // Lending Amber-Orange
+        "payments" -> Color(0xFF059669)           // Cash Mint
+        "work" -> Color(0xFF4338CA)               // Executive Indigo
+        "business" -> Color(0xFF0E7490)           // Commerce Cyan
+        "trending_up" -> Color(0xFF16A34A)        // Growth Green
+        "bills" -> Color(0xFFEA580C)              // Bill Tangerine
+        "gavel" -> Color(0xFF7C3AED)              // Sovereign Violet
+        "education" -> Color(0xFF0284C7)          // Academic Azure
+        "travel" -> Color(0xFF0891B2)             // Ocean Teal
+        "entertainment" -> Color(0xFFC026D3)      // Cinema Fuchsia
+        "gift" -> Color(0xFFE11D48)               // Festive Rose
+        "volunteer_activism" -> Color(0xFFF43F5E) // Charity Coral
+        "transfer" -> Color(0xFF0284C7)           // Transfer Sky
+        "currency_exchange" -> Color(0xFF0D9488)  // FX Teal
+        "request_quote" -> Color(0xFF7C3AED)      // Quote Violet
+        "description", "receipt" -> Color(0xFF2563EB)
+        "verified_user" -> Color(0xFF059669)
+        "devices" -> Color(0xFF4F46E5)
+        "book" -> Color(0xFF0369A1)
+        "celebration" -> Color(0xFFDB2777)
+        "apartment" -> Color(0xFF4338CA)
+        else -> Color(0xFF6366F1)                 // Vivid Periwinkle
+    }
+
+    const val EMOJI_PREFIX = "emoji:"
+
+    fun isCustomEmojiKey(iconKey: String): Boolean =
+        iconKey.startsWith(EMOJI_PREFIX) && iconKey.removePrefix(EMOJI_PREFIX).isNotBlank()
+
+    fun extractCustomEmoji(iconKey: String): String =
+        iconKey.removePrefix(EMOJI_PREFIX).trim()
+
+    fun encodeCustomEmoji(symbol: String): String =
+        "$EMOJI_PREFIX${extractSingleEmojiOrSymbol(symbol)}"
+
+    /**
+     * Splits text into complete user-perceived Unicode grapheme clusters without breaking
+     * surrogate pairs, variation selectors (🏛️), skin tones, flags (🇧🇩), or ZWJ emojis (👨‍👩‍👧‍👦).
+     */
+    fun splitGraphemeClusters(text: String): List<String> {
+        if (text.isEmpty()) return emptyList()
+        val iterator = java.text.BreakIterator.getCharacterInstance()
+        iterator.setText(text)
+        val clusters = mutableListOf<String>()
+        var start = iterator.first()
+        var end = iterator.next()
+        while (end != java.text.BreakIterator.DONE) {
+            clusters.add(text.substring(start, end))
+            start = end
+            end = iterator.next()
+        }
+        return clusters
+    }
+
+    private fun isNonAsciiCluster(cluster: String): Boolean =
+        cluster.isNotEmpty() && (cluster.length > 1 || cluster[0].code > 127)
+
+    /**
+     * Extracts a single complete Unicode grapheme cluster (preserving multi-codepoint emojis
+     * like 🏛️, 👨‍👩‍👧‍👦, 🇧🇩) or up to 2 short plain ASCII symbol characters without splitting surrogate pairs.
+     */
+    fun extractSingleEmojiOrSymbol(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val clusters = splitGraphemeClusters(trimmed)
+        if (clusters.isEmpty()) return ""
+        val firstCluster = clusters.first()
+        if (isNonAsciiCluster(firstCluster)) {
+            return firstCluster
+        }
+        return if (clusters.size >= 2 && !isNonAsciiCluster(clusters[1])) {
+            firstCluster + clusters[1]
+        } else {
+            firstCluster
+        }
+    }
+
+    /**
+     * Normalizes live keyboard input for the custom single-emoji/symbol box:
+     * - Prevents double emoji insertion (e.g., "💸 💸" -> "💸").
+     * - Replaces an existing emoji cleanly when the user taps a new emoji on Google Keyboard.
+     * - Clears a single multi-codepoint emoji (like 🏛️ or 👨‍👩‍👧‍👦) completely on a single backspace.
+     * - Still allows 1–2 short ASCII symbol characters (e.g., "Tk", "A+", "$").
+     */
+    fun normalizeSingleEmojiInput(raw: String, previous: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+
+        val prevTrimmed = previous.trim()
+        val prevClusters = splitGraphemeClusters(prevTrimmed)
+
+        // Pressing backspace on a single multi-codepoint/non-ASCII emoji clears it completely in one tap
+        if (prevClusters.size == 1 && isNonAsciiCluster(prevClusters[0]) && raw.length < previous.length) {
+            return ""
+        }
+
+        val clusters = splitGraphemeClusters(trimmed)
+        if (clusters.isEmpty()) return ""
+
+        val nonAsciiClusters = clusters.filter { isNonAsciiCluster(it) }
+        if (nonAsciiClusters.isNotEmpty()) {
+            if (prevClusters.size == 1 && nonAsciiClusters.size > 1) {
+                val newlyTyped = nonAsciiClusters.lastOrNull { it != prevClusters[0] }
+                if (newlyTyped != null) return newlyTyped
+            }
+            return nonAsciiClusters.last()
+        }
+
+        return if (clusters.size >= 2) {
+            clusters.take(2).joinToString("")
+        } else {
+            clusters.first()
+        }
+    }
 }
 
 object BuiltInCategoriesCatalog {
@@ -434,6 +619,36 @@ object BuiltInCategoriesCatalog {
             legacyCategory = ExpenseCategory.OTHER
         ),
         ManagedCategoryItem(
+            id = LoanCategoryCodec.GIVE_LOAN_CATEGORY_ID,
+            type = TransactionType.EXPENSE,
+            en = "Give Loan",
+            bn = "ধার প্রদান",
+            accentColor = Color(0xFFD97706),
+            iconKey = "handshake",
+            subcategories = listOf(
+                SubcategoryOption("Give Loan Bank / Card", "Bank / Card", "ব্যাংক / কার্ড"),
+                SubcategoryOption("Give Loan MFS", "Mobile Banking (MFS)", "মোবাইল ব্যাংকিং (MFS)"),
+                SubcategoryOption("Cash Help", "Cash Help", "নগদ সহায়তা"),
+                SubcategoryOption("Urgent Loan", "Urgent Loan", "জরুরি ধার")
+            ),
+            legacyCategory = ExpenseCategory.OTHER
+        ),
+        ManagedCategoryItem(
+            id = LoanCategoryCodec.LOAN_REPAID_CATEGORY_ID,
+            type = TransactionType.EXPENSE,
+            en = "Loan Repaid",
+            bn = "ধার শোধ",
+            accentColor = Color(0xFFE11D48),
+            iconKey = "handshake",
+            subcategories = listOf(
+                SubcategoryOption("From Bank / Card", "From Bank / Card", "ব্যাংক / কার্ড থেকে"),
+                SubcategoryOption("From MFS", "From MFS", "MFS থেকে"),
+                SubcategoryOption("Cash Repaid", "Cash Repaid", "নগদ পরিশোধ"),
+                SubcategoryOption("Partial Repaid", "Partial Repaid", "আংশিক পরিশোধ")
+            ),
+            legacyCategory = ExpenseCategory.OTHER
+        ),
+        ManagedCategoryItem(
             id = "exp_other",
             type = TransactionType.EXPENSE,
             en = "Other Expense",
@@ -447,7 +662,7 @@ object BuiltInCategoriesCatalog {
             legacyCategory = ExpenseCategory.OTHER
         ),
 
-        // Income Categories (5)
+        // Income Categories (8)
         ManagedCategoryItem(
             id = "inc_salary",
             type = TransactionType.INCOME,
@@ -525,6 +740,36 @@ object BuiltInCategoriesCatalog {
                 SubcategoryOption("Cashback", "Cashback & Reward", "ক্যাশব্যাক ও রিওয়ার্ড")
             ),
             legacyCategory = ExpenseCategory.SALARY_INCOME
+        ),
+        ManagedCategoryItem(
+            id = LoanCategoryCodec.TAKE_LOAN_CATEGORY_ID,
+            type = TransactionType.INCOME,
+            en = "Take Loan",
+            bn = "ধার গ্রহণ",
+            accentColor = Color(0xFFF59E0B),
+            iconKey = "handshake",
+            subcategories = listOf(
+                SubcategoryOption("Take Loan Bank / Card", "Bank / Card", "ব্যাংক / কার্ড"),
+                SubcategoryOption("Take Loan MFS", "Mobile Banking (MFS)", "মোবাইল ব্যাংকিং (MFS)"),
+                SubcategoryOption("Cash Received", "Cash Received", "নগদ গ্রহণ"),
+                SubcategoryOption("Urgent Need", "Urgent Need", "জরুরি প্রয়োজন")
+            ),
+            legacyCategory = ExpenseCategory.OTHER
+        ),
+        ManagedCategoryItem(
+            id = LoanCategoryCodec.LOAN_RECEIVED_CATEGORY_ID,
+            type = TransactionType.INCOME,
+            en = "Loan Received",
+            bn = "পাওনা ফেরত",
+            accentColor = Color(0xFF16A34A),
+            iconKey = "handshake",
+            subcategories = listOf(
+                SubcategoryOption("To Bank / Card", "To Bank / Card", "ব্যাংক / কার্ডে ফেরত"),
+                SubcategoryOption("To MFS", "To MFS", "MFS-এ ফেরত"),
+                SubcategoryOption("Cash Return", "Cash Return", "নগদ ফেরত"),
+                SubcategoryOption("Partial Return", "Partial Return", "আংশিক ফেরত")
+            ),
+            legacyCategory = ExpenseCategory.OTHER
         ),
         ManagedCategoryItem(
             id = "inc_other",
@@ -618,6 +863,10 @@ object BuiltInCategoriesCatalog {
     ): ManagedCategoryItem? {
         val typed = mergedItems.filter { it.type == type && it.isActive }
         if (typed.isEmpty()) return null
+        if (legacyCategory == ExpenseCategory.OTHER) {
+            val genericId = if (type == TransactionType.INCOME) "inc_other" else "exp_other"
+            typed.firstOrNull { it.id == genericId }?.let { return it }
+        }
         return typed.firstOrNull { it.legacyCategory == legacyCategory }
             ?: typed.firstOrNull { it.id == if (type == TransactionType.INCOME) "inc_other" else "exp_other" }
             ?: typed.first()
@@ -642,7 +891,7 @@ object BuiltInCategoriesCatalog {
             TransactionType.TRANSFER -> ExpenseCategory.TRANSFER
             TransactionType.EXPENSE -> ExpenseCategory.OTHER
         }
-        return ManagedCategoryItem(
+        val rawItem = ManagedCategoryItem(
             id = id,
             type = type,
             en = clean,
@@ -652,8 +901,10 @@ object BuiltInCategoriesCatalog {
             subcategories = emptyList(),
             isBuiltIn = false,
             isActive = true,
-            legacyCategory = fallbackLegacy
+            legacyCategory = fallbackLegacy,
+            originalLabel = clean
         )
+        return com.example.localization.CustomLabelLocalizationEngine.enrichCategoryLocally(rawItem)
     }
 
     fun orderedFor(type: TransactionType, savedOrder: List<String>): List<ManagedCategoryItem> =
@@ -663,12 +914,74 @@ object BuiltInCategoriesCatalog {
         items: List<ManagedCategoryItem>,
         savedOrder: List<String>
     ): List<ManagedCategoryItem> {
-        if (savedOrder.isEmpty()) return items
+        if (savedOrder.isEmpty()) {
+            val hasExplicitSort = items.any { it.sortOrder in 0 until Int.MAX_VALUE }
+            if (!hasExplicitSort) return items
+            return items.withIndex()
+                .sortedWith(compareBy<IndexedValue<ManagedCategoryItem>> { it.value.sortOrder }.thenBy { it.index })
+                .map { it.value }
+        }
         val byId = items.associateBy { it.id }
-        val ordered = savedOrder.mapNotNull { byId[it] }
-        val remaining = items.filterNot { item -> ordered.any { it.id == item.id } }
+        val ordered = savedOrder.distinct().mapNotNull { byId[it] }
+        val orderedIds = ordered.map { it.id }.toSet()
+        val remaining = items
+            .filterNot { it.id in orderedIds }
+            .withIndex()
+            .sortedWith(compareBy<IndexedValue<ManagedCategoryItem>> { it.value.sortOrder }.thenBy { it.index })
+            .map { it.value }
         return ordered + remaining
     }
+
+    /**
+     * Single source of truth for resolving categories in the exact Settings serial order across
+     * Settings, Income/Expense entry, Budget/Limit views, Receipt Scanner, and Voice Entry.
+     */
+    fun orderedMergedFor(
+        type: TransactionType,
+        overrides: List<ManagedCategoryItem>,
+        deletedIds: Set<String>,
+        savedOrder: List<String> = emptyList(),
+        sortMode: CategorySortMode = CategorySortMode.DEFAULT,
+        usageCountProvider: ((ManagedCategoryItem) -> Int)? = null
+    ): List<ManagedCategoryItem> {
+        val merged = mergedFor(type, overrides, deletedIds)
+        return when (sortMode) {
+            CategorySortMode.CUSTOM -> applyCustomOrder(merged, savedOrder)
+            CategorySortMode.MOST_USED -> {
+                if (usageCountProvider == null) {
+                    applyCustomOrder(merged, savedOrder)
+                } else {
+                    val baseOrdered = if (savedOrder.isNotEmpty()) applyCustomOrder(merged, savedOrder) else merged
+                    baseOrdered.withIndex()
+                        .sortedWith(
+                            compareByDescending<IndexedValue<ManagedCategoryItem>> { usageCountProvider(it.value) }
+                                .thenBy { it.index }
+                        )
+                        .map { it.value }
+                }
+            }
+            CategorySortMode.DEFAULT -> {
+                if (savedOrder.isNotEmpty()) {
+                    applyCustomOrder(merged, savedOrder)
+                } else {
+                    merged
+                }
+            }
+        }
+    }
+
+    fun orderedMergedAll(
+        overrides: List<ManagedCategoryItem>,
+        deletedIds: Set<String>,
+        expenseOrder: List<String> = emptyList(),
+        incomeOrder: List<String> = emptyList(),
+        transferOrder: List<String> = emptyList(),
+        sortMode: CategorySortMode = CategorySortMode.DEFAULT,
+        usageCountProvider: ((ManagedCategoryItem) -> Int)? = null
+    ): List<ManagedCategoryItem> =
+        orderedMergedFor(TransactionType.EXPENSE, overrides, deletedIds, expenseOrder, sortMode, usageCountProvider) +
+            orderedMergedFor(TransactionType.INCOME, overrides, deletedIds, incomeOrder, sortMode, usageCountProvider) +
+            orderedMergedFor(TransactionType.TRANSFER, overrides, deletedIds, transferOrder, sortMode, usageCountProvider)
 
     fun encodeOverridesToJson(items: List<ManagedCategoryItem>): String {
         val array = JSONArray()
@@ -682,8 +995,21 @@ object BuiltInCategoriesCatalog {
                 put("iconKey", item.iconKey)
                 put("isBuiltIn", item.isBuiltIn)
                 put("isActive", item.isActive)
+                if (item.sortOrder in 0 until Int.MAX_VALUE) {
+                    put("sortOrder", item.sortOrder)
+                }
                 if (item.legacyCategory != null) {
                     put("legacyCategory", item.legacyCategory.name)
+                }
+                if (item.originalLabel.isNotBlank()) {
+                    put("originalLabel", item.originalLabel)
+                }
+                if (item.translations.isNotEmpty()) {
+                    val trObj = JSONObject()
+                    item.translations.forEach { (k, v) ->
+                        if (k.isNotBlank() && v.isNotBlank()) trObj.put(k, v)
+                    }
+                    if (trObj.length() > 0) put("translations", trObj)
                 }
                 val subs = JSONArray()
                 item.subcategories.forEach { sub ->
@@ -692,6 +1018,16 @@ object BuiltInCategoriesCatalog {
                             put("key", sub.key)
                             put("en", sub.en)
                             put("bn", sub.bn)
+                            if (sub.originalLabel.isNotBlank()) {
+                                put("originalLabel", sub.originalLabel)
+                            }
+                            if (sub.translations.isNotEmpty()) {
+                                val subTrObj = JSONObject()
+                                sub.translations.forEach { (k, v) ->
+                                    if (k.isNotBlank() && v.isNotBlank()) subTrObj.put(k, v)
+                                }
+                                if (subTrObj.length() > 0) put("translations", subTrObj)
+                            }
                         }
                     )
                 }
@@ -717,6 +1053,22 @@ object BuiltInCategoriesCatalog {
                     val legacy = obj.optString("legacyCategory").takeIf { it.isNotBlank() }?.let {
                         runCatching { ExpenseCategory.valueOf(it) }.getOrNull()
                     }
+                    val sortOrder = if (obj.has("sortOrder")) {
+                        obj.optInt("sortOrder", Int.MAX_VALUE).coerceAtLeast(0)
+                    } else {
+                        Int.MAX_VALUE
+                    }
+                    val catTranslations = buildMap {
+                        val trObj = obj.optJSONObject("translations")
+                        if (trObj != null) {
+                            val keys = trObj.keys()
+                            while (keys.hasNext()) {
+                                val k = keys.next()
+                                val v = trObj.optString(k).trim()
+                                if (k.isNotBlank() && v.isNotBlank()) put(k, v)
+                            }
+                        }
+                    }
                     val subsArr = obj.optJSONArray("subcategories")
                     val subs = buildList {
                         if (subsArr != null) {
@@ -725,8 +1077,28 @@ object BuiltInCategoriesCatalog {
                                 val k = s.optString("key")
                                 val enVal = s.optString("en", k)
                                 val bnVal = s.optString("bn", enVal)
+                                val subOrig = s.optString("originalLabel", "")
+                                val subTranslations = buildMap {
+                                    val subTrObj = s.optJSONObject("translations")
+                                    if (subTrObj != null) {
+                                        val keys = subTrObj.keys()
+                                        while (keys.hasNext()) {
+                                            val tk = keys.next()
+                                            val tv = subTrObj.optString(tk).trim()
+                                            if (tk.isNotBlank() && tv.isNotBlank()) put(tk, tv)
+                                        }
+                                    }
+                                }
                                 if (enVal.isNotBlank() || bnVal.isNotBlank()) {
-                                    add(SubcategoryOption(k.ifBlank { enVal }, enVal, bnVal))
+                                    add(
+                                        SubcategoryOption(
+                                            key = k.ifBlank { enVal },
+                                            en = enVal,
+                                            bn = bnVal,
+                                            originalLabel = subOrig,
+                                            translations = subTranslations
+                                        )
+                                    )
                                 }
                             }
                         }
@@ -742,7 +1114,10 @@ object BuiltInCategoriesCatalog {
                             subcategories = subs,
                             isBuiltIn = obj.optBoolean("isBuiltIn", false),
                             isActive = obj.optBoolean("isActive", true),
-                            legacyCategory = legacy
+                            legacyCategory = legacy,
+                            sortOrder = sortOrder,
+                            originalLabel = obj.optString("originalLabel", ""),
+                            translations = catTranslations
                         )
                     )
                 }
@@ -867,6 +1242,90 @@ enum class AppColourTheme(
         darkPrimary = Color(0xFFFB7185),
         darkSecondary = Color(0xFFFB923C),
         previewGradient = listOf(Color(0xFF9F1239), Color(0xFFE11D48), Color(0xFFF97316))
+    ),
+    NORDIC_TEAL(
+        en = "Nordic Teal",
+        bn = "নর্ডিক টিল",
+        subtitleEn = "Scandinavian fjord teal & ice mint",
+        subtitleBn = "স্ক্যান্ডিনেভিয়ান টিল ও সতেজ মিন্ট",
+        lightPrimary = Color(0xFF0F766E),
+        lightSecondary = Color(0xFF14B8A6),
+        lightCanvasTint = Color(0xFFECFDF5),
+        darkPrimary = Color(0xFF2DD4BF),
+        darkSecondary = Color(0xFF5EEAD4),
+        previewGradient = listOf(Color(0xFF115E59), Color(0xFF0F766E), Color(0xFF2DD4BF))
+    ),
+    AEGEAN_COBALT(
+        en = "Aegean Cobalt",
+        bn = "এজিয়ান কোবাল্ট",
+        subtitleEn = "Private-banking midnight navy & azure",
+        subtitleBn = "ইন্টারন্যাশনাল ব্যাংকিং নেভি ও অ্যাজুর",
+        lightPrimary = Color(0xFF1E3A8A),
+        lightSecondary = Color(0xFF2563EB),
+        lightCanvasTint = Color(0xFFEFF6FF),
+        darkPrimary = Color(0xFF60A5FA),
+        darkSecondary = Color(0xFF93C5FD),
+        previewGradient = listOf(Color(0xFF172554), Color(0xFF1E3A8A), Color(0xFF3B82F6))
+    ),
+    SOVEREIGN_GOLD(
+        en = "Sovereign Gold",
+        bn = "রয়্যাল গোল্ড",
+        subtitleEn = "Warm amber gold & refined bronze",
+        subtitleBn = "উষ্ণ সোনালি অ্যাম্বার ও ব্রোঞ্জ আভা",
+        lightPrimary = Color(0xFFB45309),
+        lightSecondary = Color(0xFFD97706),
+        lightCanvasTint = Color(0xFFFFFBEB),
+        darkPrimary = Color(0xFFFBBF24),
+        darkSecondary = Color(0xFFFCD34D),
+        previewGradient = listOf(Color(0xFF78350F), Color(0xFFB45309), Color(0xFFF59E0B))
+    ),
+    TOKYO_SAKURA(
+        en = "Tokyo Sakura",
+        bn = "টোকিও সাকুরা",
+        subtitleEn = "Modern rose blossom & berry plum",
+        subtitleBn = "আধুনিক সাকুরা গোলাপি ও প্লাম আভা",
+        lightPrimary = Color(0xFFBE185D),
+        lightSecondary = Color(0xFFEC4899),
+        lightCanvasTint = Color(0xFFFDF2F8),
+        darkPrimary = Color(0xFFF472B6),
+        darkSecondary = Color(0xFFF9A8D4),
+        previewGradient = listOf(Color(0xFF831843), Color(0xFFBE185D), Color(0xFFF472B6))
+    ),
+    SWISS_GRAPHITE(
+        en = "Swiss Graphite",
+        bn = "সুইস গ্রাফাইট",
+        subtitleEn = "Minimal charcoal slate & steel blue",
+        subtitleBn = "মিনিমাল গ্রাফাইট স্লেট ও স্টিল ব্লু",
+        lightPrimary = Color(0xFF334155),
+        lightSecondary = Color(0xFF0284C7),
+        lightCanvasTint = Color(0xFFF1F5F9),
+        darkPrimary = Color(0xFF94A3B8),
+        darkSecondary = Color(0xFF38BDF8),
+        previewGradient = listOf(Color(0xFF0F172A), Color(0xFF334155), Color(0xFF64748B))
+    ),
+    KYOTO_JADE(
+        en = "Kyoto Jade",
+        bn = "কিয়োটো জেড",
+        subtitleEn = "Calm botanical emerald & olive leaf",
+        subtitleBn = "প্রশান্ত বোটানিক্যাল জেড ও সবুজ আভা",
+        lightPrimary = Color(0xFF15803D),
+        lightSecondary = Color(0xFF10B981),
+        lightCanvasTint = Color(0xFFF0FDF4),
+        darkPrimary = Color(0xFF4ADE80),
+        darkSecondary = Color(0xFF34D399),
+        previewGradient = listOf(Color(0xFF14532D), Color(0xFF15803D), Color(0xFF4ADE80))
+    ),
+    CUSTOM(
+        en = "Custom Theme",
+        bn = "কাস্টম থিম",
+        subtitleEn = "Personalized color with auto-contrast",
+        subtitleBn = "নিজস্ব রঙ ও অটো-কনট্রাস্ট",
+        lightPrimary = Color(0xFF0284C7),
+        lightSecondary = Color(0xFF38BDF8),
+        lightCanvasTint = Color(0xFFE0F4FF),
+        darkPrimary = Color(0xFF38BDF8),
+        darkSecondary = Color(0xFF7DD3FC),
+        previewGradient = listOf(Color(0xFF0284C7), Color(0xFF7C3AED), Color(0xFFE11D48))
     );
 
     fun label(lang: AppLanguage): String = if (lang.isBangla) bn else en
@@ -927,8 +1386,27 @@ data class NetWorthSummary(
 data class CategorySpend(
     val category: ExpenseCategory,
     val amount: Double,
-    val share: Float
-)
+    val share: Float,
+    val categoryId: String? = null,
+    val displayLabelEn: String? = null,
+    val displayLabelBn: String? = null,
+    val accentColorArgb: Long? = null,
+    val iconKey: String? = null
+) {
+    fun label(language: AppLanguage): String = when {
+        language.isBangla && !displayLabelBn.isNullOrBlank() -> displayLabelBn
+        !language.isBangla && !displayLabelEn.isNullOrBlank() -> displayLabelEn
+        !displayLabelBn.isNullOrBlank() -> displayLabelBn
+        !displayLabelEn.isNullOrBlank() -> displayLabelEn
+        else -> category.label(language)
+    }
+
+    val displayColor: Color
+        get() = accentColorArgb?.let { Color(it) } ?: category.color
+
+    val stableKey: String
+        get() = categoryId?.takeIf { it.isNotBlank() } ?: category.name
+}
 
 data class SmartAlert(
     val id: String,
@@ -958,6 +1436,93 @@ enum class ReceiptDocumentKind {
     }
 }
 
+enum class ReceiptTransferFlow {
+    BANK_TO_BANK,
+    BANK_TO_MFS,
+    MFS_TO_MFS,
+    MFS_CASH_OUT,
+    MFS_CASH_IN,
+    MFS_BANGLA_QR,
+    MFS_ADD_MONEY,
+    MFS_PAY_BILL,
+    INTERNATIONAL_REMITTANCE,
+    RETAIL_DINING_BILL,
+    SALE_INCOME_VOUCHER,
+    GENERAL_SLIP;
+
+    val isBankOrTransferSlip: Boolean
+        get() = this in setOf(
+            BANK_TO_BANK,
+            BANK_TO_MFS,
+            MFS_TO_MFS,
+            MFS_CASH_OUT,
+            MFS_CASH_IN,
+            MFS_BANGLA_QR,
+            MFS_ADD_MONEY,
+            MFS_PAY_BILL,
+            INTERNATIONAL_REMITTANCE
+        )
+
+    val isMfsFlow: Boolean
+        get() = this in setOf(
+            BANK_TO_MFS,
+            MFS_TO_MFS,
+            MFS_CASH_OUT,
+            MFS_CASH_IN,
+            MFS_BANGLA_QR,
+            MFS_ADD_MONEY,
+            MFS_PAY_BILL
+        )
+
+    fun label(language: AppLanguage): String = when (this) {
+        BANK_TO_BANK -> if (language.isBangla) "ব্যাংক → ব্যাংক ট্রান্সফার" else "Bank-to-Bank Transfer"
+        BANK_TO_MFS -> if (language.isBangla) "ব্যাংক → MFS ট্রান্সফার" else "Bank-to-MFS Transfer"
+        MFS_TO_MFS -> if (language.isBangla) "MFS → MFS ট্রান্সফার" else "MFS-to-MFS Transfer"
+        MFS_CASH_OUT -> if (language.isBangla) "MFS ক্যাশ আউট" else "MFS Cash Out"
+        MFS_CASH_IN -> if (language.isBangla) "MFS ক্যাশ ইন" else "MFS Cash In"
+        MFS_BANGLA_QR -> if (language.isBangla) "বাংলা QR পেমেন্ট" else "Bangla QR Payment"
+        MFS_ADD_MONEY -> if (language.isBangla) "MFS অ্যাড মানি" else "MFS Add Money"
+        MFS_PAY_BILL -> if (language.isBangla) "MFS বিল পে / রিচার্জ" else "MFS Bill Pay / Recharge"
+        INTERNATIONAL_REMITTANCE -> if (language.isBangla) "আন্তর্জাতিক রেমিট্যান্স" else "International Remittance"
+        RETAIL_DINING_BILL -> if (language.isBangla) "কেনাকাটা / ডাইনিং বিল" else "Retail / Dining Bill"
+        SALE_INCOME_VOUCHER -> if (language.isBangla) "বিক্রয় / আয় ভাউচার" else "Sale / Income Voucher"
+        GENERAL_SLIP -> if (language.isBangla) "সাধারণ রসিদ" else "General Receipt"
+    }
+
+    companion object {
+        fun fromWireName(raw: String?): ReceiptTransferFlow? {
+            val cleaned = raw?.trim()?.uppercase()?.replace('-', '_')?.replace(' ', '_') ?: return null
+            if (cleaned.isBlank()) return null
+            entries.firstOrNull { it.name == cleaned }?.let { return it }
+            return when {
+                cleaned.contains("REMIT") || cleaned.contains("CROSS_BORDER") || cleaned.contains("INTERNATIONAL") ->
+                    INTERNATIONAL_REMITTANCE
+                cleaned.contains("BANGLA_QR") || cleaned == "QR" || cleaned.contains("QR_PAY") ->
+                    MFS_BANGLA_QR
+                cleaned.contains("CASH_OUT") || cleaned.contains("CASHOUT") ->
+                    MFS_CASH_OUT
+                cleaned.contains("CASH_IN") || cleaned.contains("CASHIN") ->
+                    MFS_CASH_IN
+                cleaned.contains("ADD_MONEY") ->
+                    MFS_ADD_MONEY
+                cleaned.contains("PAY_BILL") || cleaned.contains("BILL_PAY") || cleaned.contains("RECHARGE") ->
+                    MFS_PAY_BILL
+                cleaned.contains("BANK_TO_MFS") || cleaned.contains("BANK_MFS") ->
+                    BANK_TO_MFS
+                cleaned.contains("MFS_TO_MFS") || cleaned.contains("SEND_MONEY") ->
+                    MFS_TO_MFS
+                cleaned.contains("BANK_TO_BANK") || cleaned.contains("BEFTN") || cleaned.contains("NPSB") || cleaned.contains("RTGS") ->
+                    BANK_TO_BANK
+                cleaned.contains("SALE") || cleaned.contains("INCOME") ->
+                    SALE_INCOME_VOUCHER
+                cleaned.contains("RETAIL") || cleaned.contains("DINING") || cleaned.contains("SHOP") || cleaned.contains("RESTAURANT") ->
+                    RETAIL_DINING_BILL
+                else -> null
+            }
+        }
+    }
+}
+
 data class ReceiptScanResult(
     val merchantName: String,
     val amountBdt: Double,
@@ -981,7 +1546,16 @@ data class ReceiptScanResult(
     val destinationAccountHint: String = "",
     val narrationPurpose: String = "",
     val invoiceOrReceiptNo: String = "",
-    val purchasedItemsSummary: String = ""
+    val purchasedItemsSummary: String = "",
+    val transferFlow: ReceiptTransferFlow = ReceiptTransferFlow.GENERAL_SLIP,
+    val suggestedSubcategory: String = "",
+    val sourceCountryCode: String = "",
+    val destinationCountryCode: String = "",
+    val destinationCurrencyCode: String = "",
+    val destinationAmount: Double = 0.0,
+    val exchangeRate: Double = 0.0,
+    val recipientNameOrNumber: String = "",
+    val paymentChannelLabel: String = ""
 )
 
 data class GroundingSource(

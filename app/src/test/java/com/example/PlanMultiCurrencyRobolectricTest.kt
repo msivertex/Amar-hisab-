@@ -370,7 +370,8 @@ class PlanMultiCurrencyRobolectricTest {
         composeRule.onNodeWithTag("plan_net_worth_value_SAR", useUnmergedTree = true)
             .assertTextContains("SAR 1,500", substring = true)
 
-        // 2. Scroll to Monthly Budget Target card and verify native rows for all 3 active currencies
+        // 2. Switch to Budgets top card and verify Monthly Budget Target native rows for all 3 active currencies
+        composeRule.onNodeWithTag("plan_tab_budgets").performClick()
         composeRule.onNodeWithTag("plan_lazy_column")
             .performScrollToNode(hasTestTag("plan_monthly_budget_target_card"))
         composeRule.onNodeWithTag("plan_budget_target_KWD", useUnmergedTree = true)

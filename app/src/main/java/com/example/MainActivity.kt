@@ -6,8 +6,10 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.view.WindowManager
+import androidx.activity.SystemBarStyle
 import androidx.core.content.ContextCompat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -16,9 +18,12 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.fragment.app.FragmentActivity
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -27,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -59,6 +65,7 @@ import com.example.localization.AppLanguage
 import com.example.localization.StringsProvider
 import com.example.core.AppSecurityCallbacks
 import com.example.core.LocalAppSecurityCallbacks
+import com.example.core.configureAppCheck
 import com.example.ui.components.CrystalMeshBackground
 import com.example.ui.components.FloatingCrystalBottomBar
 import com.example.ui.components.FloatingCrystalNavigationRail
@@ -75,13 +82,16 @@ import com.example.ui.screens.NotificationsSheet
 import com.example.ui.screens.PlanScreen
 import com.example.ui.screens.ReceiptScanSheet
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.SPLASH_EXIT_TRANSITION_MS
 import com.example.ui.screens.SmartTransactionModal
+import com.example.ui.screens.SplashNavyBackground
 import com.example.ui.screens.SplashScreen
 import com.example.ui.screens.VoiceEntrySheet
 import com.example.ui.screens.WelcomeScreen
 import com.example.notifications.AmarHisabNotificationManager
 import com.example.notifications.NotificationActionRoute
 import com.example.ui.theme.AmarHisabTheme
+import androidx.compose.ui.graphics.toArgb
 import com.example.ui.viewmodel.MainViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -113,6 +123,8 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        configureAppCheck(this, intent)
+
         AmarHisabNotificationManager.ensureChannels(this)
         dispatchNotificationRoute(intent)
         runCatching {
@@ -124,7 +136,13 @@ class MainActivity : FragmentActivity() {
             )
         }
 
-        enableEdgeToEdge()
+        // Match Android launch theme dark navy blue (#0B0F19) from frame 0 so there is zero gray or light flash
+        window.setBackgroundDrawable(ColorDrawable(SplashNavyBackground.toArgb()))
+        val splashBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        enableEdgeToEdge(
+            statusBarStyle = splashBarStyle,
+            navigationBarStyle = splashBarStyle
+        )
         setContent {
             val externalRoute by pendingNotificationRoute.collectAsStateWithLifecycle()
             val pendingSpeak by pendingSpeakVoiceAlert.collectAsStateWithLifecycle()
@@ -145,6 +163,9 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (!intent.getStringExtra("FIREBASE_APPCHECK_DEBUG_TOKEN").isNullOrEmpty()) {
+            configureAppCheck(this, intent)
+        }
         dispatchNotificationRoute(intent)
     }
 
@@ -381,23 +402,78 @@ fun AmarHisabApp(
     AmarHisabTheme(
         darkTheme = resolvedDark,
         colourTheme = uiState.prefs.colourTheme,
+        customThemeColorArgb = uiState.prefs.customThemeColorArgb,
         isBangla = uiState.prefs.language.isBangla,
         isRtl = uiState.prefs.language.isRtl
     ) {
+        val activeCanvasColor = MaterialTheme.colorScheme.background
+        val isSplashActive = rootScreenKey == "splash"
+
+        LaunchedEffect(isSplashActive, resolvedDark, activeCanvasColor) {
+            val activity = context.findHostActivity() ?: return@LaunchedEffect
+            val targetBg = if (isSplashActive) SplashNavyBackground else activeCanvasColor
+            activity.window.setBackgroundDrawable(ColorDrawable(targetBg.toArgb()))
+            val targetBarStyle = if (isSplashActive || resolvedDark) {
+                SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+            } else {
+                SystemBarStyle.light(
+                    android.graphics.Color.TRANSPARENT,
+                    android.graphics.Color.TRANSPARENT
+                )
+            }
+            (activity as? androidx.activity.ComponentActivity)?.enableEdgeToEdge(
+                statusBarStyle = targetBarStyle,
+                navigationBarStyle = targetBarStyle
+            )
+        }
+
         ProvideRuntimeEnvironment {
         CompositionLocalProvider(
             LocalAppHaptics provides appHaptics,
             LocalAppSecurityCallbacks provides appSecurityCallbacks
         ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(if (isSplashActive) SplashNavyBackground else activeCanvasColor)
+        ) {
         AnimatedContent(
             targetState = rootScreenKey,
-            transitionSpec = { fadeIn() togetherWith fadeOut() },
+            transitionSpec = {
+                if (initialState == "splash") {
+                    fadeIn(
+                        animationSpec = tween(
+                            durationMillis = SPLASH_EXIT_TRANSITION_MS,
+                            easing = FastOutSlowInEasing
+                        )
+                    ) togetherWith fadeOut(
+                        animationSpec = tween(
+                            durationMillis = SPLASH_EXIT_TRANSITION_MS,
+                            easing = FastOutSlowInEasing
+                        )
+                    )
+                } else {
+                    fadeIn(
+                        animationSpec = tween(
+                            durationMillis = 160,
+                            delayMillis = 90,
+                            easing = FastOutSlowInEasing
+                        )
+                    ) togetherWith fadeOut(
+                        animationSpec = tween(
+                            durationMillis = 90,
+                            easing = FastOutSlowInEasing
+                        )
+                    )
+                }
+            },
             label = "rootScreenTransition"
         ) { screen ->
             when (screen) {
                 "splash" -> {
                     SplashScreen(
                         strings = strings,
+                        isAppReady = uiState.isPrefsLoaded,
                         onSplashFinished = { showSplash = false }
                     )
                 }
@@ -545,6 +621,7 @@ fun AmarHisabApp(
                                         resolvedDarkTheme = resolvedDark,
                                         onSetThemeMode = { viewModel.setThemeMode(it) },
                                         onSetColourTheme = { viewModel.setColourTheme(it) },
+                                        onSetCustomThemeColor = { viewModel.setCustomThemeColor(it) },
                                         onSetEnableSubcategories = { viewModel.setEnableSubcategories(it) },
                                         onSetAutoOpenKeypad = { viewModel.setAutoOpenKeypad(it) },
                                         onSetDefaultAccount = { viewModel.setDefaultAccountId(it) },
@@ -725,6 +802,9 @@ fun AmarHisabApp(
                                                 onUpsertCategoryBudgetWithCurrency = { cat, limit, currencyCode ->
                                                     viewModel.upsertCategoryBudget(cat, limit, currencyCode)
                                                 },
+                                                onUpsertManagedCategoryBudget = { managedCat, limit, currencyCode ->
+                                                    viewModel.upsertManagedCategoryBudget(managedCat, limit, currencyCode)
+                                                },
                                                 onAddGoal = { name, target, dueDate, color ->
                                                     viewModel.addSavingsGoal(name, target, dueDate, color)
                                                 },
@@ -895,6 +975,11 @@ fun AmarHisabApp(
                             marketSnapshot = marketSyncState.snapshot,
                             managedCategoryOverrides = uiState.prefs.managedCategoryOverrides,
                             deletedCategoryIds = uiState.prefs.deletedCategoryIds,
+                            categoryOrderExpense = uiState.prefs.categoryOrderExpense,
+                            categoryOrderIncome = uiState.prefs.categoryOrderIncome,
+                            categoryOrderTransfer = uiState.prefs.categoryOrderTransfer,
+                            categorySortMode = uiState.prefs.categorySortMode,
+                            transactions = uiState.transactions,
                             onAddCustomCategory = { item -> viewModel.upsertManagedCategory(item) },
                             editingTransaction = activeEditTx
                         )
@@ -963,6 +1048,11 @@ fun AmarHisabApp(
                             },
                             managedCategoryOverrides = uiState.prefs.managedCategoryOverrides,
                             deletedCategoryIds = uiState.prefs.deletedCategoryIds,
+                            categoryOrderExpense = uiState.prefs.categoryOrderExpense,
+                            categoryOrderIncome = uiState.prefs.categoryOrderIncome,
+                            categoryOrderTransfer = uiState.prefs.categoryOrderTransfer,
+                            categorySortMode = uiState.prefs.categorySortMode,
+                            transactions = uiState.transactions,
                             onAddCustomCategory = { item -> viewModel.upsertManagedCategory(item) },
                             onAddAccount = {
                                 showReceiptScanSheet = false
@@ -1020,6 +1110,11 @@ fun AmarHisabApp(
                             },
                             managedCategoryOverrides = uiState.prefs.managedCategoryOverrides,
                             deletedCategoryIds = uiState.prefs.deletedCategoryIds,
+                            categoryOrderExpense = uiState.prefs.categoryOrderExpense,
+                            categoryOrderIncome = uiState.prefs.categoryOrderIncome,
+                            categoryOrderTransfer = uiState.prefs.categoryOrderTransfer,
+                            categorySortMode = uiState.prefs.categorySortMode,
+                            transactions = uiState.transactions,
                             onAddCustomCategory = { item -> viewModel.upsertManagedCategory(item) }
                         )
                     }
@@ -1055,7 +1150,9 @@ fun AmarHisabApp(
                             language = uiState.prefs.language,
                             strings = strings,
                             onOpenAccountList = { viewModel.openAccountsScreen() },
-                            onDismiss = { showGlobalSearch = false }
+                            onDismiss = { showGlobalSearch = false },
+                            prefs = uiState.prefs,
+                            loans = uiState.loans
                         )
                     }
 
@@ -1095,6 +1192,7 @@ fun AmarHisabApp(
                     }
                 }
             }
+        }
         }
         }
         }

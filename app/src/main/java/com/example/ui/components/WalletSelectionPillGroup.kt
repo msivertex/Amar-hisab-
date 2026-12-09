@@ -62,14 +62,13 @@ fun WalletSelectionPillGroup(
     ) {
         accounts.forEach { acc ->
             val isSelected = selectedAccountId == acc.id
-            val isAutoMatch = autoMatchedAccountId != null && autoMatchedAccountId == acc.id
             val walletName = AccountNameResolver.formatTransferEndpoint(acc, allAccounts, language)
             val accentColor = resolveWalletChipAccentColor(
                 rawArgb = acc.colorArgb,
                 isDark = crystal.isDark,
                 fallback = fallbackPrimary
             )
-            val iconVector = if (isAutoMatch) {
+            val iconVector = if (isSelected) {
                 Icons.Filled.CheckCircle
             } else {
                 resolveWalletChipIcon(acc.type)
@@ -83,8 +82,13 @@ fun WalletSelectionPillGroup(
                     Icon(
                         imageVector = iconVector,
                         contentDescription = null,
-                        tint = if (isSelected) accentColor else accentColor.copy(alpha = 0.82f),
-                        modifier = Modifier.size(16.dp)
+                        tint = if (isSelected) accentColor else accentColor.copy(alpha = 0.72f),
+                        modifier = Modifier
+                            .size(16.dp)
+                            .then(
+                                if (isSelected) Modifier.testTag("${testTagPrefix}_check_${acc.id}")
+                                else Modifier
+                            )
                     )
                 },
                 label = {

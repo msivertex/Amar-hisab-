@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -304,21 +305,27 @@ private fun AssetsLiabilitiesPairRow(
     val crystal = LocalCrystalColors.current
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Surface(
             color = crystal.assetGreenBg,
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(
+                width = 1.dp,
+                color = crystal.assetGreen.copy(alpha = if (crystal.isDark) 0.34f else 0.22f)
+            ),
             modifier = Modifier.weight(1f)
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Text(
                     text = strings.assetsLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = crystal.assetGreen
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = crystal.assetGreen,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = BdtFormatter.formatCurrency(assets, currencyCode, language),
@@ -335,17 +342,23 @@ private fun AssetsLiabilitiesPairRow(
         }
         Surface(
             color = crystal.liabilityRedBg,
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(
+                width = 1.dp,
+                color = crystal.liabilityRed.copy(alpha = if (crystal.isDark) 0.34f else 0.22f)
+            ),
             modifier = Modifier.weight(1f)
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Text(
                     text = strings.liabilitiesLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = crystal.liabilityRed
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = crystal.liabilityRed,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = BdtFormatter.formatCurrency(liabilities, currencyCode, language),
@@ -388,17 +401,32 @@ fun PlanMultiCurrencyMonthlyBudgetCard(
     ) {
         if (!isMultiCurrency) {
             val single = effectiveSummaries.first()
-            Row(
+            val singlePct = single.percentUsed
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
                         text = strings.adjustBudget,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = crystal.mutedText
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    PlanCurrencyCodePill(
+                        currencyCode = single.currencyCode,
+                        accentColor = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = BdtFormatter.formatCurrency(single.monthlyBudget, single.currencyCode, language),
                         style = MaterialTheme.typography.headlineSmall.copy(
@@ -406,36 +434,92 @@ fun PlanMultiCurrencyMonthlyBudgetCard(
                             fontWeight = FontWeight.Bold
                         ),
                         color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.testTag("plan_budget_target_${single.currencyCode}")
                     )
-                    Text(
-                        text = "${strings.spentLabel}: ${BdtFormatter.formatCurrency(single.spentThisMonth, single.currencyCode, language)}",
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
-                        color = crystal.mutedText,
-                        modifier = Modifier.testTag("plan_budget_spent_${single.currencyCode}")
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${strings.spentLabel}: ${BdtFormatter.formatCurrency(single.spentThisMonth, single.currencyCode, language)}",
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                            color = crystal.mutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .testTag("plan_budget_spent_${single.currencyCode}")
+                        )
+                        if (single.monthlyBudget > 0.0) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = BdtFormatter.formatPercent(singlePct, language),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = if (singlePct >= 100) crystal.liabilityRed else MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
                 }
-                Spacer(modifier = Modifier.width(8.dp))
+
+                if (single.monthlyBudget > 0.0) {
+                    val singleProgress = (single.spentThisMonth / single.monthlyBudget)
+                        .toFloat()
+                        .coerceIn(0f, 1f)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(singleProgress)
+                                .fillMaxHeight()
+                                .clip(CircleShape)
+                                .background(
+                                    if (singlePct >= 100) crystal.liabilityRed else MaterialTheme.colorScheme.primary
+                                )
+                        )
+                    }
+                }
+
                 FilledTonalButton(
                     onClick = onEditBudget,
-                    modifier = Modifier.testTag("plan_edit_monthly_budget_button")
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("plan_edit_monthly_budget_button")
                 ) {
                     Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.size(6.dp))
-                    Text(strings.monthlyBudget)
+                    Text(
+                        text = strings.monthlyBudget,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         } else {
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
                         text = strings.adjustBudget,
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = if (language.isBangla) {
@@ -449,14 +533,23 @@ fun PlanMultiCurrencyMonthlyBudgetCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Spacer(modifier = Modifier.width(8.dp))
+
                 FilledTonalButton(
                     onClick = onEditBudget,
-                    modifier = Modifier.testTag("plan_edit_monthly_budget_button")
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("plan_edit_monthly_budget_button")
                 ) {
                     Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.size(6.dp))
-                    Text(strings.monthlyBudget)
+                    Text(
+                        text = strings.monthlyBudget,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 

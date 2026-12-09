@@ -10,8 +10,13 @@ import com.example.data.local.TransactionEntity
 import com.example.data.local.UserPreferencesRepository
 import com.example.data.local.UserPrefs
 import com.example.data.model.AccountType
+import com.example.data.model.AppColourTheme
+import com.example.data.model.AppThemeMode
 import com.example.data.model.BuiltInCategoriesCatalog
+import com.example.data.model.CategorySortMode
 import com.example.data.model.ExpenseCategory
+import com.example.data.model.HomeLayoutStyle
+import com.example.data.model.HomeSectionId
 import com.example.data.model.LoanType
 import com.example.data.model.StartOfWeek
 import com.example.data.model.TransactionType
@@ -49,7 +54,12 @@ object BackupManager {
                 })
                 put("language", prefs.language.code)
                 put("isDarkTheme", prefs.isDarkTheme)
+                put("themeMode", prefs.themeMode.name)
+                put("colourTheme", prefs.colourTheme.name)
+                put("customThemeColorArgb", prefs.customThemeColorArgb)
                 put("enableSubcategories", prefs.enableSubcategories)
+                put("autoOpenKeypad", prefs.autoOpenKeypad)
+                put("defaultAccountId", prefs.defaultAccountId)
                 put("startOfWeek", prefs.startOfWeek.name)
                 put("hapticFeedbackEnabled", prefs.hapticFeedbackEnabled)
                 put("mainCurrencyCode", prefs.mainCurrencyCode)
@@ -57,9 +67,27 @@ object BackupManager {
                 put("userCountryCode", prefs.userCountryCode)
                 put("managedCategoriesJson", BuiltInCategoriesCatalog.encodeOverridesToJson(prefs.managedCategoryOverrides))
                 put("deletedCategoryIds", prefs.deletedCategoryIds.joinToString(","))
+                put("categoryOrderExpense", prefs.categoryOrderExpense.joinToString(","))
+                put("categoryOrderIncome", prefs.categoryOrderIncome.joinToString(","))
+                put("categoryOrderTransfer", prefs.categoryOrderTransfer.joinToString(","))
+                put("categorySortMode", prefs.categorySortMode.name)
+                put("homeSectionOrder", prefs.homeSectionOrder.joinToString(",") { it.name })
+                put("hiddenHomeSections", prefs.hiddenHomeSections.joinToString(",") { it.name })
+                put("homeLayoutStyle", prefs.homeLayoutStyle.name)
                 put("accountOrder", prefs.accountOrder.joinToString(","))
+                put("notifBudgetAlerts", prefs.notifBudgetAlerts)
+                put("notifCreditAlerts", prefs.notifCreditAlerts)
+                put("notifLoanReminders", prefs.notifLoanReminders)
+                put("notifDailyReminderEnabled", prefs.notifDailyReminderEnabled)
+                put("notifDailyReminderHour", prefs.notifDailyReminderHour)
+                put("notifDailyReminderMinute", prefs.notifDailyReminderMinute)
                 put("voiceAlertEnabled", prefs.voiceAlertEnabled)
                 put("voiceAlertHonorific", prefs.voiceAlertHonorific.code)
+                put("notifLoanDayBeforeEnabled", prefs.notifLoanDayBeforeEnabled)
+                put("notifLoanReminderHour", prefs.notifLoanReminderHour)
+                put("notifLoanReminderMinute", prefs.notifLoanReminderMinute)
+                put("notifHighSpendAlertEnabled", prefs.notifHighSpendAlertEnabled)
+                put("notifDailySpendLimit", prefs.notifDailySpendLimit)
             })
 
             put("accounts", JSONArray().apply {
@@ -142,9 +170,13 @@ object BackupManager {
         return root.toString(2)
     }
 
-    suspend fun exportCsv(db: AppDatabase): String {
+    suspend fun exportCsv(
+        db: AppDatabase,
+        prefs: UserPrefs = UserPrefs()
+    ): String {
         val accounts = db.accountDao().getAllAccountsOnce().associateBy { it.id }
         val transactions = db.transactionDao().getAllTransactionsOnce()
+        val loans = db.loanDao().getAllLoansOnce()
         val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
 
         val sb = StringBuilder()
@@ -153,19 +185,30 @@ object BackupManager {
             val dateStr = fmt.format(Date(tx.timestamp))
             val accName = accounts[tx.accountId]?.name.orEmpty()
             val toAccName = tx.toAccountId?.let { accounts[it]?.name.orEmpty() }.orEmpty()
+            val resolvedCat = com.example.data.model.LoanCategoryCodec.resolveDisplayCategory(
+                tx = tx,
+                prefs = prefs,
+                language = prefs.language,
+                loans = loans
+            )
+            val cleanNote = if (tx.type == TransactionType.TRANSFER) {
+                com.example.data.model.TransferNoteCodec.stripEncodedSegment(tx.note)
+            } else {
+                com.example.data.model.LoanCategoryCodec.stripAllMetadataTags(tx.note)
+            }
             sb.appendLine(
                 listOf(
                     tx.id.toString(),
                     csvEscape(dateStr),
                     csvEscape(tx.title),
                     tx.type.name,
-                    tx.category.en,
-                    csvEscape(tx.subcategory),
+                    csvEscape(resolvedCat.categoryLabel),
+                    csvEscape(resolvedCat.subcategoryLabel),
                     csvEscape(accName),
                     csvEscape(toAccName),
                     tx.amount.toString(),
                     tx.currencyCode,
-                    csvEscape(tx.note)
+                    csvEscape(cleanNote)
                 ).joinToString(",")
             )
         }
@@ -321,6 +364,58 @@ object BackupManager {
                     .toSet()
                 prefsRepo.restoreManagedCategories(restoredOverrides, restoredDeleted)
             }
+            if (p.has("categoryOrderExpense") || p.has("categoryOrderIncome") ||
+                p.has("categoryOrderTransfer") || p.has("categorySortMode")
+            ) {
+                val expOrder = p.optString("categoryOrderExpense", "")
+                    .split(",").filter { it.isNotBlank() }.distinct()
+                val incOrder = p.optString("categoryOrderIncome", "")
+                    .split(",").filter { it.isNotBlank() }.distinct()
+                val trfOrder = p.optString("categoryOrderTransfer", "")
+                    .split(",").filter { it.isNotBlank() }.distinct()
+                val sortMode = runCatching { CategorySortMode.valueOf(p.optString("categorySortMode", "DEFAULT")) }
+                    .getOrDefault(
+                        if (expOrder.isNotEmpty() || incOrder.isNotEmpty() || trfOrder.isNotEmpty()) {
+                            CategorySortMode.CUSTOM
+                        } else {
+                            CategorySortMode.DEFAULT
+                        }
+                    )
+                prefsRepo.restoreCategoryOrders(expOrder, incOrder, trfOrder, sortMode)
+            }
+            if (p.has("homeSectionOrder") || p.has("hiddenHomeSections") || p.has("homeLayoutStyle")) {
+                val style = runCatching { HomeLayoutStyle.valueOf(p.optString("homeLayoutStyle", "")) }
+                    .getOrDefault(HomeLayoutStyle.WALLET_STACK)
+                val order = p.optString("homeSectionOrder", "")
+                    .split(",")
+                    .mapNotNull { runCatching { HomeSectionId.valueOf(it.trim()) }.getOrNull() }
+                    .ifEmpty { HomeSectionId.entries }
+                val hidden = p.optString("hiddenHomeSections", "")
+                    .split(",")
+                    .mapNotNull { runCatching { HomeSectionId.valueOf(it.trim()) }.getOrNull() }
+                    .toSet()
+                prefsRepo.updateHomeDashboardLayout(style, order, hidden)
+            }
+            if (p.has("themeMode")) {
+                runCatching { AppThemeMode.valueOf(p.optString("themeMode", "")) }.getOrNull()
+                    ?.let { prefsRepo.setThemeMode(it) }
+            }
+            if (p.has("customThemeColorArgb")) {
+                val customArgb = p.optLong("customThemeColorArgb", 0xFF0284C7L)
+                if (customArgb != 0L) {
+                    prefsRepo.setCustomThemeColor(customArgb)
+                }
+            }
+            if (p.has("colourTheme")) {
+                runCatching { AppColourTheme.valueOf(p.optString("colourTheme", "")) }.getOrNull()
+                    ?.let { prefsRepo.setColourTheme(it) }
+            }
+            if (p.has("autoOpenKeypad")) {
+                prefsRepo.setAutoOpenKeypad(p.optBoolean("autoOpenKeypad", true))
+            }
+            if (p.has("defaultAccountId")) {
+                prefsRepo.setDefaultAccountId(p.optLong("defaultAccountId", 0L).coerceAtLeast(0L))
+            }
             if (p.has("accountOrder")) {
                 val restoredOrder = p.optString("accountOrder", "")
                     .split(",")
@@ -328,12 +423,41 @@ object BackupManager {
                     .distinct()
                 prefsRepo.setAccountOrder(restoredOrder)
             }
+            if (p.has("notifBudgetAlerts") || p.has("notifCreditAlerts") || p.has("notifLoanReminders")) {
+                prefsRepo.setNotificationPreferences(
+                    budget = p.optBoolean("notifBudgetAlerts", true),
+                    credit = p.optBoolean("notifCreditAlerts", true),
+                    loan = p.optBoolean("notifLoanReminders", true)
+                )
+            }
+            if (p.has("notifDailyReminderEnabled")) {
+                prefsRepo.setDailyReminderConfig(
+                    enabled = p.optBoolean("notifDailyReminderEnabled", true),
+                    hour = p.optInt("notifDailyReminderHour", 21),
+                    minute = p.optInt("notifDailyReminderMinute", 0)
+                )
+            }
             if (p.has("voiceAlertEnabled")) {
                 prefsRepo.setVoiceAlertEnabled(p.optBoolean("voiceAlertEnabled", false))
             }
             if (p.has("voiceAlertHonorific")) {
                 prefsRepo.setVoiceAlertHonorific(
                     VoiceAlertHonorific.fromCode(p.optString("voiceAlertHonorific", "SIR"))
+                )
+            }
+            if (p.has("notifLoanDayBeforeEnabled")) {
+                prefsRepo.setLoanDayBeforeEnabled(p.optBoolean("notifLoanDayBeforeEnabled", true))
+            }
+            if (p.has("notifLoanReminderHour")) {
+                prefsRepo.setLoanReminderTime(
+                    hour = p.optInt("notifLoanReminderHour", 10),
+                    minute = p.optInt("notifLoanReminderMinute", 0)
+                )
+            }
+            if (p.has("notifHighSpendAlertEnabled")) {
+                prefsRepo.setHighSpendAlertConfig(
+                    enabled = p.optBoolean("notifHighSpendAlertEnabled", true),
+                    dailyLimit = p.optDouble("notifDailySpendLimit", 0.0).coerceAtLeast(0.0)
                 )
             }
         }

@@ -2,7 +2,7 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "User financial vault profile and currency preferences",
+      "description": "User financial vault profile, multi-currency monthly budgets, custom ordering, and customization preferences",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "description": "Firebase Auth UID of the owner" },
@@ -11,10 +11,63 @@
         "mainCurrencyCode": { "type": "string", "description": "Primary 3-letter currency code (e.g. BDT)" },
         "secondaryCurrencyCode": { "type": "string", "description": "Optional secondary 3-letter currency code or empty string" },
         "monthlyBudget": { "type": "number", "description": "Monthly budget limit in main currency" },
+        "monthlyBudgetsByCurrency": { "type": "object", "description": "Map of 3-letter currency codes (e.g. BDT, KWD, USD) to monthly budget targets" },
+        "accountOrder": { "type": "array", "description": "Ordered list of local account/card IDs matching Settings/Cards arrangement" },
+        "categoryOrderExpense": { "type": "array", "description": "Ordered list of expense category IDs matching Settings serial order" },
+        "categoryOrderIncome": { "type": "array", "description": "Ordered list of income category IDs matching Settings serial order" },
+        "categoryOrderTransfer": { "type": "array", "description": "Ordered list of transfer category IDs matching Settings serial order" },
+        "categorySortMode": { "type": "string", "enum": ["DEFAULT", "CUSTOM", "MOST_USED"], "description": "Active Settings category sort mode" },
+        "deletedCategoryIds": { "type": "array", "description": "Deleted built-in category IDs" },
+        "homeSectionOrder": { "type": "array", "description": "Ordered list of Home dashboard section IDs" },
+        "hiddenHomeSections": { "type": "array", "description": "Hidden Home dashboard section IDs" },
+        "homeLayoutStyle": { "type": "string", "enum": ["BALANCE_CARD", "WALLET_STACK"], "description": "Home dashboard layout style" },
+        "languageCode": { "type": "string", "description": "Preferred app language code (en, bn)" },
+        "themeMode": { "type": "string", "enum": ["AUTO", "LIGHT", "DARK"], "description": "Preferred theme mode" },
+        "colourTheme": { "type": "string", "description": "Preferred colour palette enum name" },
+        "enableSubcategories": { "type": "boolean", "description": "Whether sub-categories are enabled" },
+        "autoOpenKeypad": { "type": "boolean", "description": "Whether keypad opens automatically on transaction entry" },
+        "defaultAccountId": { "type": "integer", "description": "Preferred default local account ID" },
+        "startOfWeek": { "type": "string", "description": "Start of week enum name" },
+        "hapticFeedbackEnabled": { "type": "boolean", "description": "Whether haptic feedback is enabled" },
+        "notifBudgetAlerts": { "type": "boolean", "description": "Budget threshold notifications toggle" },
+        "notifCreditAlerts": { "type": "boolean", "description": "Credit card alerts toggle" },
+        "notifLoanReminders": { "type": "boolean", "description": "Debt/due repayment reminder toggle" },
+        "notifDailyReminderEnabled": { "type": "boolean", "description": "Daily reminder toggle" },
+        "notifDailyReminderHour": { "type": "integer", "description": "Daily reminder hour (0-23)" },
+        "notifDailyReminderMinute": { "type": "integer", "description": "Daily reminder minute (0-59)" },
+        "voiceAlertEnabled": { "type": "boolean", "description": "Voice alert schedule toggle" },
+        "voiceAlertHonorific": { "type": "string", "description": "Voice alert honorific code" },
+        "notifLoanDayBeforeEnabled": { "type": "boolean", "description": "1-day advance debt/due reminder toggle" },
+        "notifLoanReminderHour": { "type": "integer", "description": "Debt/due reminder hour (0-23)" },
+        "notifLoanReminderMinute": { "type": "integer", "description": "Debt/due reminder minute (0-59)" },
+        "notifHighSpendAlertEnabled": { "type": "boolean", "description": "High spend alert toggle" },
+        "notifDailySpendLimit": { "type": "number", "description": "Optional daily spend alert limit" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update" }
       },
       "required": ["userId", "displayName", "userCountryCode", "mainCurrencyCode", "secondaryCurrencyCode", "monthlyBudget", "createdAt", "updatedAt"]
+    },
+    "ManagedCategoryRecord": {
+      "title": "ManagedCategoryRecord",
+      "description": "Custom or edited category with sub-categories and explicit Settings serial sortOrder",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner" },
+        "categoryId": { "type": "string", "description": "Stable category ID (built-in or custom)" },
+        "type": { "type": "string", "enum": ["EXPENSE", "INCOME", "TRANSFER"], "description": "TransactionType enum name" },
+        "en": { "type": "string", "description": "English category label" },
+        "bn": { "type": "string", "description": "Bangla category label" },
+        "colorArgb": { "type": "integer", "description": "Category accent color ARGB value" },
+        "iconKey": { "type": "string", "description": "Category icon key" },
+        "builtIn": { "type": "boolean", "description": "Whether this overrides a built-in category" },
+        "active": { "type": "boolean", "description": "Whether this category is active" },
+        "legacyCategory": { "type": "string", "description": "Optional ExpenseCategory legacy mapping name" },
+        "sortOrder": { "type": "integer", "description": "Explicit Settings serial order index" },
+        "subcategories": { "type": "array", "description": "Bounded list of subcategory objects {key, en, bn}" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update" }
+      },
+      "required": ["userId", "categoryId", "type", "en", "bn", "colorArgb", "iconKey", "builtIn", "active", "sortOrder", "subcategories", "createdAt", "updatedAt"]
     },
     "AccountRecord": {
       "title": "AccountRecord",
@@ -33,6 +86,7 @@
         "accountNumberLast4": { "type": "string", "description": "Optional last 4 digits" },
         "colorArgb": { "type": "integer", "description": "Card accent color ARGB long" },
         "currencyCode": { "type": "string", "description": "3-letter currency code" },
+        "sortOrder": { "type": "integer", "description": "Optional explicit display order index" },
         "localCreatedAtMillis": { "type": "integer", "description": "Local creation epoch millis" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update" }
@@ -63,7 +117,7 @@
     },
     "SavingsGoalRecord": {
       "title": "SavingsGoalRecord",
-      "description": "User savings goal target and progress",
+      "description": "User savings goal target and progress with native currency",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "description": "Firebase Auth UID of the owner" },
@@ -73,6 +127,7 @@
         "savedAmount": { "type": "number", "description": "Amount saved so far" },
         "dueDateMillis": { "type": "integer", "description": "Optional target due date epoch millis" },
         "colorArgb": { "type": "integer", "description": "Goal accent color ARGB long" },
+        "currencyCode": { "type": "string", "description": "3-letter currency code for this savings goal" },
         "localCreatedAtMillis": { "type": "integer", "description": "Local creation epoch millis" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update" }
@@ -101,12 +156,12 @@
     },
     "CategoryBudgetRecord": {
       "title": "CategoryBudgetRecord",
-      "description": "Monthly budget limit per expense category",
+      "description": "Monthly budget limit per built-in or custom expense category and currency",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "description": "Firebase Auth UID of the owner" },
-        "categoryName": { "type": "string", "description": "ExpenseCategory enum name" },
-        "limitAmount": { "type": "number", "description": "Positive monthly category budget limit" },
+        "categoryName": { "type": "string", "description": "Category/currency budget key (e.g. FOOD_DINING::BDT or custom_id::KWD)" },
+        "limitAmount": { "type": "number", "description": "Non-negative monthly category budget limit" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update" }
       },
@@ -119,7 +174,11 @@
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Owner-isolated user profile and currency preferences"
+      "description": "Owner-isolated user profile, multi-currency budgets, custom ordering, and preferences"
+    },
+    "/users/{userId}/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/ManagedCategoryRecord" },
+      "description": "Owner-isolated custom categories, edited built-ins, sub-categories, and Settings sort order"
     },
     "/users/{userId}/accounts/{accountId}": {
       "schema": { "$ref": "#/entities/AccountRecord" },

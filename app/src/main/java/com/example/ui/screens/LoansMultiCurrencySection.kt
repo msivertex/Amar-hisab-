@@ -438,11 +438,12 @@ fun LoanCurrencyEntryCard(
                 }
 
                 Text(
-                    text = "${strings.remainingDueLabel}: ${
-                        formatLoanCurrencyAmount(loan.remainingAmount, loanCurrency.code, language)
-                    } / ${
-                        formatLoanCurrencyAmount(loan.totalAmount, loanCurrency.code, language)
-                    }",
+                    text = formatLoanAmountSummary(
+                        loan = loan,
+                        currencyCode = loanCurrency.code,
+                        language = language,
+                        strings = strings
+                    ),
                     style = MaterialTheme.typography.bodySmall.copy(
                         fontFamily = JetBrainsMonoFamily,
                         fontWeight = FontWeight.SemiBold
@@ -470,6 +471,15 @@ fun LoanCurrencyEntryCard(
                         color = crystal.mutedText,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (loan.createdAt > 0L) {
+                    val recordedLabel = if (isBn) "তারিখ" else "Date"
+                    Text(
+                        text = "$recordedLabel: ${dateFormatter.format(Date(loan.createdAt))}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = crystal.mutedText,
+                        modifier = Modifier.testTag("loan_card_date_${loan.id}")
                     )
                 }
                 if (loan.dueDateMillis != null) {
@@ -583,11 +593,12 @@ fun LoanEntryActionDialog(
                     }
                 }
                 Text(
-                    text = "${strings.remainingDueLabel}: ${
-                        formatLoanCurrencyAmount(loan.remainingAmount, loanCurrency.code, language)
-                    } / ${
-                        formatLoanCurrencyAmount(loan.totalAmount, loanCurrency.code, language)
-                    }",
+                    text = formatLoanAmountSummary(
+                        loan = loan,
+                        currencyCode = loanCurrency.code,
+                        language = language,
+                        strings = strings
+                    ),
                     style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
                     color = crystal.mutedText,
                     maxLines = 1,
@@ -1284,6 +1295,29 @@ fun LoanSettlementDialog(
             ) { Text(strings.cancel) }
         }
     )
+}
+
+internal fun formatLoanAmountSummary(
+    loan: LoanEntity,
+    currencyCode: String,
+    language: AppLanguage,
+    strings: AppStrings
+): String {
+    val remainingFormatted = formatLoanCurrencyAmount(loan.remainingAmount, currencyCode, language)
+    val totalFormatted = formatLoanCurrencyAmount(loan.totalAmount, currencyCode, language)
+    return when {
+        loan.isSettled -> "${strings.settledBadge}: $totalFormatted"
+        loan.paidAmount <= 0.001 || abs(loan.remainingAmount - loan.totalAmount) <= 0.001 -> {
+            "${strings.remainingDueLabel}: $remainingFormatted"
+        }
+        else -> {
+            if (language.isBangla) {
+                "${strings.remainingDueLabel}: $remainingFormatted (মোট $totalFormatted)"
+            } else {
+                "${strings.remainingDueLabel}: $remainingFormatted (Total $totalFormatted)"
+            }
+        }
+    }
 }
 
 internal fun formatLoanCurrencyAmount(

@@ -1,328 +1,700 @@
 package com.example.data.ai
 
 import android.graphics.Bitmap
-import android.util.Base64
-import com.example.BuildConfig
+import android.graphics.Canvas
+import android.graphics.Color as AndroidColor
+import android.os.Build
+import android.util.Log
+import com.example.data.model.AppCurrency
 import com.example.data.model.ExpenseCategory
 import com.example.data.model.GroundingSource
 import com.example.data.model.ReceiptDocumentKind
 import com.example.data.model.ReceiptScanResult
+import com.example.data.model.ReceiptTransferFlow
 import com.example.data.model.SearchGroundingResult
 import com.example.data.model.TransactionType
 import com.example.data.model.VoiceParsedTransaction
 import com.example.data.support.CustomerSupportEngine
-import com.example.data.support.SupportAiReply
 import com.example.data.support.SupportChatMessage
 import com.example.data.support.SupportSender
 import com.example.localization.AppLanguage
+import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.FirebaseAIException
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
-import java.util.concurrent.TimeUnit
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+private const val TAG = "AiScanningService"
+
+data class SupportAiReply(
+    val replyText: String,
+    val needsHumanEscalation: Boolean = false,
+    val suggestedFollowUps: List<String> = emptyList()
+)
 
 data class TtsAudioPayload(
     val audioBytes: ByteArray,
-    val mimeType: String,
-    val spokenScript: String
+    val mimeType: String
 )
 
 /**
- * Direct Gemini REST API service completely decoupled from Firebase AI Logic and Firebase App Check.
+ * Firebase AI Logic service powering Amar Hisab's smart receipt/voucher/screenshot scanner,
+ * voice/text transaction parser, support assistant, and financial Q&A.
  *
- * - Voice Entry and Receipt Scan never require Firebase Auth or Firebase App Check tokens.
- * - When `BuildConfig.GEMINI_API_KEY` is configured via AI Studio Secrets (`.env`), requests go
- *   directly to the Gemini REST API and return structured transaction payloads ready to populate
- *   the app's entry/card state.
- * - When `GEMINI_API_KEY` is blank/unset or the device is offline, calls fail cleanly so
- *   `MainViewModel` seamlessly uses on-device ML Kit OCR (`LocalReceiptTextParser`) and
- *   `LocalVoiceTransactionParser` without any blocking errors.
+ * Uses primary model `gemini-4-hydrogen` (`ThinkingLevel.LOW`) with transient-only failover
+ * to `gemini-3.5-flash-lite` (`ThinkingLevel.MINIMAL`) and streaming collection (`generateContentStream`).
  */
-class GeminiAiService(
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .build()
-) {
+class GeminiAiService {
+
     companion object {
-        private const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
-        private const val MODEL_FLASH = "gemini-2.5-flash"
-        private const val MODEL_TTS = "gemini-2.5-flash-preview-tts"
-        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private const val PRIMARY_MODEL = "gemini-4-hydrogen"
+        private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
+        private const val PRIMARY_TIMEOUT_MS = 25_000L
+        private const val FALLBACK_TIMEOUT_MS = 35_000L
+        private const val MAX_OUTPUT_TOKENS = 4096
+        private const val MAX_IMAGE_DIM = 2048
     }
 
-    private fun resolveApiKey(): String {
-        val key = runCatching { BuildConfig.GEMINI_API_KEY }.getOrDefault("").trim()
-        if (key.isBlank() || key.equals("UNSET", ignoreCase = true) || key.equals("null", ignoreCase = true)) {
-            throw IllegalStateException("GEMINI_API_KEY_UNSET")
+    private val receiptResponseSchema: Schema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "documentKind" to Schema.enumeration(
+                    values = listOf("BANK_TRANSFER_SLIP", "RETAIL_DINING_EXPENSE", "SALE_INCOME_RECEIPT"),
+                    description = "High-level receipt archetype."
+                ),
+                "transferFlow" to Schema.enumeration(
+                    values = listOf(
+                        "BANK_TO_BANK",
+                        "BANK_TO_MFS",
+                        "MFS_TO_MFS",
+                        "MFS_CASH_OUT",
+                        "MFS_CASH_IN",
+                        "MFS_BANGLA_QR",
+                        "MFS_ADD_MONEY",
+                        "MFS_PAY_BILL",
+                        "INTERNATIONAL_REMITTANCE",
+                        "RETAIL_DINING_BILL",
+                        "SALE_INCOME_VOUCHER",
+                        "GENERAL_SLIP"
+                    ),
+                    description = "Specific payment or transfer flow detected on the receipt/slip/screenshot."
+                ),
+                "transactionType" to Schema.enumeration(
+                    values = listOf("EXPENSE", "INCOME", "TRANSFER"),
+                    description = "Accounting direction for the user's ledger."
+                ),
+                "merchantName" to Schema.string("Store, restaurant, bank, MFS, beneficiary, recipient, or buyer/customer name."),
+                "amount" to Schema.double("Final payable/transferred principal total amount in the source currency."),
+                "feeAmount" to Schema.double("Separate fee, charge, commission, or VAT/service fee if listed separately; otherwise 0."),
+                "currencyCode" to Schema.string("ISO-4217 currency code such as BDT, KWD, SAR, AED, QAR, MYR, USD, EUR, GBP, INR."),
+                "destinationCurrencyCode" to Schema.string("Payout currency for international remittance (e.g., BDT), or empty string if domestic."),
+                "destinationAmount" to Schema.double("Payout amount in destination currency for cross-border remittance; otherwise 0."),
+                "exchangeRate" to Schema.double("FX conversion rate printed on remittance slip; otherwise 0."),
+                "sourceCountryCode" to Schema.string("2-letter ISO origin country code for remittance (e.g. KW, SA, US, AE), or empty."),
+                "destinationCountryCode" to Schema.string("2-letter ISO destination country code for remittance (e.g. BD), or empty."),
+                "providerHint" to Schema.string("Source bank, card issuer, MFS wallet, or remittance service (e.g., bKash, Nagad, Rocket, City Bank, DBBL, KFH, Al Rajhi, Wise, Western Union)."),
+                "paymentChannelLabel" to Schema.string("Rail or channel label such as BEFTN, NPSB, RTGS, Bangla QR, Cash Out, Cash In, Send Money, SWIFT, POS Card, or empty."),
+                "accountLast4Hint" to Schema.string("Last 4 digits of source card or account number if visible, else empty."),
+                "sourceAccountHint" to Schema.string("Exact full UNMASKED source account, card, wallet, or mobile number as printed on the slip (never mask visible digits), or empty."),
+                "destinationAccountHint" to Schema.string("Exact full UNMASKED recipient/beneficiary account, card, or MFS mobile number/name (e.g., 'bKash 01992639898'), or empty."),
+                "recipientNameOrNumber" to Schema.string("Full unmasked beneficiary, merchant, MFS number, or buyer/payer name."),
+                "referenceId" to Schema.string("Exact Reference No or TrxID value WITHOUT label prefix, or empty."),
+                "referenceType" to Schema.enumeration(
+                    values = listOf("TRX_ID", "REF", "NONE"),
+                    description = "Use TRX_ID for TrxID/Transaction ID, REF for Reference No/Approval Code, NONE if absent."
+                ),
+                "invoiceOrReceiptNo" to Schema.string("Invoice, Bill, Order, or Receipt number if present, else empty."),
+                "detectedDirectionKeyword" to Schema.string("Exact short action phrase visible on slip (e.g., Cash Out, Bangla QR, Send Money, Bank to bKash, Remittance, Sales Invoice)."),
+                "category" to Schema.enumeration(
+                    values = listOf(
+                        "FOOD_DINING",
+                        "GROCERIES",
+                        "RENT_UTILITIES",
+                        "TRANSPORT",
+                        "SHOPPING",
+                        "HEALTH",
+                        "ENTERTAINMENT",
+                        "SALARY_INCOME",
+                        "TRANSFER",
+                        "OTHER"
+                    ),
+                    description = "Fallback standard category enum."
+                ),
+                "suggestedCategoryLabel" to Schema.string("Best matching category name from the user's provided category list (including custom categories) or empty."),
+                "suggestedSubcategory" to Schema.string("Best matching subcategory name for this transaction, or empty."),
+                "dateLabel" to Schema.string("Printed date and exact time in 'yyyy-MM-dd HH:mm:ss' or 'yyyy-MM-dd HH:mm' format; 'yyyy-MM-dd' if no time; 'Today' if none."),
+                "narrationPurpose" to Schema.string("Concise narration, purpose, remarks, billing period, or deduction note (e.g. '01 Nov - 30 Nov 2026, 10% Govt Ded')."),
+                "purchasedItemsSummary" to Schema.string("Concise comma-separated items bought or sold on retail/restaurant/sales invoices, else empty."),
+                "itemsSummary" to Schema.string("Clean concise combined summary for the note field.")
+            ),
+            optionalProperties = listOf(
+                "feeAmount",
+                "destinationCurrencyCode",
+                "destinationAmount",
+                "exchangeRate",
+                "sourceCountryCode",
+                "destinationCountryCode",
+                "providerHint",
+                "paymentChannelLabel",
+                "accountLast4Hint",
+                "sourceAccountHint",
+                "destinationAccountHint",
+                "recipientNameOrNumber",
+                "referenceId",
+                "referenceType",
+                "invoiceOrReceiptNo",
+                "detectedDirectionKeyword",
+                "suggestedCategoryLabel",
+                "suggestedSubcategory",
+                "narrationPurpose",
+                "purchasedItemsSummary",
+                "itemsSummary"
+            )
+        )
+    }
+
+    private val voiceResponseSchema: Schema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "title" to Schema.string("Short concise transaction title."),
+                "amount" to Schema.double("Numeric transaction amount."),
+                "currencyCode" to Schema.string("ISO currency code such as BDT, KWD, SAR, AED, QAR, MYR, USD, EUR, GBP, INR."),
+                "type" to Schema.enumeration(listOf("EXPENSE", "INCOME", "TRANSFER")),
+                "category" to Schema.enumeration(
+                    listOf(
+                        "FOOD_DINING", "GROCERIES", "RENT_UTILITIES", "TRANSPORT",
+                        "SHOPPING", "HEALTH", "ENTERTAINMENT", "SALARY_INCOME", "TRANSFER", "OTHER"
+                    )
+                ),
+                "accountHint" to Schema.string("Source or primary wallet/bank name, or empty."),
+                "toAccountHint" to Schema.string("Destination wallet/bank name for transfers, or empty."),
+                "note" to Schema.string("Short optional note, or empty.")
+            ),
+            optionalProperties = listOf("accountHint", "toAccountHint", "note")
+        )
+    }
+
+    private val supportResponseSchema: Schema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "replyText" to Schema.string("Helpful, concise, step-by-step response in Bengali."),
+                "needsHumanEscalation" to Schema.boolean("True ONLY if user reports a bug/account issue not solvable via guidance."),
+                "suggestedFollowUps" to Schema.array(
+                    items = Schema.string(),
+                    description = "Up to 2 short suggested follow-up question labels."
+                )
+            ),
+            optionalProperties = listOf("suggestedFollowUps")
+        )
+    }
+
+    private val labelTranslationSchema: Schema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "items" to Schema.array(
+                    items = Schema.obj(
+                        properties = mapOf(
+                            "id" to Schema.string("Exact input item ID."),
+                            "hasClearMeaning" to Schema.boolean("True ONLY when the label has a clear, accurate standard meaning suitable for translation. False for personal names, proper nouns, shop/brand names, or ambiguous slang."),
+                            "en" to Schema.string("Step 1: Concise, natural canonical English meaning (pivot). Empty if hasClearMeaning is false."),
+                            "bn" to Schema.string("Step 2: Concise, natural Bengali (বাংলা) translation derived from the canonical English meaning, with no repeated words. Empty if hasClearMeaning is false."),
+                            "hi" to Schema.string("Step 2: Concise, natural Hindi (हिन्दी) translation derived from the canonical English meaning, with no repeated or duplicated words. Empty if hasClearMeaning is false."),
+                            "ar" to Schema.string("Step 2: Concise, natural Arabic (العربية) translation derived from the canonical English meaning, with no repeated words. Empty if hasClearMeaning is false."),
+                            "ur" to Schema.string("Step 2: Concise, natural Urdu (اردو) translation derived from the canonical English meaning, with no repeated words. Empty if hasClearMeaning is false."),
+                            "extraCode" to Schema.string("Active target language code if requested beyond en/bn/hi/ar/ur."),
+                            "extraLabel" to Schema.string("Concise, natural translation for extraCode derived from the canonical English meaning, with no repeated words. Empty if not requested or hasClearMeaning is false.")
+                        ),
+                        optionalProperties = listOf("en", "bn", "hi", "ar", "ur", "extraCode", "extraLabel")
+                    ),
+                    description = "Resolved label meanings using an English-meaning-first canonical pivot pipeline."
+                )
+            )
+        )
+    }
+
+    private fun buildJsonModel(
+        modelName: String,
+        level: ThinkingLevel,
+        schema: Schema
+    ): GenerativeModel = Firebase.ai.generativeModel(
+        modelName = modelName,
+        generationConfig = generationConfig {
+            temperature = 0.1f
+            maxOutputTokens = MAX_OUTPUT_TOKENS
+            responseMimeType = "application/json"
+            responseSchema = schema
+            thinkingConfig = thinkingConfig {
+                thinkingLevel = level
+            }
         }
-        return key
+    )
+
+    private fun buildTextModel(
+        modelName: String,
+        level: ThinkingLevel
+    ): GenerativeModel = Firebase.ai.generativeModel(
+        modelName = modelName,
+        generationConfig = generationConfig {
+            temperature = 0.2f
+            maxOutputTokens = MAX_OUTPUT_TOKENS
+            thinkingConfig = thinkingConfig {
+                thinkingLevel = level
+            }
+        }
+    )
+
+    private val receiptPrimaryModel: GenerativeModel by lazy {
+        buildJsonModel(PRIMARY_MODEL, ThinkingLevel.LOW, receiptResponseSchema)
+    }
+    private val receiptFallbackModel: GenerativeModel by lazy {
+        buildJsonModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, receiptResponseSchema)
     }
 
-    fun isCloudApiConfigured(): Boolean = runCatching { resolveApiKey().isNotBlank() }.getOrDefault(false)
+    private val voicePrimaryModel: GenerativeModel by lazy {
+        buildJsonModel(PRIMARY_MODEL, ThinkingLevel.LOW, voiceResponseSchema)
+    }
+    private val voiceFallbackModel: GenerativeModel by lazy {
+        buildJsonModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, voiceResponseSchema)
+    }
 
+    private val supportPrimaryModel: GenerativeModel by lazy {
+        buildJsonModel(PRIMARY_MODEL, ThinkingLevel.LOW, supportResponseSchema)
+    }
+    private val supportFallbackModel: GenerativeModel by lazy {
+        buildJsonModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, supportResponseSchema)
+    }
+
+    private val searchPrimaryModel: GenerativeModel by lazy {
+        buildTextModel(PRIMARY_MODEL, ThinkingLevel.LOW)
+    }
+    private val searchFallbackModel: GenerativeModel by lazy {
+        buildTextModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL)
+    }
+
+    private val translationPrimaryModel: GenerativeModel by lazy {
+        buildJsonModel(PRIMARY_MODEL, ThinkingLevel.LOW, labelTranslationSchema)
+    }
+    private val translationFallbackModel: GenerativeModel by lazy {
+        buildJsonModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, labelTranslationSchema)
+    }
+
+    private fun isTransientFailure(e: Throwable): Boolean {
+        if (e is TimeoutCancellationException ||
+            e is RequestTimeoutException ||
+            e is QuotaExceededException
+        ) {
+            return true
+        }
+        val msg = buildString {
+            append(e.message.orEmpty())
+            append(' ')
+            append(e.cause?.message.orEmpty())
+        }.lowercase()
+        // Never failover on App Check / auth / bad request / client errors
+        if (msg.contains("400") || msg.contains("401") || msg.contains("403") ||
+            msg.contains("app check") || msg.contains("appcheck") ||
+            msg.contains("attestation") || msg.contains("invalid_argument") ||
+            msg.contains("permission_denied")
+        ) {
+            return false
+        }
+        if (e is ServerException || e is FirebaseAIException) {
+            return msg.contains("429") || msg.contains("500") || msg.contains("502") ||
+                msg.contains("503") || msg.contains("504") ||
+                msg.contains("unavailable") || msg.contains("overloaded") ||
+                msg.contains("resource_exhausted") || msg.contains("timeout")
+        }
+        return false
+    }
+
+    private suspend fun collectStream(model: GenerativeModel, input: Content): String {
+        val sb = StringBuilder()
+        model.generateContentStream(input).collect { chunk ->
+            chunk.text?.let { sb.append(it) }
+        }
+        return sb.toString().trim()
+    }
+
+    private suspend fun generateWithFailover(
+        primary: GenerativeModel,
+        fallback: GenerativeModel,
+        input: Content
+    ): String {
+        try {
+            return withTimeout(PRIMARY_TIMEOUT_MS) {
+                collectStream(primary, input)
+            }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; switching to fallback model", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isTransientFailure(e)) {
+                throw e
+            }
+            Log.w(TAG, "Transient failure on primary model (${e.javaClass.simpleName}); switching to fallback", e)
+        }
+        return withTimeout(FALLBACK_TIMEOUT_MS) {
+            collectStream(fallback, input)
+        }
+    }
+
+    /**
+     * Multimodal AI receipt/slip/voucher/screenshot analysis via Firebase AI Logic.
+     * Accurately identifies Bank-to-Bank, Bank-to-MFS, MFS-to-MFS (Cash Out, Cash In, Send Money,
+     * Bangla QR, Add Money, Pay Bill), International/Cross-Border Remittance from any country,
+     * Retail/Shopping/Dining bills, and Sales/Income vouchers.
+     */
     suspend fun analyzeReceiptImage(
         bitmap: Bitmap,
         language: AppLanguage,
-        customCategoryHints: List<String> = emptyList()
-    ): ReceiptScanResult {
-        val apiKey = resolveApiKey()
-        val scaledBitmap = scaleBitmapForUpload(bitmap, maxDim = 1440)
-        val jpegBase64 = withContext(Dispatchers.IO) {
-            val baos = ByteArrayOutputStream()
-            scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 85, baos)
-            Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
-        }
+        customCategoryHints: List<String> = emptyList(),
+        availableAccountsSummary: List<String> = emptyList(),
+        allCategoriesSummary: List<String> = emptyList(),
+        defaultCurrencyCode: String = "BDT"
+    ): ReceiptScanResult = withContext(Dispatchers.IO) {
+        val scaledBitmap = scaleBitmapForVision(bitmap)
 
-        val langInstruction = if (language == AppLanguage.BN) {
-            "Respond with merchantName in concise Bangla (or keep English proper store/restaurant/bank/customer names if printed in English). Keep exact printed Narration/Remarks/Period/Deduction phrases (e.g., '01 Nov - 30 Nov 2026, 10% Govt Ded') and purchased/sold item names intact."
+        val customCatBlock = if (customCategoryHints.isNotEmpty()) {
+            "User's custom categories (match these with highest priority when applicable): ${customCategoryHints.joinToString(", ")}"
         } else {
-            "Respond with merchantName and itemsSummary in concise English, keeping exact printed Narration/Remarks/Period/Deduction phrases and purchased/sold item names intact."
+            ""
         }
-        val customCatContext = if (customCategoryHints.isNotEmpty()) {
-            "User custom categories: ${customCategoryHints.take(12).joinToString(", ")}. "
+        val allCategoriesBlock = if (allCategoriesSummary.isNotEmpty()) {
+            "User's active categories & subcategories: ${allCategoriesSummary.take(28).joinToString(" | ")}"
+        } else {
+            ""
+        }
+        val accountsBlock = if (availableAccountsSummary.isNotEmpty()) {
+            "User's saved wallets/banks/cards: ${availableAccountsSummary.take(14).joinToString(", ")}"
         } else {
             ""
         }
 
-        val promptText =
-            "Analyze this financial receipt, restaurant/retail bill, sales invoice, bank transfer slip, or mobile wallet screenshot (bKash, Nagad, Rocket, Upay, Kuwait/GCC/International/Bangladesh banks) in Bangla or English using a 2-step workflow: " +
-                "STEP 1 — Classify documentKind & transactionType: " +
-                "(a) BANK_TRANSFER_SLIP: bank transfer, remittance, mobile banking send/receive, debit advice, govt deduction slip. Set transactionType to TRANSFER (for own-account/fund transfer), INCOME (for Cash In, Received Money, Add Money, Remittance credit, Salary deposit), or EXPENSE (for Send Money, Cash Out, Pay Bill, Deduction, Govt Ded, কর্তন). " +
-                "(b) RETAIL_DINING_EXPENSE: restaurant/cafe bill, grocery/supermarket receipt, pharmacy/retail/shopping POS slip (even if card terminal prints 'SALE'). Always set transactionType to EXPENSE. " +
-                "(c) SALE_INCOME_RECEIPT: business sales invoice, sold-to/customer receipt, payment received from buyer/client, salary slip. Set transactionType to INCOME. " +
-                "STEP 2 — Extract exact fields thoroughly: " +
-                "- amountBdt: EXACT Final Payable / Grand Total amount (preserving decimals like 58.50 or 12.250). NEVER pick intermediate item lines, subtotals, discounts, or change due when a final total exists. " +
-                "- currencyCode: 3-letter code (KWD for KD/KWD, BDT for ৳/Tk/BDT, SAR, EUR, AED, QAR, MYR, GBP, USD, INR). " +
-                "- feeAmount: separate transfer/service fee if shown (0 if none). " +
-                "- merchantName: Store/Restaurant name for retail/dining; Buyer/Customer/Payer name for sales/income; Bank/Merchant/Recipient for bank slips. " +
-                "- sourceAccountHint: source wallet/account/card/number if printed on bank/MFS slip (e.g. 'KFH Salary •••• 4321'). " +
-                "- destinationAccountHint: destination/recipient account/card/mobile number/name if printed on bank/MFS slip. " +
-                "- narrationPurpose: printed Narration / Remarks / Purpose / Period / Deduction text (e.g. '01 Nov - 30 Nov 2026, 10% Govt Ded', 'Eid Gift', 'Donation'). " +
-                "- invoiceOrReceiptNo: receipt/bill/invoice number for retail or sales receipts (e.g. 'Bill #402', 'Invoice #INV-8841'). " +
-                "- purchasedItemsSummary: concise comma-separated summary of purchased or sold items (e.g. '2x Kacchi Biryani, 2x Borhani'). " +
-                "- providerName: bank or wallet provider (bKash, Nagad, Rocket, KFH, NBK, DBBL, Trust Bank, City Bank, Al Rajhi, etc.). " +
-                "- accountLast4: last 4 digits of card/account if visible. " +
-                "- referenceId & referenceType: exact TrxID (referenceType='TRX_ID') or Reference No (referenceType='REF'). NEVER leave blank when printed and NEVER force TrxID on a Reference No. " +
-                "- dateLabel: exact printed date AND time (YYYY-MM-DD HH:mm:ss or YYYY-MM-DD HH:mm when time is printed, preserving 24h hours like 14:23:56; YYYY-MM-DD only when no time exists). " +
-                "- itemsSummary: concise combined summary including narrationPurpose or purchasedItemsSummary. " +
-                customCatContext +
-                "Return ONLY valid JSON with keys: documentKind (BANK_TRANSFER_SLIP|RETAIL_DINING_EXPENSE|SALE_INCOME_RECEIPT), transactionType (EXPENSE|INCOME|TRANSFER), merchantName, amountBdt (number), feeAmount (number), currencyCode, detectedActionKeyword, providerName, accountLast4, sourceAccountHint, destinationAccountHint, narrationPurpose, invoiceOrReceiptNo, purchasedItemsSummary, referenceId, referenceType (TRX_ID or REF), category (FOOD_DINING|GROCERIES|RENT_UTILITIES|TRANSPORT|SHOPPING|HEALTH|ENTERTAINMENT|SALARY_INCOME|TRANSFER|OTHER), dateLabel, itemsSummary. " +
-                langInstruction
+        val prompt = """
+            You are an expert multilingual financial document, receipt, bank/MFS transfer slip, remittance voucher, and screenshot analyzer.
+            Read EVERY visible detail in the image (English, Bangla, Arabic, or mixed text, printed receipts, POS slips, mobile banking screenshots, bank app screenshots, QR receipts, exchange house remittance receipts, or sales invoices).
 
-        val body = JSONObject().apply {
-            put(
-                "contents",
-                JSONArray().put(
-                    JSONObject().apply {
-                        put(
-                            "parts",
-                            JSONArray()
-                                .put(
-                                    JSONObject().apply {
-                                        put(
-                                            "inline_data",
-                                            JSONObject().apply {
-                                                put("mime_type", "image/jpeg")
-                                                put("data", jpegBase64)
-                                            }
-                                        )
-                                    }
-                                )
-                                .put(JSONObject().apply { put("text", promptText) })
-                        )
-                    }
-                )
-            )
-            put(
-                "generationConfig",
-                JSONObject().apply {
-                    put("responseMimeType", "application/json")
-                    put("temperature", 0.1)
-                }
+            $accountsBlock
+            $customCatBlock
+            $allCategoriesBlock
+            Default user currency if none printed: $defaultCurrencyCode.
+
+            STEP 1 — CLASSIFY EXACT FLOW (`transferFlow`), ARCHETYPE (`documentKind`), AND DIRECTION (`transactionType`):
+            - `BANK_TO_BANK`: Interbank or own-bank transfer (BEFTN, NPSB, RTGS, EFT, SWIFT domestic, bank-to-bank wire/account transfer, credit card bill from bank, govt deduction bank debit advice). `documentKind` = BANK_TRANSFER_SLIP.
+            - `BANK_TO_MFS`: Transfer from any bank app/card to bKash, Nagad, Rocket, Upay, Tap, OK Wallet, mCash, etc., or MFS Add Money from Bank/Card. `documentKind` = BANK_TRANSFER_SLIP.
+            - `MFS_TO_MFS`: Send Money / wallet-to-wallet transfer between MFS accounts (bKash, Nagad, Rocket, Upay, Binimoy, etc.). `documentKind` = BANK_TRANSFER_SLIP.
+            - `MFS_CASH_OUT`: bKash/Nagad/Rocket/Upay Cash Out (Agent or ATM). `transactionType` = EXPENSE (or TRANSFER if clearly own cash withdrawal), `documentKind` = BANK_TRANSFER_SLIP.
+            - `MFS_CASH_IN`: bKash/Nagad/Rocket/Upay Cash In / Received Money. `transactionType` = INCOME, `documentKind` = BANK_TRANSFER_SLIP.
+            - `MFS_BANGLA_QR`: Bangla QR / Merchant QR payment via MFS or Bank app. `transactionType` = EXPENSE, `documentKind` = BANK_TRANSFER_SLIP.
+            - `MFS_ADD_MONEY`: Add Money into MFS wallet. `transactionType` = INCOME (or TRANSFER if both user bank & MFS are in user's wallets), `documentKind` = BANK_TRANSFER_SLIP.
+            - `MFS_PAY_BILL`: Utility bill payment (DESCO, DPDC, WASA, Titas, internet, mobile recharge) via MFS/Bank. `transactionType` = EXPENSE, `documentKind` = BANK_TRANSFER_SLIP.
+            - `INTERNATIONAL_REMITTANCE`: Cross-border / international money transfer from ANY country (e.g., Kuwait KWD, Saudi SAR, UAE AED, Qatar QAR, Malaysia MYR, USA USD, UK GBP, Europe EUR, Singapore SGD, etc., via Al Muzaini, Al Ansari, Western Union, MoneyGram, Wise, Remitly, TapTap Send, stc pay, KFH, NBK, Al Rajhi, ENBD, BEC, NEC, SWIFT, etc.). Extract source currency & principal `amount`, `feeAmount`, `destinationCurrencyCode`, `destinationAmount`, `exchangeRate`, `sourceCountryCode`, `destinationCountryCode`. `documentKind` = BANK_TRANSFER_SLIP.
+            - `RETAIL_DINING_BILL`: Restaurant, cafe, supermarket, grocery, pharmacy, retail shop, POS card receipt. `transactionType` = EXPENSE, `documentKind` = RETAIL_DINING_EXPENSE.
+            - `SALE_INCOME_VOUCHER`: Sales invoice issued to a buyer/customer ("Sold To", "Buyer", "Payment Received", "বিক্রয় রসিদ", salary slip, payslip, freelance invoice paid). `transactionType` = INCOME, `documentKind` = SALE_INCOME_RECEIPT.
+            - If BOTH source account AND destination account clearly match two DIFFERENT accounts from the user's saved wallets/banks list above (own-account transfer), set `transactionType` = TRANSFER.
+
+            STEP 2 — ACCURATE CURRENCY & TOTAL CALCULATION:
+            - Extract the FINAL PAYABLE / TRANSFERRED PRINCIPAL `amount` in `currencyCode` (NEVER subtotal, discount, tendered cash, change due, or remaining account balance).
+            - If a separate charge/fee/commission is printed (e.g. bKash Cash Out charge ৳18.50, remittance fee KD 1.500), put principal in `amount` and fee in `feeAmount` (do NOT double-count fee inside `amount`). If only one grand total is printed with tax/VAT already included, put that grand total in `amount` and `0` in `feeAmount`.
+            - Detect exact ISO currency code (`KWD` for KD/د.ك, `BDT` for ৳/Tk/Taka, `SAR` for SR/ر.س, `AED` for Dhs/د.إ, `QAR`, `MYR` for RM, `USD`, `EUR`, `GBP`, `INR`, etc.).
+
+            STEP 3 — COMPLETE FIELD EXTRACTION & CATEGORY/SUBCATEGORY MATCHING:
+            - Extract `providerHint` (source bank/MFS/exchange name), `paymentChannelLabel` (e.g., BEFTN, NPSB, Bangla QR, Cash Out, Send Money, Bank to bKash, SWIFT, POS), `accountLast4Hint`, `sourceAccountHint`, `destinationAccountHint`, and `recipientNameOrNumber`. Always preserve the FULL UNMASKED source/destination account or MFS mobile number exactly as printed (e.g. `bKash 01992639898` or full A/C number; never hide visible digits with stars).
+            - Extract `referenceId` WITHOUT prefix ("OWS100139031117", "BKA9X42Q1M") and set `referenceType` strictly to `REF` (for Reference No / Ref / Approval Code) or `TRX_ID` (for TrxID / Transaction ID) or `NONE`.
+            - Extract exact printed date & time into `dateLabel` (converting 12h or 24h cleanly into `yyyy-MM-dd HH:mm:ss` or `yyyy-MM-dd HH:mm`; preserve exact hour & minute).
+            - Extract `narrationPurpose` (e.g., gift, family support, "01 Nov - 30 Nov 2026, 10% Govt Ded", electricity bill month) and `purchasedItemsSummary` (for retail/dining/sales bills).
+            - Pick `suggestedCategoryLabel` and `suggestedSubcategory` from the user's active categories/custom categories whenever there is a semantic match (e.g., "Govt Ded" -> "সরকারি কর্তন।", restaurant -> Food & Dining / Restaurant, remittance -> Family & Remittance / Home Remittance).
+            - Output text fields cleanly in ${if (language == AppLanguage.BN) "Bangla where natural while preserving printed English names, Ref/TrxID, and numbers verbatim" else "English while preserving printed names, Ref/TrxID, and numbers verbatim"}.
+        """.trimIndent()
+
+        val input = content {
+            image(scaledBitmap)
+            text(prompt)
+        }
+
+        val rawJson = generateWithFailover(
+            primary = receiptPrimaryModel,
+            fallback = receiptFallbackModel,
+            input = input
+        )
+        if (rawJson.isBlank()) {
+            throw IllegalStateException("AI scanning returned an empty response.")
+        }
+
+        parseReceiptJson(rawJson, defaultCurrencyCode)
+    }
+
+    private fun parseReceiptJson(rawJson: String, defaultCurrencyCode: String): ReceiptScanResult {
+        val json = JSONObject(extractJsonObject(rawJson))
+
+        val amount = optFlexibleDouble(json, "amount")
+        val feeAmount = optFlexibleDouble(json, "feeAmount")
+        val currencyCode = ReceiptVoucherMatcher.normalizeCurrencyCode(
+            json.optString("currencyCode"),
+            defaultCurrencyCode
+        )
+        val destinationCurrencyRaw = json.optString("destinationCurrencyCode").trim()
+        val destinationCurrencyCode = if (destinationCurrencyRaw.isNotBlank()) {
+            ReceiptVoucherMatcher.normalizeCurrencyCode(destinationCurrencyRaw, "BDT")
+        } else {
+            ""
+        }
+        val destinationAmount = optFlexibleDouble(json, "destinationAmount")
+        val exchangeRate = optFlexibleDouble(json, "exchangeRate")
+        val sourceCountryCode = json.optString("sourceCountryCode").trim().uppercase().take(3)
+        val destinationCountryCode = json.optString("destinationCountryCode").trim().uppercase().take(3)
+
+        val providerHintRaw = json.optString("providerHint").trim()
+        val destinationAccountHintRaw = json.optString("destinationAccountHint").trim()
+        val recipientNameOrNumberRaw = json.optString("recipientNameOrNumber").trim()
+        val merchant = json.optString("merchantName").trim()
+            .ifBlank { recipientNameOrNumberRaw }
+            .ifBlank { destinationAccountHintRaw }
+            .ifBlank { providerHintRaw }
+            .ifBlank { "Receipt" }
+
+        val providerHint = json.optString("providerHint").trim()
+        val paymentChannelLabel = json.optString("paymentChannelLabel").trim()
+        val accountLast4Hint = json.optString("accountLast4Hint").trim()
+        val sourceAccountHint = json.optString("sourceAccountHint").trim()
+        val destinationAccountHint = json.optString("destinationAccountHint").trim()
+        val recipientNameOrNumber = json.optString("recipientNameOrNumber").trim()
+            .ifBlank { destinationAccountHint }
+        val narrationPurpose = json.optString("narrationPurpose").trim()
+        val invoiceOrReceiptNo = json.optString("invoiceOrReceiptNo").trim()
+        val purchasedItemsSummary = json.optString("purchasedItemsSummary").trim()
+        val detectedKeyword = json.optString("detectedDirectionKeyword").trim()
+        val suggestedCategoryLabel = json.optString("suggestedCategoryLabel").trim()
+        val suggestedSubcategory = json.optString("suggestedSubcategory").trim()
+        val itemsSummaryRaw = json.optString("itemsSummary").trim()
+        val modelTypeRaw = json.optString("transactionType").trim()
+        val modelKindRaw = json.optString("documentKind").trim()
+        val modelFlowRaw = json.optString("transferFlow").trim()
+
+        val rawRefId = ReceiptVoucherMatcher.stripReferencePrefix(json.optString("referenceId").trim())
+        val rawRefType = json.optString("referenceType").trim().takeUnless { it.equals("NONE", ignoreCase = true) }.orEmpty()
+        val fallbackExtractedRef = if (rawRefId.isBlank()) {
+            ReceiptVoucherMatcher.extractReferenceInfo("$itemsSummaryRaw $narrationPurpose $merchant")
+        } else {
+            null
+        }
+        val effectiveRefId = rawRefId.ifBlank { fallbackExtractedRef?.id.orEmpty() }
+        val resolvedRefKind = ReceiptVoucherMatcher.resolveReferenceKind(
+            referenceId = effectiveRefId,
+            explicitType = rawRefType.ifBlank { fallbackExtractedRef?.kind?.name.orEmpty() },
+            providerHint = providerHint,
+            contextText = "$itemsSummaryRaw $narrationPurpose $paymentChannelLabel"
+        )
+        val effectiveRefType = if (effectiveRefId.isNotBlank()) resolvedRefKind.name else ""
+
+        val txType = if (modelTypeRaw.equals("TRANSFER", ignoreCase = true)) {
+            TransactionType.TRANSFER
+        } else {
+            ReceiptVoucherMatcher.classifyTransactionDirection(
+                detectedKeyword = "$detectedKeyword $paymentChannelLabel",
+                merchantName = merchant,
+                itemsSummary = "$itemsSummaryRaw $narrationPurpose $purchasedItemsSummary $invoiceOrReceiptNo",
+                modelTypeRaw = modelTypeRaw
             )
         }
 
-        val responseJson = postGenerateContent(MODEL_FLASH, apiKey, body, timeoutMs = 45_000L)
-        val rawText = extractFirstText(responseJson)
-            ?: throw IllegalStateException("Gemini Vision returned an empty response.")
-        val json = parseLenientJsonObject(rawText)
-
-        val merchant = json.optString("merchantName", "Receipt Transaction").ifBlank { "Receipt Transaction" }
-        val amount = json.optDouble("amountBdt", 0.0).let { if (it.isNaN()) 0.0 else it.coerceAtLeast(0.0) }
-        val fee = json.optDouble("feeAmount", 0.0).let { if (it.isNaN()) 0.0 else it.coerceAtLeast(0.0) }
-        val rawCurrency = json.optString("currencyCode", "BDT")
-        val normalizedCurrency = ReceiptVoucherMatcher.normalizeCurrencyCode(rawCurrency)
-        val detectedKeyword = json.optString("detectedActionKeyword", "").trim()
-        val providerHint = json.optString("providerName", "").trim()
-        val last4Hint = json.optString("accountLast4", "").trim()
-        val sourceAccountHint = json.optString("sourceAccountHint", "").trim()
-        val destinationAccountHint = json.optString("destinationAccountHint", "").trim()
-        val narrationPurpose = json.optString("narrationPurpose", "").trim()
-        val invoiceOrReceiptNo = json.optString("invoiceOrReceiptNo", "").trim()
-        val purchasedItemsSummary = json.optString("purchasedItemsSummary", "").trim()
-        val referenceId = ReceiptVoucherMatcher.stripReferencePrefix(json.optString("referenceId", "").trim())
-        val rawReferenceType = json.optString("referenceType", "").trim()
-        val rawSummary = json.optString("itemsSummary", "").trim()
-        val resolvedRefKind = ReceiptVoucherMatcher.resolveReferenceKind(
-            referenceId = referenceId,
-            explicitType = rawReferenceType,
-            providerHint = providerHint,
-            contextText = "$rawSummary $narrationPurpose"
-        )
-        val dateLabel = json.optString("dateLabel", "Today").ifBlank { "Today" }
-
-        val txType = ReceiptVoucherMatcher.classifyTransactionDirection(
-            detectedKeyword = detectedKeyword,
-            merchantName = merchant,
-            itemsSummary = "$rawSummary $narrationPurpose $purchasedItemsSummary",
-            modelTypeRaw = json.optString("transactionType", "EXPENSE")
-        )
         val documentKind = ReceiptVoucherMatcher.classifyReceiptDocumentKind(
-            rawText = "$merchant $rawSummary $narrationPurpose $purchasedItemsSummary $detectedKeyword $invoiceOrReceiptNo",
+            rawText = "$merchant $itemsSummaryRaw $narrationPurpose $purchasedItemsSummary $detectedKeyword $paymentChannelLabel $invoiceOrReceiptNo",
             transactionType = txType,
             providerHint = providerHint,
-            referenceId = referenceId,
+            referenceId = effectiveRefId,
             sourceAccountHint = sourceAccountHint,
             destinationAccountHint = destinationAccountHint,
-            modelKindRaw = json.optString("documentKind", "")
+            modelKindRaw = modelKindRaw
         )
 
-        val combinedSummary = buildString {
-            if (invoiceOrReceiptNo.isNotBlank() && !rawSummary.contains(invoiceOrReceiptNo, ignoreCase = true)) {
-                append(invoiceOrReceiptNo)
-            }
-            if (narrationPurpose.isNotBlank() && !rawSummary.contains(narrationPurpose, ignoreCase = true)) {
-                if (isNotEmpty()) append(" • ")
-                append(narrationPurpose)
-            }
-            if (rawSummary.isNotBlank()) {
-                if (isNotEmpty()) append(" • ")
-                append(rawSummary)
-            } else if (purchasedItemsSummary.isNotBlank()) {
-                if (isNotEmpty()) append(" • ")
-                append(purchasedItemsSummary)
-            }
+        val transferFlow = ReceiptVoucherMatcher.classifyTransferFlow(
+            rawText = "$merchant $itemsSummaryRaw $narrationPurpose $detectedKeyword $paymentChannelLabel $invoiceOrReceiptNo",
+            documentKind = documentKind,
+            transactionType = txType,
+            providerHint = providerHint,
+            sourceAccountHint = sourceAccountHint,
+            destinationAccountHint = destinationAccountHint.ifBlank { recipientNameOrNumber },
+            sourceCurrencyCode = currencyCode,
+            destinationCurrencyCode = destinationCurrencyCode,
+            exchangeRate = exchangeRate,
+            modelFlowRaw = modelFlowRaw
+        )
+
+        val finalDocumentKind = if (transferFlow.isBankOrTransferSlip) {
+            ReceiptDocumentKind.BANK_TRANSFER_SLIP
+        } else {
+            documentKind
         }
 
         val catName = json.optString("category", "OTHER")
-        val parsedCategory = runCatching { ExpenseCategory.valueOf(catName) }
-            .getOrDefault(
-                when (txType) {
-                    TransactionType.INCOME -> ExpenseCategory.SALARY_INCOME
-                    TransactionType.TRANSFER -> ExpenseCategory.TRANSFER
-                    TransactionType.EXPENSE -> ExpenseCategory.OTHER
-                }
-            )
-        val finalCategory = if (txType == TransactionType.INCOME && parsedCategory == ExpenseCategory.OTHER) {
-            ExpenseCategory.SALARY_INCOME
-        } else {
-            parsedCategory
+        val fallbackCategory = when (txType) {
+            TransactionType.INCOME -> ExpenseCategory.SALARY_INCOME
+            TransactionType.TRANSFER -> ExpenseCategory.TRANSFER
+            TransactionType.EXPENSE -> ExpenseCategory.OTHER
         }
-        val parsedTimestamp = ReceiptVoucherMatcher.parseReceiptTimestamp(dateLabel)
+        val category = runCatching { ExpenseCategory.valueOf(catName) }.getOrDefault(fallbackCategory)
+
+        val dateLabel = json.optString("dateLabel", "Today").ifBlank { "Today" }
+        val timestampMillis = ReceiptVoucherMatcher.parseReceiptTimestamp(dateLabel)
+
+        val enrichedSummary = buildString {
+            if (effectiveRefId.isNotBlank()) {
+                val tag = ReceiptVoucherMatcher.formatReferenceTag(effectiveRefId, resolvedRefKind)
+                if (tag.isNotBlank() && !itemsSummaryRaw.contains(effectiveRefId, ignoreCase = true)) {
+                    append(tag)
+                }
+            }
+            if (invoiceOrReceiptNo.isNotBlank() &&
+                !contains(invoiceOrReceiptNo, ignoreCase = true) &&
+                !itemsSummaryRaw.contains(invoiceOrReceiptNo, ignoreCase = true)
+            ) {
+                if (isNotEmpty()) append(" • ")
+                append(invoiceOrReceiptNo)
+            }
+            if (narrationPurpose.isNotBlank() &&
+                !contains(narrationPurpose, ignoreCase = true) &&
+                !itemsSummaryRaw.contains(narrationPurpose, ignoreCase = true)
+            ) {
+                if (isNotEmpty()) append(" • ")
+                append(narrationPurpose)
+            }
+            if (itemsSummaryRaw.isNotBlank()) {
+                if (isNotEmpty()) append(" • ")
+                append(itemsSummaryRaw)
+            } else if (purchasedItemsSummary.isNotBlank() &&
+                !contains(purchasedItemsSummary, ignoreCase = true)
+            ) {
+                if (isNotEmpty()) append(" • ")
+                append(purchasedItemsSummary)
+            }
+            if (destinationCurrencyCode.isNotBlank() && destinationAmount > 0.0 &&
+                !contains(destinationCurrencyCode, ignoreCase = true)
+            ) {
+                if (isNotEmpty()) append(" • ")
+                append("$destinationCurrencyCode ${"%.2f".format(destinationAmount)}")
+                if (exchangeRate > 0.0) {
+                    append(" (@${"%.2f".format(exchangeRate)})")
+                }
+            }
+        }
 
         return ReceiptScanResult(
             merchantName = merchant,
             amountBdt = amount,
-            category = finalCategory,
+            category = category,
             dateLabel = dateLabel,
-            itemsSummary = combinedSummary,
+            itemsSummary = enrichedSummary,
             transactionType = txType,
-            feeAmount = fee,
-            currencyCode = normalizedCurrency,
+            feeAmount = feeAmount,
+            currencyCode = currencyCode,
             providerHint = providerHint,
-            accountLast4Hint = last4Hint,
-            referenceId = referenceId,
-            referenceType = if (referenceId.isNotBlank()) resolvedRefKind.name else "",
-            timestampMillis = parsedTimestamp,
-            detectedDirectionKeyword = detectedKeyword,
-            documentKind = documentKind,
+            accountLast4Hint = accountLast4Hint,
+            referenceId = effectiveRefId,
+            referenceType = effectiveRefType,
+            timestampMillis = timestampMillis,
+            detectedDirectionKeyword = detectedKeyword.ifBlank { paymentChannelLabel },
+            isLocalFallback = false,
+            managedCategoryLabel = suggestedCategoryLabel,
+            documentKind = finalDocumentKind,
             sourceAccountHint = sourceAccountHint,
-            destinationAccountHint = destinationAccountHint,
+            destinationAccountHint = destinationAccountHint.ifBlank { recipientNameOrNumber },
             narrationPurpose = narrationPurpose,
             invoiceOrReceiptNo = invoiceOrReceiptNo,
-            purchasedItemsSummary = purchasedItemsSummary
+            purchasedItemsSummary = purchasedItemsSummary,
+            transferFlow = transferFlow,
+            suggestedSubcategory = suggestedSubcategory,
+            sourceCountryCode = sourceCountryCode,
+            destinationCountryCode = destinationCountryCode,
+            destinationCurrencyCode = destinationCurrencyCode,
+            destinationAmount = destinationAmount,
+            exchangeRate = exchangeRate,
+            recipientNameOrNumber = recipientNameOrNumber,
+            paymentChannelLabel = paymentChannelLabel
         )
     }
 
+    /**
+     * Parses a spoken or typed Bangla/English/Banglish transaction utterance via Firebase AI Logic.
+     */
     suspend fun parseVoiceOrTextEntry(
         utterance: String,
         language: AppLanguage,
         availableAccountNames: List<String> = emptyList(),
         defaultCurrencyCode: String = "BDT"
-    ): VoiceParsedTransaction {
-        val apiKey = resolveApiKey()
+    ): VoiceParsedTransaction = withContext(Dispatchers.IO) {
         val accountsContext = if (availableAccountNames.isNotEmpty()) {
-            "User's existing accounts/cards: ${availableAccountNames.joinToString(", ")}. Match accountHint (source) and toAccountHint (destination for transfers) to these names when possible. "
+            "User's existing wallets/banks: ${availableAccountNames.joinToString(", ")}."
         } else {
             ""
         }
+        val prompt = """
+            You are a personal finance transaction parser for Bangladeshi & expat users (Bangla, English, and Banglish).
+            Parse this transaction utterance: "$utterance"
+            $accountsContext
+            Default currency if none stated: $defaultCurrencyCode.
 
-        val prompt =
-            "Parse this personal finance voice/text instruction (Bangla, English, or Banglish) into structured transaction JSON. " +
-                accountsContext +
-                "Default currency if none stated: $defaultCurrencyCode. " +
-                "Rules: " +
-                "(1) INCOME: Classify incoming money phrases ('ঢুকেছে', 'পেয়েছি', 'জমা হয়েছে', 'received', 'credited', 'income', 'salary', 'cash in', 'deposit') as INCOME (never EXPENSE). " +
-                "(2) TRANSFER: Detect TRANSFER for phrases like 'থেকে ... তে পাঠিয়েছি', 'পাঠিয়েছি', 'transfer', 'sent to' including cross-border remittances (e.g., 'আমি কুয়েত থেকে বাংলাদেশের ডাচ বাংলা একাউন্টে ৫০০ দিনার পাঠিয়েছি' => type=TRANSFER, currencyCode=KWD, amountBdt=500, accountHint=Kuwait/KWD account, toAccountHint=Dutch-Bangla Bank). " +
-                "(3) CURRENCY: Map 'দিনার'/'dinar'/'KD'/'KWD' to KWD, 'টাকা'/'tk'/'BDT' to BDT, 'রিয়াল'/'SAR' to SAR, 'দিরহাম'/'AED' to AED. " +
-                "(4) CATEGORY: Use FOOD_DINING for meals, eating out, lunch, dinner, breakfast, snacks, biryani, restaurant, cafe, or food items; reserve GROCERIES strictly for groceries/raw market shopping ('বাজার', 'কাঁচাবাজার', 'গ্রোসারি', 'groceries', 'supermarket'). " +
-                "Return ONLY valid JSON with keys: title, amountBdt (number), currencyCode (3-letter code like BDT/KWD/SAR/USD/EUR), type (EXPENSE|INCOME|TRANSFER), category (FOOD_DINING|GROCERIES|RENT_UTILITIES|TRANSPORT|SHOPPING|HEALTH|ENTERTAINMENT|SALARY_INCOME|TRANSFER|OTHER), accountHint, toAccountHint, note. " +
-                "Language preference: ${language.name}. Input: \"$utterance\""
+            Rules:
+            - Transfer phrases ("ট্রান্সফার", "পাঠিয়েছি", "সরালাম", "from X to Y", "X থেকে Y তে") => type = TRANSFER, accountHint = source wallet, toAccountHint = destination wallet.
+            - Income phrases ("বেতন", "পেয়েছি", "ঢুকেছে", "আয়", "ক্যাশ ইন", "salary", "received", "bonus", "refund") => type = INCOME.
+            - Expense phrases ("খরচ", "কিনেছি", "দিয়েছি", "খেয়েছি", "বিল", "spent", "paid", "bought", "cash out") => type = EXPENSE.
+            - Detect ISO currencyCode (BDT, KWD, SAR, AED, QAR, MYR, USD, EUR, GBP, INR).
+            - Keep title short and natural in ${if (language == AppLanguage.BN) "Bangla" else "English"}.
+        """.trimIndent()
 
-        val body = JSONObject().apply {
-            put(
-                "contents",
-                JSONArray().put(
-                    JSONObject().apply {
-                        put("parts", JSONArray().put(JSONObject().apply { put("text", prompt) }))
-                    }
-                )
-            )
-            put(
-                "generationConfig",
-                JSONObject().apply {
-                    put("responseMimeType", "application/json")
-                    put("temperature", 0.1)
-                }
-            )
+        val rawJson = generateWithFailover(
+            primary = voicePrimaryModel,
+            fallback = voiceFallbackModel,
+            input = content { text(prompt) }
+        )
+        if (rawJson.isBlank()) {
+            throw IllegalStateException("AI voice parser returned an empty response.")
         }
 
-        val responseJson = postGenerateContent(MODEL_FLASH, apiKey, body, timeoutMs = 30_000L)
-        val rawText = extractFirstText(responseJson)
-            ?: throw IllegalStateException("Voice parser returned an empty response.")
-        val json = parseLenientJsonObject(rawText)
-
-        val title = json.optString("title", utterance.take(36)).ifBlank { "Quick Entry" }
-        val amount = json.optDouble("amountBdt", 0.0).let { if (it.isNaN()) 0.0 else it.coerceAtLeast(0.0) }
-        val type = when (json.optString("type").trim().uppercase()) {
-            "INCOME" -> TransactionType.INCOME
-            "TRANSFER" -> TransactionType.TRANSFER
-            else -> TransactionType.EXPENSE
-        }
-        val rawCurrency = json.optString("currencyCode", defaultCurrencyCode)
-        val currencyCode = ReceiptVoucherMatcher.normalizeCurrencyCode(rawCurrency, defaultCurrencyCode)
+        val json = JSONObject(extractJsonObject(rawJson))
+        val title = json.optString("title", utterance.take(40)).ifBlank { utterance.take(40) }
+        val amount = json.optDouble("amount", 0.0).coerceAtLeast(0.0)
+        val currencyCode = ReceiptVoucherMatcher.normalizeCurrencyCode(
+            json.optString("currencyCode"),
+            defaultCurrencyCode
+        )
+        val type = runCatching {
+            TransactionType.valueOf(json.optString("type", "EXPENSE"))
+        }.getOrDefault(TransactionType.EXPENSE)
         val category = runCatching {
             ExpenseCategory.valueOf(json.optString("category", "OTHER"))
         }.getOrDefault(
             when (type) {
-                TransactionType.TRANSFER -> ExpenseCategory.TRANSFER
                 TransactionType.INCOME -> ExpenseCategory.SALARY_INCOME
+                TransactionType.TRANSFER -> ExpenseCategory.TRANSFER
                 TransactionType.EXPENSE -> ExpenseCategory.OTHER
             }
         )
-        val accountHint = json.optString("accountHint", "").trim()
-        val toAccountHint = json.optString("toAccountHint", "").trim()
-        val note = json.optString("note", "").trim()
+        val accountHint = json.optString("accountHint", "")
+        val toAccountHint = json.optString("toAccountHint", "")
+        val note = json.optString("note", "")
 
-        return VoiceParsedTransaction(
+        VoiceParsedTransaction(
             title = title,
             amountBdt = amount,
             type = type,
@@ -335,282 +707,270 @@ class GeminiAiService(
         )
     }
 
-    suspend fun askFinancialSearch(
-        query: String,
-        language: AppLanguage
-    ): SearchGroundingResult {
-        val apiKey = resolveApiKey()
-        val langPrompt = if (language == AppLanguage.BN) {
-            "Answer clearly and concisely in Bengali (বাংলা) with practical numbers for Bangladesh (BDT). "
-        } else {
-            "Answer clearly and concisely in English with practical figures for Bangladesh (BDT). "
-        }
-
-        val body = JSONObject().apply {
-            put(
-                "contents",
-                JSONArray().put(
-                    JSONObject().apply {
-                        put(
-                            "parts",
-                            JSONArray().put(
-                                JSONObject().apply {
-                                    put("text", "$langPrompt Use up-to-date Google Search data to answer: $query")
-                                }
-                            )
-                        )
-                    }
-                )
-            )
-            put("tools", JSONArray().put(JSONObject().apply { put("google_search", JSONObject()) }))
-        }
-
-        val responseJson = postGenerateContent(MODEL_FLASH, apiKey, body, timeoutMs = 45_000L)
-        val answerText = extractFirstText(responseJson)
-            ?: throw IllegalStateException("Search-grounded model returned an empty response.")
-
-        val candidate = responseJson.optJSONArray("candidates")?.optJSONObject(0)
-        val metadata = candidate?.optJSONObject("groundingMetadata")
-        val queriesArray = metadata?.optJSONArray("webSearchQueries")
-        val searchQueries = buildList {
-            if (queriesArray != null) {
-                for (i in 0 until queriesArray.length()) {
-                    val q = queriesArray.optString(i, "").trim()
-                    if (q.isNotBlank()) add(q)
-                }
-            }
-        }
-        val chunksArray = metadata?.optJSONArray("groundingChunks")
-        val sources = buildList {
-            if (chunksArray != null) {
-                for (i in 0 until chunksArray.length()) {
-                    val web = chunksArray.optJSONObject(i)?.optJSONObject("web")
-                    val uri = web?.optString("uri", "").orEmpty().trim()
-                    if (uri.isNotBlank()) {
-                        val title = web?.optString("title", "").orEmpty().ifBlank { uri }
-                        add(GroundingSource(title = title, uri = uri))
-                    }
-                }
-            }
-        }.distinctBy { it.uri }
-
-        return SearchGroundingResult(
-            answer = answerText,
-            searchQueries = searchQueries,
-            sources = sources
-        )
-    }
-
-    suspend fun generateBriefingTts(
-        spokenScript: String
-    ): TtsAudioPayload {
-        val apiKey = resolveApiKey()
-        val body = JSONObject().apply {
-            put(
-                "contents",
-                JSONArray().put(
-                    JSONObject().apply {
-                        put(
-                            "parts",
-                            JSONArray().put(
-                                JSONObject().apply {
-                                    put("text", "Read the following personal finance briefing naturally and warmly:\n$spokenScript")
-                                }
-                            )
-                        )
-                    }
-                )
-            )
-            put(
-                "generationConfig",
-                JSONObject().apply {
-                    put("responseModalities", JSONArray().put("AUDIO"))
-                    put(
-                        "speechConfig",
-                        JSONObject().apply {
-                            put(
-                                "voiceConfig",
-                                JSONObject().apply {
-                                    put(
-                                        "prebuiltVoiceConfig",
-                                        JSONObject().apply { put("voiceName", "Kore") }
-                                    )
-                                }
-                            )
-                        }
-                    )
-                }
-            )
-        }
-
-        val responseJson = postGenerateContent(MODEL_TTS, apiKey, body, timeoutMs = 45_000L)
-        val parts = responseJson.optJSONArray("candidates")
-            ?.optJSONObject(0)
-            ?.optJSONObject("content")
-            ?.optJSONArray("parts")
-
-        if (parts != null) {
-            for (i in 0 until parts.length()) {
-                val inlineData = parts.optJSONObject(i)?.optJSONObject("inlineData")
-                    ?: parts.optJSONObject(i)?.optJSONObject("inline_data")
-                val mime = inlineData?.optString("mimeType", "").orEmpty()
-                    .ifBlank { inlineData?.optString("mime_type", "").orEmpty() }
-                val b64 = inlineData?.optString("data", "").orEmpty()
-                if (mime.startsWith("audio/") && b64.isNotBlank()) {
-                    val bytes = Base64.decode(b64, Base64.DEFAULT)
-                    return TtsAudioPayload(
-                        audioBytes = bytes,
-                        mimeType = mime,
-                        spokenScript = spokenScript
-                    )
-                }
-            }
-        }
-        throw IllegalStateException("TTS model did not return audio data.")
-    }
-
+    /**
+     * AI-powered Customer Support assistant grounded in Amar Hisab's feature set.
+     */
     suspend fun askCustomerSupport(
         userMessage: String,
         recentHistory: List<SupportChatMessage>,
         hasAttemptedTroubleshooting: Boolean
-    ): SupportAiReply {
-        val apiKey = resolveApiKey()
-        val historySummary = recentHistory
-            .takeLast(6)
-            .joinToString("\n") { msg ->
-                val role = if (msg.sender == SupportSender.USER) "ব্যবহারকারী" else "সাপোর্ট"
-                "$role: ${msg.text.take(220)}"
-            }
-
-        val prompt = buildString {
-            appendLine("পূর্ববর্তী চ্যাট প্রসঙ্গ:")
-            appendLine(historySummary.ifBlank { "(নতুন কথোপকথন)" })
-            appendLine("ইতিমধ্যে ট্রাবলশুটিং চেষ্টা হয়েছে কিনা: $hasAttemptedTroubleshooting")
-            appendLine("ব্যবহারকারীর বর্তমান বার্তা: $userMessage")
-            append("নির্দেশনা: 'আমার হিসাব' অ্যাপের সঠিক ধাপসহ পরিষ্কার ও সহায়ক বাংলা উত্তর JSON আকারে দিন (reply, needsHumanEscalation, suggestedFollowUps)।")
+    ): SupportAiReply = withContext(Dispatchers.IO) {
+        val conversationSummary = recentHistory.takeLast(6).joinToString("\n") { msg ->
+            val role = if (msg.sender == SupportSender.USER) "User" else "Assistant"
+            "$role: ${msg.text.take(220)}"
         }
 
-        val body = JSONObject().apply {
-            put(
-                "systemInstruction",
-                JSONObject().apply {
-                    put(
-                        "parts",
-                        JSONArray().put(
-                            JSONObject().apply {
-                                put("text", CustomerSupportEngine.AMAR_HISAB_SYSTEM_KNOWLEDGE)
-                            }
-                        )
-                    )
-                }
-            )
-            put(
-                "contents",
-                JSONArray().put(
-                    JSONObject().apply {
-                        put("parts", JSONArray().put(JSONObject().apply { put("text", prompt) }))
-                    }
-                )
-            )
-            put(
-                "generationConfig",
-                JSONObject().apply {
-                    put("responseMimeType", "application/json")
-                    put("temperature", 0.2)
-                }
-            )
-        }
+        val prompt = """
+            ${CustomerSupportEngine.AMAR_HISAB_SYSTEM_KNOWLEDGE}
 
-        val responseJson = postGenerateContent(MODEL_FLASH, apiKey, body, timeoutMs = 35_000L)
-        val rawText = extractFirstText(responseJson)
-            ?: throw IllegalStateException("Support model returned an empty response.")
-        val json = parseLenientJsonObject(rawText)
-        val rawReply = json.optString("reply", "").trim()
-        if (rawReply.isBlank()) {
-            throw IllegalStateException("Support model returned blank reply.")
+            Previous troubleshooting attempted: $hasAttemptedTroubleshooting
+            Recent chat context:
+            ${conversationSummary.ifBlank { "(New conversation)" }}
+
+            User question: "$userMessage"
+            Answer in clear, polite, concise Bengali (বাংলা) using short numbered steps when giving instructions.
+            Set needsHumanEscalation = true ONLY if the user explicitly reports a broken bug, data loss, or requests live human support after troubleshooting.
+        """.trimIndent()
+
+        val rawJson = generateWithFailover(
+            primary = supportPrimaryModel,
+            fallback = supportFallbackModel,
+            input = content { text(prompt) }
+        )
+        if (rawJson.isBlank()) {
+            throw IllegalStateException("Support AI returned an empty response.")
         }
-        val sanitizedReply = rawReply
-            .replace("+8801708901947", "")
-            .replace("01708901947", "")
-            .trim()
-        val aiEscalation = json.optBoolean("needsHumanEscalation", false)
-        val followUpsArray = json.optJSONArray("suggestedFollowUps")
+        val json = JSONObject(extractJsonObject(rawJson))
+        val replyText = json.optString("replyText").ifBlank { json.optString("answer") }.trim()
+            .ifBlank { throw IllegalStateException("Support AI answer was blank.") }
+        val needsEscalation = json.optBoolean("needsHumanEscalation", false)
+        val followUpsJson = json.optJSONArray("suggestedFollowUps")
         val followUps = buildList {
-            if (followUpsArray != null) {
-                for (i in 0 until minOf(followUpsArray.length(), 2)) {
-                    val label = followUpsArray.optString(i, "").trim()
-                    if (label.isNotBlank()) add(label)
+            if (followUpsJson != null) {
+                for (i in 0 until followUpsJson.length()) {
+                    val item = followUpsJson.optString(i).trim()
+                    if (item.isNotBlank()) add(item)
                 }
             }
-        }
-
-        return SupportAiReply(
-            replyText = sanitizedReply,
-            needsHumanEscalation = aiEscalation,
+        }.take(2)
+        SupportAiReply(
+            replyText = replyText,
+            needsHumanEscalation = needsEscalation,
             suggestedFollowUps = followUps
         )
     }
 
-    private suspend fun postGenerateContent(
-        model: String,
-        apiKey: String,
-        payload: JSONObject,
-        timeoutMs: Long
-    ): JSONObject = withTimeout(timeoutMs) {
-        withContext(Dispatchers.IO) {
-            val url = "$BASE_URL/$model:generateContent?key=$apiKey"
-            val request = Request.Builder()
-                .url(url)
-                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-                .build()
+    /**
+     * Financial market & rates guidance assistant via Firebase AI Logic.
+     */
+    suspend fun askFinancialSearch(
+        query: String,
+        language: AppLanguage
+    ): SearchGroundingResult = withContext(Dispatchers.IO) {
+        val langInstruction = if (language == AppLanguage.BN) {
+            "Answer concisely and clearly in Bengali (বাংলা) using BDT (৳) where relevant. Keep it practical for Bangladesh & expat personal finance."
+        } else {
+            "Answer concisely and clearly in English using BDT (৳) where relevant. Keep it practical for Bangladesh & expat personal finance."
+        }
 
-            httpClient.newCall(request).execute().use { response ->
-                val responseBody = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    throw IllegalStateException("Gemini API HTTP ${response.code}: ${responseBody.take(240)}")
-                }
-                JSONObject(responseBody)
+        val prompt = """
+            $langInstruction
+            User question: $query
+        """.trimIndent()
+
+        val answer = generateWithFailover(
+            primary = searchPrimaryModel,
+            fallback = searchFallbackModel,
+            input = content { text(prompt) }
+        ).ifBlank {
+            if (language == AppLanguage.BN) {
+                "এই মুহূর্তে তথ্য পাওয়া যায়নি।"
+            } else {
+                "No market details available right now."
             }
         }
+
+        SearchGroundingResult(
+            answer = answer,
+            searchQueries = emptyList(),
+            sources = emptyList<GroundingSource>()
+        )
     }
 
-    private fun extractFirstText(responseJson: JSONObject): String? {
-        val parts = responseJson.optJSONArray("candidates")
-            ?.optJSONObject(0)
-            ?.optJSONObject("content")
-            ?.optJSONArray("parts")
-            ?: return null
-        val sb = StringBuilder()
-        for (i in 0 until parts.length()) {
-            val text = parts.optJSONObject(i)?.optString("text", "").orEmpty()
-            if (text.isNotBlank()) sb.append(text)
-        }
-        return sb.toString().trim().takeIf { it.isNotBlank() }
-    }
+    /**
+     * Background online meaning detection and English-pivot translation for user-created
+     * categories, sub-categories, and custom finance labels.
+     *
+     * Never forces inaccurate translations: if a label is a proper noun, personal name, or has
+     * no clear standard equivalent, returns `hasClearMeaning = false` so the caller safely keeps
+     * the user's original saved text.
+     */
+    suspend fun translateCustomFinanceLabels(
+        items: List<Pair<String, String>>,
+        activeLanguage: AppLanguage
+    ): Map<String, com.example.localization.OnlineLabelTranslation> = withContext(Dispatchers.IO) {
+        val cleanItems = items
+            .map { (id, text) -> id.trim() to text.trim() }
+            .filter { (id, text) -> id.isNotBlank() && text.length >= 2 }
+            .take(12)
+        if (cleanItems.isEmpty()) return@withContext emptyMap()
 
-    private fun parseLenientJsonObject(raw: String): JSONObject {
-        val cleaned = raw.trim()
-            .removePrefix("```json")
-            .removePrefix("```")
-            .removeSuffix("```")
-            .trim()
-        val startIdx = cleaned.indexOf('{')
-        val endIdx = cleaned.lastIndexOf('}')
-        val jsonSlice = if (startIdx >= 0 && endIdx > startIdx) {
-            cleaned.substring(startIdx, endIdx + 1)
+        val activeCode = activeLanguage.code.lowercase(java.util.Locale.ROOT)
+        val extraTargetLine = if (activeCode !in setOf("en", "bn", "hi", "ar", "ur")) {
+            "Also populate extraCode=\"$activeCode\" and extraLabel in ${activeLanguage.englishName} (${activeLanguage.nativeName}) derived strictly from the canonical English meaning when hasClearMeaning is true."
         } else {
-            cleaned
+            "Leave extraCode and extraLabel empty."
         }
-        return JSONObject(jsonSlice)
+
+        val itemsBlock = cleanItems.joinToString("\n") { (id, text) ->
+            "- id=\"$id\" | label=\"${text.replace("\"", "'")}\""
+        }
+
+        val prompt = """
+            You localize user-entered personal finance labels — including main categories, sub-categories (উপ-খাত), investment/business sectors, wallet/account names, savings goals, and manual finance entries.
+            Follow a strict TWO-STEP ENGLISH-MEANING-FIRST pipeline for each input item (whether typed in Bengali, English, Hindi, Arabic, Urdu, or regional phrasing):
+            STEP 1 (Canonical English Meaning First):
+               - Decide if the label has a clear, accurate financial, business, or everyday concept meaning.
+               - Set hasClearMeaning=true ONLY if an accurate, natural meaning exists (e.g., "সরকারি কর্তন" -> "Government deductions", "১০% সরকারি কর্তন" -> "10% Government deductions", "পোল্ট্রি খামার" -> "Poultry Farm", "জরুরি সঞ্চয়" -> "Emergency Savings", "হজ ফান্ড" -> "Hajj Fund", "দোকানের ক্যাশ" -> "Shop Cash").
+               - Set hasClearMeaning=false for personal names (e.g. "Tahmid", "রহিম ভাই"), specific shop/brand/bank names (e.g. "Money Bag", "Rahim Store", "রহিম স্টোর"), random codes/abbreviations with unclear meaning, or anything where translation would be forced or inaccurate.
+               - Fix the single most accurate, concise canonical English meaning in "en" FIRST.
+            STEP 2 (Target Languages From Canonical English):
+               - Using that exact canonical English meaning in "en" as the sole source, produce clean, idiomatic, concise translations in Bengali ("bn"), Hindi ("hi"), Arabic ("ar"), and Urdu ("ur").
+               - CRITICAL QUALITY CHECK: NEVER repeat or duplicate any word or phrase in any output (e.g. NEVER output "सरकारी कटौती कटौती" or "बचत बचत" or "भत्ता (भत्ता)"). Each label must read naturally in a single clean script.
+               - Preserve any numeric, percentage, or 3-letter currency code modifiers cleanly (e.g. "(BDT)", "(KWD)", "10%"), using ASCII digits for English/Hindi/Arabic/Urdu and Bengali digits for Bengali.
+               - Keep every label concise (1-4 words) like a clean finance app label.
+               - $extraTargetLine
+
+            Input items:
+            $itemsBlock
+        """.trimIndent()
+
+        return@withContext try {
+            val raw = generateWithFailover(
+                primary = translationPrimaryModel,
+                fallback = translationFallbackModel,
+                input = content { text(prompt) }
+            )
+            parseLabelTranslationJson(raw)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.d("GeminiAiService", "Background custom label translation skipped: ${e.message}")
+            emptyMap()
+        }
     }
 
-    private fun scaleBitmapForUpload(bitmap: Bitmap, maxDim: Int): Bitmap {
-        val w = bitmap.width
-        val h = bitmap.height
-        if (w <= maxDim && h <= maxDim) return bitmap
-        val ratio = minOf(maxDim.toFloat() / w, maxDim.toFloat() / h)
-        val targetW = (w * ratio).toInt().coerceAtLeast(1)
-        val targetH = (h * ratio).toInt().coerceAtLeast(1)
-        return Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+    internal fun parseLabelTranslationJson(
+        raw: String
+    ): Map<String, com.example.localization.OnlineLabelTranslation> {
+        val jsonStr = extractJsonObject(raw)
+        if (jsonStr.isBlank()) return emptyMap()
+        val root = runCatching { JSONObject(jsonStr) }.getOrNull() ?: return emptyMap()
+        val arr = root.optJSONArray("items") ?: return emptyMap()
+        val out = linkedMapOf<String, com.example.localization.OnlineLabelTranslation>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val id = obj.optString("id").trim()
+            if (id.isBlank()) continue
+            val clear = obj.optBoolean("hasClearMeaning", false)
+            if (!clear) {
+                out[id] = com.example.localization.OnlineLabelTranslation(
+                    id = id,
+                    hasClearMeaning = false
+                )
+                continue
+            }
+            val en = com.example.localization.CustomLabelLocalizationEngine.sanitizeTranslatedLabel(obj.optString("en"))
+            val bn = com.example.localization.CustomLabelLocalizationEngine.sanitizeTranslatedLabel(obj.optString("bn"))
+            val hi = com.example.localization.CustomLabelLocalizationEngine.sanitizeTranslatedLabel(obj.optString("hi"))
+            val ar = com.example.localization.CustomLabelLocalizationEngine.sanitizeTranslatedLabel(obj.optString("ar"))
+            val ur = com.example.localization.CustomLabelLocalizationEngine.sanitizeTranslatedLabel(obj.optString("ur"))
+            val extraCode = obj.optString("extraCode").trim().lowercase(java.util.Locale.ROOT)
+            val extraLabel = com.example.localization.CustomLabelLocalizationEngine.sanitizeTranslatedLabel(obj.optString("extraLabel"))
+            if (en.isBlank()) {
+                out[id] = com.example.localization.OnlineLabelTranslation(
+                    id = id,
+                    hasClearMeaning = false
+                )
+                continue
+            }
+            val map = linkedMapOf<String, String>()
+            map["en"] = en
+            if (bn.isNotBlank()) map["bn"] = bn
+            if (hi.isNotBlank()) map["hi"] = hi
+            if (ar.isNotBlank()) map["ar"] = ar
+            if (ur.isNotBlank()) map["ur"] = ur
+            if (extraCode.isNotBlank() && extraLabel.isNotBlank()) {
+                map[extraCode] = extraLabel
+            }
+            out[id] = com.example.localization.OnlineLabelTranslation(
+                id = id,
+                hasClearMeaning = true,
+                canonicalEnglish = en,
+                translations = map
+            )
+        }
+        return out
+    }
+
+    /**
+     * Built-in cloud TTS hook kept compatible with [VoiceSummarySpeechEngine] fallback driver.
+     * Android's native on-device TextToSpeech engine handles voice playback cleanly in all languages.
+     */
+    suspend fun generateBriefingTts(
+        @Suppress("UNUSED_PARAMETER") summaryScript: String
+    ): TtsAudioPayload = withContext(Dispatchers.IO) {
+        throw IllegalStateException("On-device native voice playback is active.")
+    }
+
+    private fun optFlexibleDouble(json: JSONObject, key: String): Double {
+        val raw = json.opt(key) ?: return 0.0
+        val parsed = when (raw) {
+            is Number -> raw.toDouble()
+            is String -> {
+                val cleaned = ReceiptVoucherMatcher.toAsciiDigits(raw)
+                    .replace(",", "")
+                    .replace(Regex("[^0-9.]"), "")
+                cleaned.toDoubleOrNull() ?: 0.0
+            }
+            else -> 0.0
+        }
+        return if (parsed.isFinite() && parsed > 0.0) parsed else 0.0
+    }
+
+    private fun scaleBitmapForVision(bitmap: Bitmap): Bitmap {
+        // Ensure software ARGB_8888 bitmap (never HARDWARE) so SDK JPEG compression never fails
+        val software = if ((Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bitmap.config == Bitmap.Config.HARDWARE) ||
+            bitmap.config != Bitmap.Config.ARGB_8888
+        ) {
+            bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        } else {
+            bitmap
+        }
+        val opaque = if (software.hasAlpha()) {
+            val out = Bitmap.createBitmap(software.width, software.height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            canvas.drawColor(AndroidColor.WHITE)
+            canvas.drawBitmap(software, 0f, 0f, null)
+            out
+        } else {
+            software
+        }
+        val maxSide = max(opaque.width, opaque.height)
+        if (maxSide <= MAX_IMAGE_DIM) return opaque
+        val ratio = MAX_IMAGE_DIM.toFloat() / maxSide.toFloat()
+        val targetW = (opaque.width * ratio).roundToInt().coerceAtLeast(1)
+        val targetH = (opaque.height * ratio).roundToInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(opaque, targetW, targetH, true)
+    }
+
+    private fun extractJsonObject(raw: String): String {
+        val cleaned = raw
+            .replace("```json", "", ignoreCase = true)
+            .replace("```", "")
+            .trim()
+        val start = cleaned.indexOf('{')
+        val end = cleaned.lastIndexOf('}')
+        return if (start >= 0 && end > start) cleaned.substring(start, end + 1) else cleaned
     }
 }

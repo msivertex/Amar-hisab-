@@ -4,6 +4,9 @@ import android.app.Application
 import android.app.PendingIntent
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color as AndroidColor
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
@@ -111,6 +114,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -248,6 +252,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val db = AppDatabase.getInstance(application)
     private val repository = FinanceRepository(db)
     private val prefsRepo = UserPreferencesRepository(application)
+    private val initialStartupPrefs = com.example.data.local.StartupThemeCache.seedInitialPrefs(application)
     private val aiService = GeminiAiService()
     private val ttsPlayer = TtsAudioPlayer(application)
     private val voiceSummaryEngine = VoiceSummarySpeechEngine.createDefault(application, aiService, ttsPlayer)
@@ -259,6 +264,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var firestoreSyncDebounceJob: Job? = null
     @Volatile
     private var hasPendingFirestoreSync: Boolean = false
+    private val attemptedCustomLabelTranslations: MutableSet<String> =
+        java.util.Collections.synchronizedSet(mutableSetOf())
 
     private val _selectedTab = MutableStateFlow(AppTab.HOME)
     private val _showAccountsScreen = MutableStateFlow(false)
@@ -444,8 +451,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }.stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
-        initialValue = MainUiState()
+        started = SharingStarted.Eagerly,
+        initialValue = MainUiState(prefs = initialStartupPrefs)
     )
 
     init {
@@ -487,6 +494,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (hasPendingFirestoreSync && firestoreRepo.currentAuthenticatedUid() != null) {
                         scheduleCentralFirestoreSync(debounceMillis = 600L)
                     }
+                    schedulePendingCustomCategoryTranslations(uiState.value.prefs.language)
                 }
             }
         }
@@ -629,27 +637,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleLanguage() = viewModelScope.launch {
-        prefsRepo.toggleLanguage(uiState.value.prefs.language)
+        val current = uiState.value.prefs.language
+        val next = if (current == AppLanguage.BN) AppLanguage.EN else AppLanguage.BN
+        prefsRepo.toggleLanguage(current)
+        scheduleCentralFirestoreSync()
+        schedulePendingCustomCategoryTranslations(next)
     }
 
     fun setLanguage(language: AppLanguage) = viewModelScope.launch {
         prefsRepo.setLanguage(language)
+        scheduleCentralFirestoreSync()
+        schedulePendingCustomCategoryTranslations(language)
     }
 
     fun toggleDarkTheme(currentResolvedDark: Boolean = uiState.value.prefs.isDarkTheme) = viewModelScope.launch {
         prefsRepo.toggleDarkTheme(currentResolvedDark)
+        scheduleCentralFirestoreSync()
     }
 
     fun setDarkTheme(isDark: Boolean) = viewModelScope.launch {
         prefsRepo.setDarkTheme(isDark)
+        scheduleCentralFirestoreSync()
     }
 
     fun setThemeMode(mode: AppThemeMode) = viewModelScope.launch {
         prefsRepo.setThemeMode(mode)
+        scheduleCentralFirestoreSync()
     }
 
     fun setColourTheme(theme: AppColourTheme) = viewModelScope.launch {
         prefsRepo.setColourTheme(theme)
+        scheduleCentralFirestoreSync()
+    }
+
+    fun setCustomThemeColor(colorArgb: Long) = viewModelScope.launch {
+        prefsRepo.setCustomThemeColor(colorArgb)
+        scheduleCentralFirestoreSync()
     }
 
     fun updateProfileAndBudget(name: String, budget: Double) = viewModelScope.launch {
@@ -791,11 +814,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private suspend fun flushCentralFirestoreSyncBeforeSignOut() {
+        firestoreSyncDebounceJob?.cancel()
+        firestoreSyncDebounceJob = null
+        if (firestoreRepo.currentAuthenticatedUid() == null) {
+            hasPendingFirestoreSync = false
+            return
+        }
+        if (!connectivityMonitor.refreshNow()) return
+        val latestPrefs = prefsRepo.userPrefs.first()
+        withTimeoutOrNull(4_000L) {
+            firestoreRepo.pushCentralStoreSnapshot(db, latestPrefs)
+                .onSuccess { hasPendingFirestoreSync = false }
+                .onFailure { err ->
+                    Log.w(TAG, "Pre-signout Firestore flush deferred", err)
+                }
+        }
+    }
+
     fun unlinkGoogleAccount() = viewModelScope.launch {
         driveAutoSyncDebounceJob?.cancel()
         driveAutoSyncDebounceJob = null
-        firestoreSyncDebounceJob?.cancel()
-        firestoreSyncDebounceJob = null
+        // Flush any pending/recent customizations and data to Firestore BEFORE revoking auth
+        flushCentralFirestoreSyncBeforeSignOut()
         hasPendingFirestoreSync = false
         cachedDriveAccessToken = null
         _pendingDriveConsent.value = null
@@ -814,8 +855,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun logOut() = viewModelScope.launch {
         driveAutoSyncDebounceJob?.cancel()
         driveAutoSyncDebounceJob = null
-        firestoreSyncDebounceJob?.cancel()
-        firestoreSyncDebounceJob = null
+        // Flush any pending/recent customizations and data to Firestore BEFORE signing out
+        flushCentralFirestoreSyncBeforeSignOut()
         hasPendingFirestoreSync = false
         cachedDriveAccessToken = null
         _pendingDriveConsent.value = null
@@ -1351,18 +1392,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setEnableSubcategories(enabled: Boolean) = viewModelScope.launch {
         prefsRepo.setEnableSubcategories(enabled)
+        scheduleCentralFirestoreSync()
     }
 
     fun setAutoOpenKeypad(enabled: Boolean) = viewModelScope.launch {
         prefsRepo.setAutoOpenKeypad(enabled)
+        scheduleCentralFirestoreSync()
     }
 
     fun setDefaultAccountId(accountId: Long) = viewModelScope.launch {
         prefsRepo.setDefaultAccountId(accountId)
+        scheduleCentralFirestoreSync()
     }
 
     fun setStartOfWeek(startOfWeek: StartOfWeek) = viewModelScope.launch {
         prefsRepo.setStartOfWeek(startOfWeek)
+        scheduleCentralFirestoreSync()
     }
 
     fun setMainCurrency(currencyCode: String) = viewModelScope.launch {
@@ -1382,32 +1427,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setHapticFeedback(enabled: Boolean) = viewModelScope.launch {
         prefsRepo.setHapticFeedback(enabled)
+        scheduleCentralFirestoreSync()
     }
 
     fun setNotificationPreferences(budget: Boolean, credit: Boolean, loan: Boolean) = viewModelScope.launch {
         prefsRepo.setNotificationPreferences(budget, credit, loan)
+        scheduleCentralFirestoreSync()
     }
 
     fun setDailyReminderConfig(enabled: Boolean, hour: Int, minute: Int) = viewModelScope.launch {
         prefsRepo.setDailyReminderConfig(enabled, hour, minute)
+        scheduleCentralFirestoreSync()
     }
 
     fun setLoanDayBeforeEnabled(enabled: Boolean) = viewModelScope.launch {
         prefsRepo.setLoanDayBeforeEnabled(enabled)
+        scheduleCentralFirestoreSync()
     }
 
     fun setLoanReminderTime(hour: Int, minute: Int) = viewModelScope.launch {
         prefsRepo.setLoanReminderTime(hour, minute)
+        scheduleCentralFirestoreSync()
     }
 
     fun setHighSpendAlertEnabled(enabled: Boolean) = viewModelScope.launch {
         prefsRepo.setHighSpendAlertConfig(enabled)
+        scheduleCentralFirestoreSync()
     }
 
     private val voiceAlertSpeakInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
 
     fun setVoiceAlertEnabled(enabled: Boolean) = viewModelScope.launch {
         prefsRepo.setVoiceAlertEnabled(enabled)
+        scheduleCentralFirestoreSync()
         val appContext = getApplication<Application>()
         val tz = systemClockMonitor.timeContext.value.timeZone
         runCatching {
@@ -1428,6 +1480,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setVoiceAlertHonorific(honorific: VoiceAlertHonorific) = viewModelScope.launch {
         prefsRepo.setVoiceAlertHonorific(honorific)
+        scheduleCentralFirestoreSync()
         val currentPrefs = uiState.value.prefs
         if (currentPrefs.voiceAlertEnabled) {
             runCatching {
@@ -1594,24 +1647,282 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         viewModelScope.launch {
             prefsRepo.updateHomeDashboardLayout(layoutStyle, cleanOrder, cleanHidden)
+            scheduleCentralFirestoreSync()
         }
     }
 
     fun updateCategoryOrder(type: TransactionType, orderedIds: List<String>) = viewModelScope.launch {
         prefsRepo.setCategoryOrder(type, orderedIds)
+        scheduleCentralFirestoreSync()
     }
 
     fun setCategorySortMode(mode: CategorySortMode) = viewModelScope.launch {
         prefsRepo.setCategorySortMode(mode)
+        scheduleCentralFirestoreSync()
     }
 
     fun upsertManagedCategory(item: ManagedCategoryItem) = viewModelScope.launch {
-        prefsRepo.upsertManagedCategory(item)
+        val activeLang = uiState.value.prefs.language
+        val locallyEnriched = com.example.localization.CustomLabelLocalizationEngine.enrichCategoryLocally(
+            item = item,
+            inputLanguage = activeLang
+        )
+        prefsRepo.upsertManagedCategory(locallyEnriched)
         scheduleCentralFirestoreSync()
+        scheduleBackgroundCategoryTranslation(locallyEnriched, activeLang)
+    }
+
+    private fun schedulePendingCustomCategoryTranslations(targetLanguage: AppLanguage) {
+        if (!connectivityMonitor.isOnline.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val prefs = runCatching { prefsRepo.userPrefs.first() }.getOrNull() ?: return@launch
+            prefs.managedCategoryOverrides
+                .filter { it.id !in prefs.deletedCategoryIds }
+                .take(24)
+                .forEach { cat ->
+                    scheduleBackgroundCategoryTranslation(cat, targetLanguage)
+                }
+
+            // Also scan user-created wallets/accounts, custom business sectors, savings goals,
+            // and recent manual transaction subcategories/titles in one batched background call.
+            val accounts = runCatching { db.accountDao().getAllAccountsOnce() }.getOrDefault(emptyList())
+            val goals = runCatching { db.savingsGoalDao().getAllGoalsOnce() }.getOrDefault(emptyList())
+            val recentTx = runCatching { db.transactionDao().getAllTransactionsOnce() }
+                .getOrDefault(emptyList())
+                .take(30)
+
+            val candidateLabels = buildList {
+                accounts.forEach { acc -> addAll(extractAccountTranslatableLabels(acc)) }
+                goals.forEach { goal -> if (goal.name.isNotBlank()) add(goal.name) }
+                recentTx.forEach { tx ->
+                    if (tx.subcategory.isNotBlank()) add(tx.subcategory)
+                    if (tx.type != TransactionType.TRANSFER && tx.title.trim().length in 2..48) {
+                        add(tx.title)
+                    }
+                }
+            }
+            if (candidateLabels.isNotEmpty()) {
+                scheduleBackgroundManualTextTranslations(candidateLabels, targetLanguage)
+            }
+        }
+    }
+
+    private fun extractAccountTranslatableLabels(account: AccountEntity): List<String> = buildList {
+        val rawName = account.name.trim()
+        val rawProvider = account.bankOrProvider.trim()
+        val rawSubtype = account.accountSubtype.trim()
+        if (rawProvider.isNotBlank() && !isKnownCatalogProviderOrSector(account.type, rawProvider)) {
+            add(rawProvider)
+        }
+        if (rawSubtype.isNotBlank()) {
+            add(rawSubtype)
+        }
+        if (rawName.isNotBlank() && !isKnownCatalogProviderOrSector(account.type, rawName)) {
+            val generatedEn = com.example.data.model.AccountNameResolver.defaultAccountName(
+                type = account.type,
+                bankOrProvider = account.bankOrProvider,
+                accountSubtype = account.accountSubtype,
+                cardNetwork = account.cardNetwork,
+                currencyCode = account.currencyCode,
+                language = AppLanguage.EN
+            )
+            val generatedBn = com.example.data.model.AccountNameResolver.defaultAccountName(
+                type = account.type,
+                bankOrProvider = account.bankOrProvider,
+                accountSubtype = account.accountSubtype,
+                cardNetwork = account.cardNetwork,
+                currencyCode = account.currencyCode,
+                language = AppLanguage.BN
+            )
+            val normName = com.example.localization.CustomLabelLocalizationEngine.normalizeKey(rawName)
+            val isAutoGenerated = normName == com.example.localization.CustomLabelLocalizationEngine.normalizeKey(generatedEn) ||
+                normName == com.example.localization.CustomLabelLocalizationEngine.normalizeKey(generatedBn)
+            if (!isAutoGenerated) {
+                add(rawName)
+            }
+        }
+    }
+
+    private fun isKnownCatalogProviderOrSector(type: AccountType, raw: String): Boolean {
+        val norm = com.example.localization.CustomLabelLocalizationEngine.normalizeKey(raw)
+        if (norm.isBlank()) return true
+        if (type == AccountType.INVESTMENT && com.example.data.model.BusinessSectorCatalog.findMatchingSector(raw) != null) {
+            return true
+        }
+        if (type == AccountType.MFS && com.example.data.model.InternationalMfsCatalog.allProviders().any {
+                com.example.localization.CustomLabelLocalizationEngine.normalizeKey(it.en) == norm ||
+                    com.example.localization.CustomLabelLocalizationEngine.normalizeKey(it.bn) == norm
+            }
+        ) {
+            return true
+        }
+        if ((type == AccountType.DEBIT_BANK || type == AccountType.CREDIT_CARD) &&
+            com.example.data.model.InternationalBankCatalog.all.any {
+                com.example.localization.CustomLabelLocalizationEngine.normalizeKey(it.en) == norm ||
+                    com.example.localization.CustomLabelLocalizationEngine.normalizeKey(it.bn) == norm
+            }
+        ) {
+            return true
+        }
+        return false
+    }
+
+    private fun scheduleBackgroundManualTextTranslations(
+        rawLabels: List<String>,
+        activeLanguage: AppLanguage = uiState.value.prefs.language
+    ) {
+        if (!connectivityMonitor.isOnline.value) return
+        val langCode = activeLanguage.code.lowercase(java.util.Locale.ROOT)
+        val batch = mutableListOf<Pair<String, String>>()
+        val seedById = linkedMapOf<String, String>()
+        val seenNorm = hashSetOf<String>()
+
+        rawLabels.forEach { raw ->
+            val trimmed = raw.trim()
+            if (trimmed.length < 2) return@forEach
+            val norm = com.example.localization.CustomLabelLocalizationEngine.normalizeKey(trimmed)
+            if (norm.isBlank() || !seenNorm.add(norm)) return@forEach
+            if (!com.example.localization.CustomLabelLocalizationEngine.textNeedsOnlineTranslation(trimmed, activeLanguage)) {
+                return@forEach
+            }
+            val attemptKey = "txt:$norm:$langCode"
+            if (!attemptedCustomLabelTranslations.add(attemptKey)) return@forEach
+            val id = "t${batch.size}"
+            batch += (id to trimmed)
+            seedById[id] = trimmed
+            if (batch.size >= 12) return@forEach
+        }
+
+        if (batch.isEmpty()) return
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val resolved = aiService.translateCustomFinanceLabels(
+                items = batch,
+                activeLanguage = activeLanguage
+            )
+            if (resolved.isEmpty()) return@launch
+
+            val updatedJson = com.example.localization.CustomLabelLocalizationEngine
+                .mergePersistentOnlineTranslations(
+                    results = resolved,
+                    seedById = seedById
+                )
+            if (updatedJson != null) {
+                prefsRepo.setCustomLabelTranslationsJson(updatedJson)
+            }
+        }
+    }
+
+    private fun scheduleBackgroundCategoryTranslation(
+        item: ManagedCategoryItem,
+        activeLanguage: AppLanguage
+    ) {
+        if (!connectivityMonitor.isOnline.value) return
+        val itemsToResolve = mutableListOf<Pair<String, String>>()
+        val seedById = linkedMapOf<String, String>()
+        val langCode = activeLanguage.code.lowercase(java.util.Locale.ROOT)
+
+        fun preferredEnglishFirstInput(en: String, bn: String, orig: String, translations: Map<String, String>): String {
+            val pivotEn = translations["en"]?.trim()
+                ?.takeIf { it.isNotBlank() && com.example.localization.CustomLabelLocalizationEngine.containsLatinScript(it) && !com.example.localization.CustomLabelLocalizationEngine.containsBengaliScript(it) }
+                ?: en.trim().takeIf {
+                    it.isNotBlank() && !it.equals(bn.trim(), ignoreCase = true) &&
+                        com.example.localization.CustomLabelLocalizationEngine.containsLatinScript(it) &&
+                        !com.example.localization.CustomLabelLocalizationEngine.containsBengaliScript(it)
+                }
+            return pivotEn ?: orig.trim().ifBlank { en.trim().ifBlank { bn.trim() } }
+        }
+
+        if (!item.isBuiltIn &&
+            com.example.localization.CustomLabelLocalizationEngine.labelNeedsOnlineTranslation(
+                en = item.en,
+                bn = item.bn,
+                originalLabel = item.originalLabel,
+                translations = item.translations,
+                activeLanguage = activeLanguage
+            )
+        ) {
+            val seed = item.originalLabel.trim().ifBlank { item.en.trim().ifBlank { item.bn.trim() } }
+            val promptInput = preferredEnglishFirstInput(item.en, item.bn, item.originalLabel, item.translations)
+            val cacheKey = "cat:${item.id}:$seed:$langCode"
+            if (attemptedCustomLabelTranslations.add(cacheKey)) {
+                itemsToResolve += ("__cat__" to promptInput)
+                seedById["__cat__"] = seed
+            }
+        }
+
+        item.subcategories.forEach { sub ->
+            if (com.example.localization.CustomLabelLocalizationEngine.labelNeedsOnlineTranslation(
+                    en = sub.en,
+                    bn = sub.bn,
+                    originalLabel = sub.originalLabel,
+                    translations = sub.translations,
+                    activeLanguage = activeLanguage
+                )
+            ) {
+                val seed = sub.originalLabel.trim().ifBlank { sub.en.trim().ifBlank { sub.bn.trim() } }
+                val promptInput = preferredEnglishFirstInput(sub.en, sub.bn, sub.originalLabel, sub.translations)
+                val cacheKey = "sub:${item.id}:${sub.key}:$seed:$langCode"
+                if (attemptedCustomLabelTranslations.add(cacheKey)) {
+                    val reqId = "sub:${sub.key}"
+                    itemsToResolve += (reqId to promptInput)
+                    seedById[reqId] = seed
+                }
+            }
+        }
+
+        if (itemsToResolve.isEmpty()) return
+
+        val snapshotOrig = item.originalLabel.trim().ifBlank { item.en.trim().ifBlank { item.bn.trim() } }
+        viewModelScope.launch(Dispatchers.IO) {
+            val resolved = aiService.translateCustomFinanceLabels(
+                items = itemsToResolve,
+                activeLanguage = activeLanguage
+            )
+            if (resolved.isEmpty()) return@launch
+
+            val updatedCacheJson = com.example.localization.CustomLabelLocalizationEngine
+                .mergePersistentOnlineTranslations(
+                    results = resolved,
+                    seedById = seedById
+                )
+            if (updatedCacheJson != null) {
+                prefsRepo.setCustomLabelTranslationsJson(updatedCacheJson)
+            }
+
+            val catResult = resolved["__cat__"]
+            val subResults = resolved.entries
+                .filter { it.key.startsWith("sub:") }
+                .associate { it.key.removePrefix("sub:") to it.value }
+
+            val hasUsefulTranslation = (catResult?.hasClearMeaning == true) ||
+                subResults.values.any { it.hasClearMeaning }
+            if (!hasUsefulTranslation) return@launch
+
+            val latestPrefs = runCatching { prefsRepo.userPrefs.first() }.getOrNull() ?: return@launch
+            if (item.id in latestPrefs.deletedCategoryIds) return@launch
+            val currentItem = latestPrefs.managedCategoryOverrides.firstOrNull { it.id == item.id } ?: return@launch
+
+            // Guard against overwriting if user manually renamed the category while background call was in flight
+            val currentOrig = currentItem.originalLabel.trim()
+                .ifBlank { currentItem.en.trim().ifBlank { currentItem.bn.trim() } }
+            val effectiveCatResult = if (currentOrig == snapshotOrig) catResult else null
+
+            val merged = com.example.localization.CustomLabelLocalizationEngine.mergeOnlineTranslations(
+                item = currentItem,
+                categoryTranslation = effectiveCatResult,
+                subcategoryTranslations = subResults
+            )
+            if (merged != currentItem) {
+                prefsRepo.upsertManagedCategory(merged)
+                scheduleCentralFirestoreSync()
+            }
+        }
     }
 
     fun deleteManagedCategory(categoryId: String, isBuiltIn: Boolean) = viewModelScope.launch {
         prefsRepo.deleteManagedCategory(categoryId, isBuiltIn)
+        viewModelScope.launch(Dispatchers.IO) { firestoreRepo.deleteCategoryDoc(categoryId) }
         scheduleCentralFirestoreSync()
     }
 
@@ -1623,11 +1934,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun addAccount(account: AccountEntity) = viewModelScope.launch {
         repository.addAccount(account)
         scheduleCentralFirestoreSync()
+        scheduleBackgroundManualTextTranslations(
+            extractAccountTranslatableLabels(account),
+            uiState.value.prefs.language
+        )
     }
 
     fun updateAccount(account: AccountEntity) = viewModelScope.launch {
         repository.updateAccount(account)
         scheduleCentralFirestoreSync()
+        scheduleBackgroundManualTextTranslations(
+            extractAccountTranslatableLabels(account),
+            uiState.value.prefs.language
+        )
     }
 
     fun deleteAccount(accountId: Long) = viewModelScope.launch {
@@ -1640,6 +1959,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _pendingAccountOrder.value = null
         }
         viewModelScope.launch(Dispatchers.IO) { firestoreRepo.deleteAccountDoc(accountId) }
+        scheduleCentralFirestoreSync()
     }
 
     fun updateAccountOrder(orderedIds: List<Long>) = viewModelScope.launch {
@@ -1647,6 +1967,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _pendingAccountOrder.value = clean
         try {
             prefsRepo.setAccountOrder(clean)
+            scheduleCentralFirestoreSync()
         } finally {
             if (_pendingAccountOrder.value == clean) {
                 _pendingAccountOrder.value = null
@@ -1662,11 +1983,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         accountId: Long,
         subcategory: String = "",
         note: String = "",
-        timestamp: Long = System.currentTimeMillis()
+        timestamp: Long = System.currentTimeMillis(),
+        managedCategoryId: String? = null
     ) = viewModelScope.launch {
-        val saved = repository.addTransaction(title, amount, type, category, subcategory, accountId, note, timestamp)
+        val saved = repository.addTransaction(
+            title = title,
+            amount = amount,
+            type = type,
+            category = category,
+            subcategory = subcategory,
+            accountId = accountId,
+            note = note,
+            timestamp = timestamp,
+            managedCategoryId = managedCategoryId
+        )
         if (!saved) return@launch
         scheduleCentralFirestoreSync()
+        if (type != TransactionType.TRANSFER) {
+            val manualLabels = buildList {
+                if (subcategory.isNotBlank()) add(subcategory)
+                if (title.trim().length in 2..48) add(title)
+            }
+            if (manualLabels.isNotEmpty()) {
+                scheduleBackgroundManualTextTranslations(manualLabels, uiState.value.prefs.language)
+            }
+        }
         if (type == TransactionType.EXPENSE) {
             evaluateImmediateThresholdAlerts()
         }
@@ -1792,6 +2133,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         if (!updated) return@launch
         scheduleCentralFirestoreSync()
+        if (type != TransactionType.TRANSFER) {
+            val manualLabels = buildList {
+                if (subcategory.isNotBlank()) add(subcategory)
+                if (title.trim().length in 2..48) add(title)
+            }
+            if (manualLabels.isNotEmpty()) {
+                scheduleBackgroundManualTextTranslations(manualLabels, uiState.value.prefs.language)
+            }
+        }
     }
 
     fun updateTransferTransaction(
@@ -1838,6 +2188,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) = viewModelScope.launch {
         repository.addSavingsGoal(name, target, dueDateMillis, colorArgb, currencyCode)
         scheduleCentralFirestoreSync()
+        if (name.isNotBlank()) {
+            scheduleBackgroundManualTextTranslations(listOf(name), uiState.value.prefs.language)
+        }
     }
 
     fun fundGoalFromWallet(goal: SavingsGoalEntity, amount: Double, walletId: Long) =
@@ -1903,6 +2256,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         scheduleCentralFirestoreSync()
     }
 
+    fun upsertManagedCategoryBudget(
+        managedCategory: ManagedCategoryItem,
+        limitAmount: Double,
+        currencyCode: String = uiState.value.prefs.mainCurrencyCode
+    ) = viewModelScope.launch {
+        repository.upsertManagedCategoryBudget(managedCategory, limitAmount, currencyCode)
+        scheduleCentralFirestoreSync()
+    }
+
     // --- Offline Backup & Restore ---
     fun exportJsonToUri(uri: Uri, successMessage: String) {
         viewModelScope.launch {
@@ -1926,8 +2288,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun exportCsvToUri(uri: Uri, successMessage: String) {
         viewModelScope.launch {
             try {
+                val currentPrefs = uiState.value.prefs
                 val csv = withContext(Dispatchers.IO) {
-                    BackupManager.exportCsv(db)
+                    BackupManager.exportCsv(db, currentPrefs)
                 }
                 withContext(Dispatchers.IO) {
                     getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
@@ -2066,7 +2429,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _backupStatus.value = null
     }
 
-    // --- AI Receipt Scan (Gemini Vision with automatic on-device ML Kit OCR fallback) ---
+    // --- AI Scanning (Firebase AI Logic with automatic on-device ML Kit OCR fallback when offline) ---
     fun analyzeReceiptUri(uri: Uri) {
         val snapshot = uiState.value
         val lang = snapshot.prefs.language
@@ -2094,9 +2457,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
-            val mergedCategories = com.example.data.model.BuiltInCategoriesCatalog.mergedAll(
+            val mergedCategories = com.example.data.model.BuiltInCategoriesCatalog.orderedMergedAll(
                 overrides = snapshot.prefs.managedCategoryOverrides,
-                deletedIds = snapshot.prefs.deletedCategoryIds
+                deletedIds = snapshot.prefs.deletedCategoryIds,
+                expenseOrder = snapshot.prefs.categoryOrderExpense,
+                incomeOrder = snapshot.prefs.categoryOrderIncome,
+                transferOrder = snapshot.prefs.categoryOrderTransfer,
+                sortMode = snapshot.prefs.categorySortMode
             )
 
             val customCategoryHints = mergedCategories
@@ -2104,56 +2471,104 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .map { it.label(lang) }
                 .filter { it.isNotBlank() }
 
-            // 1. Try cloud Gemini Vision AI first (when online)
-            val aiResult = if (connectivityMonitor.refreshNow()) {
-                try {
-                    aiService.analyzeReceiptImage(bitmap, lang, customCategoryHints)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Log.w(TAG, "Cloud receipt AI unavailable; switching seamlessly to on-device OCR", e)
-                    null
+            val allCategoriesSummary = mergedCategories
+                .filter { it.isActive }
+                .map { cat ->
+                    val subs = cat.subcategories.takeIf { it.isNotEmpty() }
+                        ?.joinToString("/") { it.label(lang) }
+                        ?.let { " ($it)" }
+                        .orEmpty()
+                    "${cat.label(lang)} [${cat.type.name}]$subs"
                 }
-            } else {
+
+            val availableAccountsSummary = snapshot.accounts.map { acc ->
+                val last4 = acc.accountNumberLast4.takeIf { it.isNotBlank() }?.let { ", ••••$it" }.orEmpty()
+                val provider = acc.bankOrProvider.ifBlank { acc.type.name }
+                "${acc.name} ($provider, ${acc.currencyCode}$last4)"
+            }
+
+            // 1. Run cloud AI Scanning via Firebase AI Logic (never falsely blocked by connectivity validation checks)
+            var cloudError: Exception? = null
+            val aiResult = try {
+                aiService.analyzeReceiptImage(
+                    bitmap = bitmap,
+                    language = lang,
+                    customCategoryHints = customCategoryHints,
+                    availableAccountsSummary = availableAccountsSummary,
+                    allCategoriesSummary = allCategoriesSummary,
+                    defaultCurrencyCode = defaultCurrency
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                cloudError = e
+                Log.e(TAG, "Cloud AI Scanning failed; falling back to bundled on-device OCR", e)
                 null
             }
 
             if (aiResult != null && aiResult.amountBdt > 0.0) {
+                val combinedContext = listOf(
+                    aiResult.managedCategoryLabel,
+                    aiResult.suggestedSubcategory,
+                    aiResult.merchantName,
+                    aiResult.destinationAccountHint,
+                    aiResult.recipientNameOrNumber,
+                    aiResult.narrationPurpose,
+                    aiResult.purchasedItemsSummary,
+                    aiResult.itemsSummary,
+                    aiResult.detectedDirectionKeyword,
+                    aiResult.paymentChannelLabel,
+                    aiResult.providerHint,
+                    aiResult.transferFlow.label(lang)
+                ).filter { it.isNotBlank() }.joinToString(" ")
+
+                // Match AI's direct category label suggestion first (respects custom & built-in names)
+                val directLabelMatch = aiResult.managedCategoryLabel.takeIf { it.isNotBlank() }?.let { suggested ->
+                    val normSug = suggested.trim().lowercase()
+                    mergedCategories.firstOrNull { cat ->
+                        cat.isActive && cat.type == aiResult.transactionType && (
+                            cat.label(lang).trim().lowercase() == normSug ||
+                                cat.en.trim().lowercase() == normSug ||
+                                cat.bn.trim().lowercase() == normSug
+                            )
+                    }
+                }
+
                 val unified = com.example.data.ai.UnifiedCategoryDetector.detectCategory(
-                    text = listOf(
-                        aiResult.merchantName,
-                        aiResult.destinationAccountHint,
-                        aiResult.narrationPurpose,
-                        aiResult.purchasedItemsSummary,
-                        aiResult.itemsSummary,
-                        aiResult.detectedDirectionKeyword,
-                        aiResult.providerHint
-                    ).filter { it.isNotBlank() }.joinToString(" "),
+                    text = combinedContext,
                     type = aiResult.transactionType,
                     managedCategories = mergedCategories,
                     language = lang
                 )
-                val resolvedManaged = if (unified.isExactCustomMatch ||
-                    (unified.managedCategory.id != "exp_other" && unified.managedCategory.id != "inc_other")
-                ) {
-                    unified.managedCategory
-                } else {
-                    com.example.data.model.BuiltInCategoriesCatalog.resolveForLegacy(
+                val resolvedManaged = when {
+                    unified.isExactCustomMatch -> unified.managedCategory
+                    directLabelMatch != null -> directLabelMatch
+                    unified.managedCategory.id != "exp_other" && unified.managedCategory.id != "inc_other" ->
+                        unified.managedCategory
+                    else -> com.example.data.model.BuiltInCategoriesCatalog.resolveForLegacy(
                         type = aiResult.transactionType,
                         legacyCategory = aiResult.category,
                         mergedItems = mergedCategories
                     ) ?: unified.managedCategory
                 }
+                val resolvedSubcategory = com.example.data.ai.ReceiptVoucherMatcher.matchSubcategory(
+                    category = resolvedManaged,
+                    suggestedSubcategory = aiResult.suggestedSubcategory,
+                    contextText = combinedContext,
+                    transferFlow = aiResult.transferFlow,
+                    language = lang
+                )
                 val enriched = aiResult.copy(
                     category = resolvedManaged.legacyCategory ?: aiResult.category,
                     managedCategoryId = resolvedManaged.id,
-                    managedCategoryLabel = resolvedManaged.label(lang)
+                    managedCategoryLabel = resolvedManaged.label(lang),
+                    suggestedSubcategory = resolvedSubcategory
                 )
                 _receiptState.value = ReceiptScanUiState.Success(enriched)
                 return@launch
             }
 
-            // 2. Seamless on-device ML Kit OCR fallback focusing on Total Amount & Currency
+            // 2. Seamless on-device ML Kit OCR fallback focusing on Total Amount, Currency & Flow
             val localResult = try {
                 LocalReceiptTextParser.scanBitmapLocally(
                     bitmap = bitmap,
@@ -2173,18 +2588,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
-            // 3. Calm, non-blocking manual fallback prompt (never expose raw App Check errors)
+            // 3. Report real cloud/network error transparently when one prevented scanning,
+            //    or show calm manual-entry fallback if OCR genuinely found no readable total.
+            if (cloudError != null) {
+                val sanitized = InsightsSummaryHelper.sanitizeReceiptScanError(
+                    rawMessage = cloudError.localizedMessage,
+                    throwable = cloudError,
+                    language = lang
+                )
+                _receiptState.value = ReceiptScanUiState.Error(
+                    message = sanitized.message,
+                    guidance = sanitized.guidance,
+                    category = sanitized.category
+                )
+                return@launch
+            }
+
             val isBn = lang == AppLanguage.BN
             _receiptState.value = ReceiptScanUiState.Error(
                 message = if (isBn) {
-                    "রসিদের মোট টাকা স্পষ্টভাবে পড়া যায়নি।"
+                    "ছবিটি থেকে মোট টাকা স্পষ্টভাবে শনাক্ত করা যায়নি।"
                 } else {
-                    "Could not clearly detect the total amount on this receipt."
+                    "Could not clearly detect the total amount on this image."
                 },
                 guidance = if (isBn) {
-                    "রসিদের ছবিটি দেখে নিচে ম্যানুয়ালি টাকা ও মুদ্রা লিখে সেভ করুন, অথবা স্পষ্ট ছবি তুলে আবার স্ক্যান করুন।"
+                    "ছবিটি দেখে নিচে ম্যানুয়ালি টাকা ও মুদ্রা লিখে সেভ করুন, অথবা স্পষ্ট ছবি দিয়ে আবার এআই স্ক্যানিং করুন।"
                 } else {
-                    "Tap below to enter the total amount and currency manually while viewing the receipt, or retake a clearer photo."
+                    "Tap below to enter the amount and currency manually while viewing the image, or retry AI Scanning with a clearer photo."
                 },
                 category = ReceiptScanErrorCategory.GENERAL
             )
@@ -2255,9 +2685,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _voiceState.value = VoiceParseUiState.Loading
 
-            val mergedCategories = com.example.data.model.BuiltInCategoriesCatalog.mergedAll(
+            val mergedCategories = com.example.data.model.BuiltInCategoriesCatalog.orderedMergedAll(
                 overrides = snapshot.prefs.managedCategoryOverrides,
-                deletedIds = snapshot.prefs.deletedCategoryIds
+                deletedIds = snapshot.prefs.deletedCategoryIds,
+                expenseOrder = snapshot.prefs.categoryOrderExpense,
+                incomeOrder = snapshot.prefs.categoryOrderIncome,
+                transferOrder = snapshot.prefs.categoryOrderTransfer,
+                sortMode = snapshot.prefs.categorySortMode
             )
 
             // 1. Try cloud Gemini AI first when online
@@ -2724,14 +3158,63 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         systemClockMonitor.stop()
     }
 
+    /**
+     * Decodes a crisp software ARGB_8888 bitmap (never HARDWARE) with no cropping,
+     * compositing transparent PNG receipts onto a white background so both Gemini Vision
+     * and on-device ML Kit OCR read every digit and line clearly.
+     */
     private fun loadBitmapFromUri(uri: Uri): Bitmap {
         val resolver = getApplication<Application>().contentResolver
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val decoded = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val source = ImageDecoder.createSource(resolver, uri)
-            ImageDecoder.decodeBitmap(source) { decoder, _, _ -> decoder.isMutableRequired = false }
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.isMutableRequired = false
+                val maxSide = maxOf(info.size.width, info.size.height)
+                if (maxSide > 2400) {
+                    val scale = 2400f / maxSide.toFloat()
+                    decoder.setTargetSize(
+                        (info.size.width * scale).toInt().coerceAtLeast(1),
+                        (info.size.height * scale).toInt().coerceAtLeast(1)
+                    )
+                }
+            }
         } else {
-            @Suppress("DEPRECATION")
-            MediaStore.Images.Media.getBitmap(resolver, uri)
+            val streamBitmap = resolver.openInputStream(uri)?.use { stream ->
+                val opts = BitmapFactory.Options().apply {
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                BitmapFactory.decodeStream(stream, null, opts)
+            }
+            streamBitmap ?: run {
+                @Suppress("DEPRECATION")
+                MediaStore.Images.Media.getBitmap(resolver, uri)
+            }
+        }
+
+        // Guarantee software ARGB_8888 config (never HARDWARE) and opaque white backdrop for alpha PNGs
+        val softwareBitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            decoded.config == Bitmap.Config.HARDWARE
+        ) {
+            decoded.copy(Bitmap.Config.ARGB_8888, false)
+        } else if (decoded.config != Bitmap.Config.ARGB_8888) {
+            decoded.copy(Bitmap.Config.ARGB_8888, false)
+        } else {
+            decoded
+        }
+
+        return if (softwareBitmap.hasAlpha()) {
+            val flattened = Bitmap.createBitmap(
+                softwareBitmap.width,
+                softwareBitmap.height,
+                Bitmap.Config.ARGB_8888
+            )
+            val canvas = Canvas(flattened)
+            canvas.drawColor(AndroidColor.WHITE)
+            canvas.drawBitmap(softwareBitmap, 0f, 0f, null)
+            flattened
+        } else {
+            softwareBitmap
         }
     }
 
@@ -2864,12 +3347,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .groupBy { it.category }
             .mapValues { (_, list) -> list.sumOf { toMainCurrency(it.amount, it.currencyCode) } }
 
-        val topCategories = catSpentMap.entries
-            .map { (cat, sum) ->
-                CategorySpend(cat, sum, if (spentThisMonth > 0) (sum / spentThisMonth).toFloat() else 0f)
-            }
-            .sortedByDescending { it.amount }
-            .take(3)
+        val topCategories = com.example.data.model.LoanCategoryCodec.aggregateCategorySpend(
+            transactions = monthTx.filter { it.type == TransactionType.EXPENSE },
+            prefs = prefs,
+            loans = dbData.loans,
+            totalBase = spentThisMonth,
+            amountSelector = { toMainCurrency(it.amount, it.currencyCode) }
+        ).take(3)
 
         val activeCurrencyCodes = MultiCurrencyBudgetStreakCalculator.resolvePlanActiveCurrencyCodes(
             prefs = prefs,
@@ -2888,7 +3372,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val currencyBudgetSummaries = MultiCurrencyBudgetStreakCalculator.computeBudgetSummaries(
             activeCurrencyCodes = homeActiveCurrencies,
             prefs = prefs,
-            monthTransactions = monthTx
+            monthTransactions = monthTx,
+            loans = dbData.loans
         )
         val currencyStreakSummaries = MultiCurrencyBudgetStreakCalculator.computeStreakSummaries(
             activeCurrencyCodes = homeActiveCurrencies,
@@ -2916,7 +3401,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             mainCurrencyCode = mainCurCode,
             marketSnapshot = marketSnapshot,
             totalInvestedCapital = totalInvestedCapital,
-            cumulativeInvestmentProfit = totalInvestmentProfit
+            cumulativeInvestmentProfit = totalInvestmentProfit,
+            prefs = prefs,
+            loans = dbData.loans
         )
 
         val alerts = buildSmartAlerts(
@@ -2979,7 +3466,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         mainCurrencyCode: String = "BDT",
         marketSnapshot: MarketSnapshot = MarketSnapshot.defaultReference(),
         totalInvestedCapital: Double = 0.0,
-        cumulativeInvestmentProfit: Double = 0.0
+        cumulativeInvestmentProfit: Double = 0.0,
+        prefs: UserPrefs = UserPrefs(),
+        loans: List<LoanEntity> = emptyList()
     ): AnalyticsSnapshot {
         val activeTz = timeContext.timeZone
         val startCal = Calendar.getInstance(activeTz).apply {
@@ -3061,23 +3550,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             null
         }
 
-        val breakdown = periodTx
-            .filter { it.type == TransactionType.EXPENSE }
-            .groupBy { it.category }
-            .map { (cat, list) ->
-                val sum = list.sumOf { toMain(it) }
-                CategorySpend(cat, sum, if (totalExpense > 0) (sum / totalExpense).toFloat() else 0f)
-            }
-            .sortedByDescending { it.amount }
+        val breakdown = com.example.data.model.LoanCategoryCodec.aggregateCategorySpend(
+            transactions = periodTx.filter { it.type == TransactionType.EXPENSE },
+            prefs = prefs,
+            loans = loans,
+            totalBase = totalExpense,
+            amountSelector = { toMain(it) }
+        )
 
-        val incomeBreakdown = periodTx
-            .filter { it.type == TransactionType.INCOME }
-            .groupBy { it.category }
-            .map { (cat, list) ->
-                val sum = list.sumOf { toMain(it) }
-                CategorySpend(cat, sum, if (totalIncome > 0) (sum / totalIncome).toFloat() else 0f)
-            }
-            .sortedByDescending { it.amount }
+        val incomeBreakdown = com.example.data.model.LoanCategoryCodec.aggregateCategorySpend(
+            transactions = periodTx.filter { it.type == TransactionType.INCOME },
+            prefs = prefs,
+            loans = loans,
+            totalBase = totalIncome,
+            amountSelector = { toMain(it) }
+        )
 
         // Build trend buckets (up to 10 buckets or daily buckets for week/month) in active local timezone
         val dayFormat = SimpleDateFormat("dd", Locale.getDefault()).apply { timeZone = activeTz }

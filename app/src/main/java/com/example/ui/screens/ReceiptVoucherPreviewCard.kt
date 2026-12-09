@@ -26,6 +26,8 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.PointOfSale
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -50,6 +52,7 @@ import com.example.data.local.AccountEntity
 import com.example.data.model.AccountType
 import com.example.data.model.AppCurrency
 import com.example.data.model.ReceiptDocumentKind
+import com.example.data.model.ReceiptTransferFlow
 import com.example.data.model.TransactionType
 import com.example.localization.AppLanguage
 import com.example.localization.BdtFormatter
@@ -85,7 +88,14 @@ fun ReceiptVoucherPreviewCard(
     referenceType: String = "",
     documentKind: ReceiptDocumentKind = ReceiptDocumentKind.RETAIL_DINING_EXPENSE,
     onSelectDocumentKind: ((ReceiptDocumentKind) -> Unit)? = null,
-    invoiceOrReceiptNo: String = ""
+    invoiceOrReceiptNo: String = "",
+    transferFlow: ReceiptTransferFlow = ReceiptTransferFlow.GENERAL_SLIP,
+    paymentChannelLabel: String = "",
+    destinationCurrencyCode: String = "",
+    destinationAmount: Double = 0.0,
+    exchangeRate: Double = 0.0,
+    sourceCountryCode: String = "",
+    destinationCountryCode: String = ""
 ) {
     val crystal = LocalCrystalColors.current
     val isBn = language.isBangla
@@ -205,11 +215,18 @@ fun ReceiptVoucherPreviewCard(
             }
         }
 
-        // Step-1 Detected Receipt Archetype Strip (Bank/Transfer vs Retail/Dining vs Sale/Income — manually overridable)
-        val docKindIcon = when (documentKind) {
-            ReceiptDocumentKind.BANK_TRANSFER_SLIP -> Icons.Filled.AccountBalance
-            ReceiptDocumentKind.RETAIL_DINING_EXPENSE -> Icons.AutoMirrored.Filled.ReceiptLong
-            ReceiptDocumentKind.SALE_INCOME_RECEIPT -> Icons.Filled.PointOfSale
+        // Step-1 Detected Receipt Archetype & Flow Strip (manually overridable)
+        val docKindIcon = when {
+            transferFlow == ReceiptTransferFlow.INTERNATIONAL_REMITTANCE -> Icons.Filled.Public
+            transferFlow == ReceiptTransferFlow.MFS_BANGLA_QR -> Icons.Filled.QrCode2
+            documentKind == ReceiptDocumentKind.BANK_TRANSFER_SLIP -> Icons.Filled.AccountBalance
+            documentKind == ReceiptDocumentKind.SALE_INCOME_RECEIPT -> Icons.Filled.PointOfSale
+            else -> Icons.AutoMirrored.Filled.ReceiptLong
+        }
+        val detectedHeadline = if (transferFlow != ReceiptTransferFlow.GENERAL_SLIP) {
+            transferFlow.label(language)
+        } else {
+            documentKind.badgeLabel(language)
         }
         Surface(
             color = MaterialTheme.colorScheme.surface.copy(alpha = if (crystal.isDark) 0.50f else 0.74f),
@@ -222,27 +239,53 @@ fun ReceiptVoucherPreviewCard(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Icon(
-                        imageVector = docKindIcon,
-                        contentDescription = null,
-                        tint = accentColor,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = if (isBn) {
-                            "ধরণ: ${documentKind.badgeLabel(language)}"
-                        } else {
-                            "Detected: ${documentKind.badgeLabel(language)}"
-                        },
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.testTag("receipt_detected_doc_kind_badge")
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = docKindIcon,
+                            contentDescription = null,
+                            tint = accentColor,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = if (isBn) {
+                                "ধরন: $detectedHeadline"
+                            } else {
+                                "Flow: $detectedHeadline"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("receipt_detected_doc_kind_badge")
+                        )
+                    }
+                    if (paymentChannelLabel.isNotBlank() &&
+                        !detectedHeadline.contains(paymentChannelLabel, ignoreCase = true)
+                    ) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = if (crystal.isDark) 0.22f else 0.12f),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = paymentChannelLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    .testTag("receipt_detected_channel_badge")
+                            )
+                        }
+                    }
                 }
                 if (onSelectDocumentKind != null) {
                     Row(
@@ -363,6 +406,67 @@ fun ReceiptVoucherPreviewCard(
                     color = crystal.mutedText,
                     modifier = Modifier.testTag("receipt_preview_fee_line")
                 )
+            }
+            if (transferFlow == ReceiptTransferFlow.INTERNATIONAL_REMITTANCE &&
+                (destinationAmount > 0.0 || exchangeRate > 0.0 || destinationCurrencyCode.isNotBlank())
+            ) {
+                val corridorPrefix = if (sourceCountryCode.isNotBlank() && destinationCountryCode.isNotBlank()) {
+                    "$sourceCountryCode → $destinationCountryCode  •  "
+                } else {
+                    ""
+                }
+                val destAmtText = if (destinationAmount > 0.0 && destinationCurrencyCode.isNotBlank()) {
+                    formatVoucherAmount(destinationAmount, destinationCurrencyCode, language)
+                } else {
+                    destinationCurrencyCode
+                }
+                val rateText = if (exchangeRate > 0.0) {
+                    val formattedRate = String.format(Locale.US, "%.2f", exchangeRate)
+                    if (isBn) "  •  রেট: $formattedRate" else "  •  Rate: $formattedRate"
+                } else {
+                    ""
+                }
+                val remitLine = buildString {
+                    append(corridorPrefix)
+                    if (destAmtText.isNotBlank()) {
+                        append(if (isBn) "প্রাপক পাবেন: $destAmtText" else "Payout: $destAmtText")
+                    }
+                    append(rateText)
+                }.trim()
+                if (remitLine.isNotBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = if (crystal.isDark) 0.16f else 0.10f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp)
+                            .testTag("receipt_remittance_corridor_strip")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Public,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = remitLine,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
             }
             if (referenceId.isNotBlank()) {
                 val refKind = ReceiptVoucherMatcher.resolveReferenceKind(
@@ -575,7 +679,7 @@ fun ReceiptTempStorageNoticeBanner(
             )
             Text(
                 text = if (isBn) {
-                    "রসিদ বা স্ক্রিনশট স্থায়ীভাবে ফোনে সেভ হয় না — হিসাব সেভ বা বন্ধ করার সাথে সাথে অস্থায়ী ছবি মুছে যায়।"
+                    "রসিদের ছবি স্থায়ীভাবে ফোনে সেভ হয় না — হিসাব সেভ বা বন্ধ করার সাথে সাথে অস্থায়ী ছবি মুছে যায়।"
                 } else {
                     "Scanned images are temporary only — auto-cleared on save or dismiss with zero storage bloat."
                 },

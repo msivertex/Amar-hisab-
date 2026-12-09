@@ -38,6 +38,7 @@ data class UserPrefs(
     val isDarkTheme: Boolean = false,
     val themeMode: AppThemeMode = AppThemeMode.LIGHT,
     val colourTheme: AppColourTheme = AppColourTheme.SKY_CYAN,
+    val customThemeColorArgb: Long = 0xFF0284C7L,
     val monthlyBudget: Double = 0.0,
     val monthlyBudgetsByCurrency: Map<String, Double> = emptyMap(),
     val userName: String = "",
@@ -96,7 +97,8 @@ data class UserPrefs(
     val drivePendingSync: Boolean = false,
     val driveLastLocalModifiedAtMillis: Long = 0L,
     val driveFolderLinked: Boolean = false,
-    val lastLocalOwnerEmail: String = ""
+    val lastLocalOwnerEmail: String = "",
+    val customLabelTranslationsJson: String = ""
 ) {
     val userCountry: AppCountry
         get() = AppCountry.fromCode(userCountryCode)
@@ -198,6 +200,7 @@ class UserPreferencesRepository(private val context: Context) {
         val ACCOUNT_CARD_ORDER = stringPreferencesKey("account_card_order")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val COLOUR_THEME = stringPreferencesKey("colour_theme")
+        val CUSTOM_THEME_COLOR_ARGB = longPreferencesKey("custom_theme_color_argb")
         val CATEGORY_ORDER_EXPENSE = stringPreferencesKey("category_order_expense")
         val CATEGORY_ORDER_INCOME = stringPreferencesKey("category_order_income")
         val CATEGORY_ORDER_TRANSFER = stringPreferencesKey("category_order_transfer")
@@ -223,6 +226,7 @@ class UserPreferencesRepository(private val context: Context) {
         val DRIVE_LAST_LOCAL_MODIFIED_AT = longPreferencesKey("drive_last_local_modified_at_millis")
         val DRIVE_FOLDER_LINKED = booleanPreferencesKey("drive_folder_linked")
         val LAST_LOCAL_OWNER_EMAIL = stringPreferencesKey("last_local_owner_email")
+        val CUSTOM_LABEL_TRANSLATIONS_JSON = stringPreferencesKey("custom_label_translations_json")
     }
 
     val userPrefs: Flow<UserPrefs> = context.dataStore.data.map { prefs ->
@@ -277,6 +281,7 @@ class UserPreferencesRepository(private val context: Context) {
             isDarkTheme = legacyDark,
             themeMode = themeMode,
             colourTheme = colourTheme,
+            customThemeColorArgb = prefs[Keys.CUSTOM_THEME_COLOR_ARGB] ?: 0xFF0284C7L,
             monthlyBudget = prefs[Keys.MONTHLY_BUDGET] ?: 0.0,
             monthlyBudgetsByCurrency = decodeCurrencyBudgets(prefs[Keys.MONTHLY_BUDGETS_BY_CURRENCY] ?: ""),
             userName = (prefs[Keys.USER_NAME] ?: "").let { stored ->
@@ -358,35 +363,60 @@ class UserPreferencesRepository(private val context: Context) {
             drivePendingSync = prefs[Keys.DRIVE_PENDING_SYNC] ?: false,
             driveLastLocalModifiedAtMillis = prefs[Keys.DRIVE_LAST_LOCAL_MODIFIED_AT] ?: 0L,
             driveFolderLinked = prefs[Keys.DRIVE_FOLDER_LINKED] ?: false,
-            lastLocalOwnerEmail = prefs[Keys.LAST_LOCAL_OWNER_EMAIL] ?: ""
-        )
+            lastLocalOwnerEmail = prefs[Keys.LAST_LOCAL_OWNER_EMAIL] ?: "",
+            customLabelTranslationsJson = prefs[Keys.CUSTOM_LABEL_TRANSLATIONS_JSON] ?: ""
+        ).also { resolved ->
+            StartupThemeCache.syncFromPrefs(context, resolved)
+            if (resolved.customLabelTranslationsJson.isNotBlank()) {
+                com.example.localization.CustomLabelLocalizationEngine.hydratePersistentTranslations(
+                    resolved.customLabelTranslationsJson
+                )
+            }
+        }
+    }
+
+    suspend fun setCustomLabelTranslationsJson(json: String) {
+        context.dataStore.edit { prefs ->
+            if (json.isBlank()) {
+                prefs.remove(Keys.CUSTOM_LABEL_TRANSLATIONS_JSON)
+            } else {
+                prefs[Keys.CUSTOM_LABEL_TRANSLATIONS_JSON] = json
+            }
+        }
     }
 
     suspend fun toggleLanguage(current: AppLanguage) {
         val next = if (current == AppLanguage.EN) AppLanguage.BN else AppLanguage.EN
+        StartupThemeCache.writeLanguage(context, next)
         context.dataStore.edit { it[Keys.LANGUAGE] = next.code }
     }
 
     suspend fun setLanguage(language: AppLanguage) {
+        StartupThemeCache.writeLanguage(context, language)
         context.dataStore.edit { it[Keys.LANGUAGE] = language.code }
     }
 
     suspend fun toggleDarkTheme(currentDark: Boolean) {
         val nextDark = !currentDark
+        val nextMode = if (nextDark) AppThemeMode.DARK else AppThemeMode.LIGHT
+        StartupThemeCache.writeThemeMode(context, nextMode)
         context.dataStore.edit { prefs ->
             prefs[Keys.IS_DARK_THEME] = nextDark
-            prefs[Keys.THEME_MODE] = if (nextDark) AppThemeMode.DARK.name else AppThemeMode.LIGHT.name
+            prefs[Keys.THEME_MODE] = nextMode.name
         }
     }
 
     suspend fun setDarkTheme(isDark: Boolean) {
+        val nextMode = if (isDark) AppThemeMode.DARK else AppThemeMode.LIGHT
+        StartupThemeCache.writeThemeMode(context, nextMode)
         context.dataStore.edit { prefs ->
             prefs[Keys.IS_DARK_THEME] = isDark
-            prefs[Keys.THEME_MODE] = if (isDark) AppThemeMode.DARK.name else AppThemeMode.LIGHT.name
+            prefs[Keys.THEME_MODE] = nextMode.name
         }
     }
 
     suspend fun setThemeMode(mode: AppThemeMode) {
+        StartupThemeCache.writeThemeMode(context, mode)
         context.dataStore.edit { prefs ->
             prefs[Keys.THEME_MODE] = mode.name
             if (mode != AppThemeMode.AUTO) {
@@ -396,7 +426,17 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     suspend fun setColourTheme(theme: AppColourTheme) {
+        StartupThemeCache.writeColourTheme(context, theme)
         context.dataStore.edit { it[Keys.COLOUR_THEME] = theme.name }
+    }
+
+    suspend fun setCustomThemeColor(colorArgb: Long) {
+        val opaqueArgb = colorArgb or 0xFF000000L
+        StartupThemeCache.writeCustomThemeColor(context, opaqueArgb)
+        context.dataStore.edit { prefs ->
+            prefs[Keys.CUSTOM_THEME_COLOR_ARGB] = opaqueArgb
+            prefs[Keys.COLOUR_THEME] = AppColourTheme.CUSTOM.name
+        }
     }
 
     suspend fun updateProfileAndBudget(userName: String, monthlyBudget: Double) {
@@ -542,6 +582,15 @@ class UserPreferencesRepository(private val context: Context) {
             prefs[Keys.MONTHLY_BUDGETS_BY_CURRENCY] = ""
             prefs[Keys.DEFAULT_ACCOUNT_ID] = 0L
             prefs[Keys.ACCOUNT_CARD_ORDER] = ""
+            prefs.remove(Keys.CATEGORY_ORDER_EXPENSE)
+            prefs.remove(Keys.CATEGORY_ORDER_INCOME)
+            prefs.remove(Keys.CATEGORY_ORDER_TRANSFER)
+            prefs[Keys.CATEGORY_SORT_MODE] = CategorySortMode.DEFAULT.name
+            prefs.remove(Keys.MANAGED_CATEGORIES_JSON)
+            prefs.remove(Keys.DELETED_CATEGORY_IDS)
+            prefs.remove(Keys.HOME_SECTION_ORDER)
+            prefs.remove(Keys.HIDDEN_HOME_SECTIONS)
+            prefs[Keys.HOME_LAYOUT_STYLE] = HomeLayoutStyle.WALLET_STACK.name
             prefs[Keys.NOTIFICATION_LOG_JSON] = ""
             prefs[Keys.DRIVE_PENDING_SYNC] = false
             prefs[Keys.DRIVE_FOLDER_LINKED] = false
@@ -876,9 +925,24 @@ class UserPreferencesRepository(private val context: Context) {
             TransactionType.INCOME -> Keys.CATEGORY_ORDER_INCOME
             TransactionType.TRANSFER -> Keys.CATEGORY_ORDER_TRANSFER
         }
+        val cleanIds = orderedIds.filter { it.isNotBlank() }.distinct()
         context.dataStore.edit { prefs ->
-            prefs[key] = orderedIds.joinToString(",")
+            prefs[key] = cleanIds.joinToString(",")
             prefs[Keys.CATEGORY_SORT_MODE] = CategorySortMode.CUSTOM.name
+            val orderIndex = cleanIds.withIndex().associate { (idx, id) -> id to idx }
+            val existingOverrides = BuiltInCategoriesCatalog
+                .decodeOverridesFromJson(prefs[Keys.MANAGED_CATEGORIES_JSON] ?: "")
+            if (existingOverrides.isNotEmpty()) {
+                val updatedOverrides = existingOverrides.map { item ->
+                    if (item.type == type) {
+                        orderIndex[item.id]?.let { idx -> item.copy(sortOrder = idx) } ?: item
+                    } else {
+                        item
+                    }
+                }
+                prefs[Keys.MANAGED_CATEGORIES_JSON] =
+                    BuiltInCategoriesCatalog.encodeOverridesToJson(updatedOverrides)
+            }
         }
     }
 
@@ -934,6 +998,187 @@ class UserPreferencesRepository(private val context: Context) {
         context.dataStore.edit { prefs ->
             prefs[Keys.MANAGED_CATEGORIES_JSON] = BuiltInCategoriesCatalog.encodeOverridesToJson(overrides)
             prefs[Keys.DELETED_CATEGORY_IDS] = deletedIds.filter { it.isNotBlank() }.joinToString(",")
+        }
+    }
+
+    suspend fun restoreCategoryOrders(
+        expenseOrder: List<String>,
+        incomeOrder: List<String>,
+        transferOrder: List<String>,
+        sortMode: CategorySortMode
+    ) {
+        context.dataStore.edit { prefs ->
+            if (expenseOrder.isNotEmpty()) {
+                prefs[Keys.CATEGORY_ORDER_EXPENSE] = expenseOrder.distinct().joinToString(",")
+            } else {
+                prefs.remove(Keys.CATEGORY_ORDER_EXPENSE)
+            }
+            if (incomeOrder.isNotEmpty()) {
+                prefs[Keys.CATEGORY_ORDER_INCOME] = incomeOrder.distinct().joinToString(",")
+            } else {
+                prefs.remove(Keys.CATEGORY_ORDER_INCOME)
+            }
+            if (transferOrder.isNotEmpty()) {
+                prefs[Keys.CATEGORY_ORDER_TRANSFER] = transferOrder.distinct().joinToString(",")
+            } else {
+                prefs.remove(Keys.CATEGORY_ORDER_TRANSFER)
+            }
+            prefs[Keys.CATEGORY_SORT_MODE] = sortMode.name
+        }
+    }
+
+    suspend fun applyCloudProfileCustomizations(
+        displayName: String? = null,
+        userCountryCode: String? = null,
+        mainCurrencyCode: String? = null,
+        secondaryCurrencyCode: String? = null,
+        monthlyBudget: Double? = null,
+        monthlyBudgetsByCurrency: Map<String, Double>? = null,
+        accountOrder: List<Long>? = null,
+        categoryOrderExpense: List<String>? = null,
+        categoryOrderIncome: List<String>? = null,
+        categoryOrderTransfer: List<String>? = null,
+        categorySortMode: CategorySortMode? = null,
+        managedCategoryOverrides: List<ManagedCategoryItem>? = null,
+        deletedCategoryIds: Set<String>? = null,
+        homeSectionOrder: List<HomeSectionId>? = null,
+        hiddenHomeSections: Set<HomeSectionId>? = null,
+        homeLayoutStyle: HomeLayoutStyle? = null,
+        language: AppLanguage? = null,
+        themeMode: AppThemeMode? = null,
+        colourTheme: AppColourTheme? = null,
+        customThemeColorArgb: Long? = null,
+        enableSubcategories: Boolean? = null,
+        autoOpenKeypad: Boolean? = null,
+        defaultAccountId: Long? = null,
+        startOfWeek: StartOfWeek? = null,
+        hapticFeedbackEnabled: Boolean? = null,
+        notifBudgetAlerts: Boolean? = null,
+        notifCreditAlerts: Boolean? = null,
+        notifLoanReminders: Boolean? = null,
+        notifDailyReminderEnabled: Boolean? = null,
+        notifDailyReminderHour: Int? = null,
+        notifDailyReminderMinute: Int? = null,
+        voiceAlertEnabled: Boolean? = null,
+        voiceAlertHonorific: VoiceAlertHonorific? = null,
+        notifLoanDayBeforeEnabled: Boolean? = null,
+        notifLoanReminderHour: Int? = null,
+        notifLoanReminderMinute: Int? = null,
+        notifHighSpendAlertEnabled: Boolean? = null,
+        notifDailySpendLimit: Double? = null
+    ) {
+        context.dataStore.edit { prefs ->
+            if (!displayName.isNullOrBlank()) prefs[Keys.USER_NAME] = displayName.trim()
+            if (!userCountryCode.isNullOrBlank()) {
+                prefs[Keys.USER_COUNTRY_CODE] = AppCountry.fromCode(userCountryCode).code
+            }
+            val resolvedMainCode = if (!mainCurrencyCode.isNullOrBlank()) {
+                AppCurrency.fromCode(mainCurrencyCode).code.also { prefs[Keys.MAIN_CURRENCY_CODE] = it }
+            } else {
+                AppCurrency.fromCode(prefs[Keys.MAIN_CURRENCY_CODE]).code
+            }
+            if (secondaryCurrencyCode != null) {
+                val normSec = AppCurrency.fromCodeOrNull(secondaryCurrencyCode)?.code ?: ""
+                prefs[Keys.SECONDARY_CURRENCY_CODE] =
+                    if (normSec.equals(resolvedMainCode, ignoreCase = true)) "" else normSec
+            }
+            val mergedBudgets = decodeCurrencyBudgets(prefs[Keys.MONTHLY_BUDGETS_BY_CURRENCY] ?: "").toMutableMap()
+            monthlyBudgetsByCurrency?.forEach { (rawCode, amt) ->
+                if (amt.isFinite() && amt >= 0.0) {
+                    mergedBudgets[AppCurrency.fromCode(rawCode).code] = amt
+                }
+            }
+            if (monthlyBudget != null && monthlyBudget.isFinite() && monthlyBudget >= 0.0) {
+                prefs[Keys.MONTHLY_BUDGET] = monthlyBudget
+                if (resolvedMainCode !in mergedBudgets && monthlyBudget > 0.0) {
+                    mergedBudgets[resolvedMainCode] = monthlyBudget
+                }
+            }
+            if (mergedBudgets.isNotEmpty()) {
+                prefs[Keys.MONTHLY_BUDGETS_BY_CURRENCY] = encodeCurrencyBudgets(mergedBudgets)
+                mergedBudgets[resolvedMainCode]?.let { prefs[Keys.MONTHLY_BUDGET] = it }
+            }
+            if (accountOrder != null) {
+                prefs[Keys.ACCOUNT_CARD_ORDER] = accountOrder.distinct().joinToString(",")
+            }
+            if (categoryOrderExpense != null) {
+                val clean = categoryOrderExpense.filter { it.isNotBlank() }.distinct()
+                if (clean.isNotEmpty()) prefs[Keys.CATEGORY_ORDER_EXPENSE] = clean.joinToString(",")
+                else prefs.remove(Keys.CATEGORY_ORDER_EXPENSE)
+            }
+            if (categoryOrderIncome != null) {
+                val clean = categoryOrderIncome.filter { it.isNotBlank() }.distinct()
+                if (clean.isNotEmpty()) prefs[Keys.CATEGORY_ORDER_INCOME] = clean.joinToString(",")
+                else prefs.remove(Keys.CATEGORY_ORDER_INCOME)
+            }
+            if (categoryOrderTransfer != null) {
+                val clean = categoryOrderTransfer.filter { it.isNotBlank() }.distinct()
+                if (clean.isNotEmpty()) prefs[Keys.CATEGORY_ORDER_TRANSFER] = clean.joinToString(",")
+                else prefs.remove(Keys.CATEGORY_ORDER_TRANSFER)
+            }
+            if (categorySortMode != null) {
+                prefs[Keys.CATEGORY_SORT_MODE] = categorySortMode.name
+            }
+            if (managedCategoryOverrides != null) {
+                prefs[Keys.MANAGED_CATEGORIES_JSON] =
+                    BuiltInCategoriesCatalog.encodeOverridesToJson(managedCategoryOverrides)
+            }
+            if (deletedCategoryIds != null) {
+                prefs[Keys.DELETED_CATEGORY_IDS] = deletedCategoryIds.filter { it.isNotBlank() }.joinToString(",")
+            }
+            if (!homeSectionOrder.isNullOrEmpty()) {
+                val cleanOrder = homeSectionOrder.distinct().let { list ->
+                    list + HomeSectionId.entries.filterNot { it in list }
+                }
+                prefs[Keys.HOME_SECTION_ORDER] = cleanOrder.joinToString(",") { it.name }
+                prefs[Keys.HOME_SECTION_ORDER_VERSION] = HOME_SECTION_ORDER_SCHEMA_VERSION
+            }
+            if (hiddenHomeSections != null) {
+                prefs[Keys.HIDDEN_HOME_SECTIONS] = hiddenHomeSections.joinToString(",") { it.name }
+            }
+            if (homeLayoutStyle != null) {
+                prefs[Keys.HOME_LAYOUT_STYLE] = homeLayoutStyle.name
+            }
+            if (language != null) {
+                StartupThemeCache.writeLanguage(context, language)
+                prefs[Keys.LANGUAGE] = language.code
+            }
+            if (themeMode != null) {
+                StartupThemeCache.writeThemeMode(context, themeMode)
+                prefs[Keys.THEME_MODE] = themeMode.name
+                if (themeMode != AppThemeMode.AUTO) {
+                    prefs[Keys.IS_DARK_THEME] = (themeMode == AppThemeMode.DARK)
+                }
+            }
+            if (colourTheme != null) {
+                StartupThemeCache.writeColourTheme(context, colourTheme)
+                prefs[Keys.COLOUR_THEME] = colourTheme.name
+            }
+            if (customThemeColorArgb != null) {
+                val opaqueArgb = customThemeColorArgb or 0xFF000000L
+                StartupThemeCache.writeCustomThemeColor(context, opaqueArgb)
+                prefs[Keys.CUSTOM_THEME_COLOR_ARGB] = opaqueArgb
+            }
+            if (enableSubcategories != null) prefs[Keys.ENABLE_SUBCATEGORIES] = enableSubcategories
+            if (autoOpenKeypad != null) prefs[Keys.AUTO_OPEN_KEYPAD] = autoOpenKeypad
+            if (defaultAccountId != null && defaultAccountId >= 0L) prefs[Keys.DEFAULT_ACCOUNT_ID] = defaultAccountId
+            if (startOfWeek != null) prefs[Keys.START_OF_WEEK] = startOfWeek.name
+            if (hapticFeedbackEnabled != null) prefs[Keys.HAPTIC_ENABLED] = hapticFeedbackEnabled
+            if (notifBudgetAlerts != null) prefs[Keys.NOTIF_BUDGET] = notifBudgetAlerts
+            if (notifCreditAlerts != null) prefs[Keys.NOTIF_CREDIT] = notifCreditAlerts
+            if (notifLoanReminders != null) prefs[Keys.NOTIF_LOAN] = notifLoanReminders
+            if (notifDailyReminderEnabled != null) prefs[Keys.NOTIF_DAILY_ENABLED] = notifDailyReminderEnabled
+            if (notifDailyReminderHour != null) prefs[Keys.NOTIF_DAILY_HOUR] = notifDailyReminderHour.coerceIn(0, 23)
+            if (notifDailyReminderMinute != null) prefs[Keys.NOTIF_DAILY_MINUTE] = notifDailyReminderMinute.coerceIn(0, 59)
+            if (voiceAlertEnabled != null) prefs[Keys.VOICE_ALERT_ENABLED] = voiceAlertEnabled
+            if (voiceAlertHonorific != null) prefs[Keys.VOICE_ALERT_HONORIFIC] = voiceAlertHonorific.code
+            if (notifLoanDayBeforeEnabled != null) prefs[Keys.NOTIF_LOAN_DAY_BEFORE] = notifLoanDayBeforeEnabled
+            if (notifLoanReminderHour != null) prefs[Keys.NOTIF_LOAN_HOUR] = notifLoanReminderHour.coerceIn(0, 23)
+            if (notifLoanReminderMinute != null) prefs[Keys.NOTIF_LOAN_MINUTE] = notifLoanReminderMinute.coerceIn(0, 59)
+            if (notifHighSpendAlertEnabled != null) prefs[Keys.NOTIF_HIGH_SPEND] = notifHighSpendAlertEnabled
+            if (notifDailySpendLimit != null && notifDailySpendLimit >= 0.0) {
+                prefs[Keys.NOTIF_DAILY_SPEND_LIMIT] = notifDailySpendLimit
+            }
         }
     }
 

@@ -112,11 +112,16 @@ class CustomCardColorPickerRobolectricTest {
 
         composeRule.waitForIdle()
 
-        // Existing preset swatches remain visible alongside the custom color wheel "+" button
+        // Card Color arrow-tab selector opens the bottom color sheet containing presets + custom color builder
         composeRule.onNodeWithTag("wizard_card_color_picker").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("wizard_card_color_0").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("wizard_card_color_custom_button")
+        composeRule.onNodeWithTag("wizard_card_color_selector_card")
             .performScrollTo()
+            .assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("wizard_card_color_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("wizard_card_color_0").assertIsDisplayed()
+        composeRule.onNodeWithTag("wizard_card_color_custom_button")
             .assertIsDisplayed()
             .performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitForIdle()
@@ -159,14 +164,10 @@ class CustomCardColorPickerRobolectricTest {
             .performClick()
         composeRule.waitForIdle()
 
-        // Modal closes, custom swatch appears as active in wizard row, and saving persists exact colorArgb
+        // Modal closes, raw HEX badge stays hidden on Card Color selector, and custom color saves accurately
         composeRule.onNodeWithTag("custom_color_picker_sheet").assertDoesNotExist()
         composeRule.onNodeWithTag("wizard_card_color_picker").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("wizard_card_color_custom_active")
-            .performScrollTo()
-            .assertIsDisplayed()
-        composeRule.onNodeWithTag("wizard_card_color_hex_badge").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("#1E40AF").assertIsDisplayed()
+        composeRule.onNodeWithTag("wizard_card_color_hex_badge").assertDoesNotExist()
 
         composeRule.onNodeWithTag("wizard_save_account_button")
             .performScrollTo()

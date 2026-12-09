@@ -6,7 +6,10 @@ import androidx.core.content.FileProvider
 import com.example.data.local.AccountEntity
 import com.example.data.model.AppCurrency
 import com.example.data.model.InternationalBankCatalog
+import com.example.data.model.ManagedCategoryItem
 import com.example.data.model.ReceiptDocumentKind
+import com.example.data.model.ReceiptTransferFlow
+import com.example.data.model.SubcategoryOption
 import com.example.data.model.TransactionType
 import com.example.localization.AppLanguage
 import java.io.File
@@ -24,6 +27,14 @@ enum class ReferenceIdKind {
 data class ParsedReferenceId(
     val id: String,
     val kind: ReferenceIdKind
+)
+
+data class CrossBorderRemittanceInfo(
+    val destinationCurrencyCode: String = "",
+    val destinationAmount: Double = 0.0,
+    val exchangeRate: Double = 0.0,
+    val sourceCountryCode: String = "",
+    val destinationCountryCode: String = ""
 )
 
 data class MatchedAccountResult(
@@ -142,18 +153,23 @@ object ReceiptVoucherMatcher {
         "nagad" to listOf("nagad", "নগদ"),
         "rocket" to listOf("rocket", "রকেট", "dbbl mobile"),
         "upay" to listOf("upay", "উপায়", "উপায়"),
+        "tap" to listOf("trust axiata pay", "tap wallet", "ট্যাপ"),
+        "ok wallet" to listOf("ok wallet", "ওকে ওয়ালেট"),
+        "mcash" to listOf("mcash", "m-cash", "এমক্যাশ"),
+        "surecash" to listOf("surecash", "শিওরক্যাশ"),
+        "islamic wallet" to listOf("islamic wallet", "ইসলামিক ওয়ালেট"),
         "city bank" to listOf("city bank", "citytouch", "city", "সিটি ব্যাংক", "সিটি"),
         "dutch-bangla bank" to listOf("dutch-bangla", "dutch bangla", "dutchbangla", "dbbl", "nexuspay", "ডাচ-বাংলা", "ডাচ বাংলা", "ডাচবাংলা", "ডিবিবিএল"),
         "brac bank" to listOf("brac bank", "brac", "astha", "ব্র্যাক ব্যাংক", "ব্র্যাক"),
         "islami bank" to listOf("islami bank", "ibbl", "cellfin", "ইসলামী ব্যাংক", "ইসলামি ব্যাংক"),
-        "trust bank" to listOf("trust bank", "tap", "ট্রাস্ট ব্যাংক"),
+        "trust bank" to listOf("trust bank", "trust bank limited", "tbl", "trust money", "ট্রাস্ট ব্যাংক", "টিবিএল"),
         "sonali bank" to listOf("sonali bank", "sonali", "সোনালী ব্যাংক"),
-        "eastern bank" to listOf("eastern bank", "ebl", "ইস্টার্ন ব্যাংক", "ইবিএল"),
-        "prime bank" to listOf("prime bank", "প্রাইম ব্যাংক"),
-        "pubali bank" to listOf("pubali bank", "pubali", "পূবালী ব্যাংক", "পূবালী"),
-        "ucb" to listOf("united commercial bank", "ucb", "ইউসিবি"),
+        "eastern bank" to listOf("eastern bank", "ebl", "skybanking", "ইস্টার্ন ব্যাংক", "ইবিএল"),
+        "prime bank" to listOf("prime bank", "myprime", "প্রাইম ব্যাংক"),
+        "pubali bank" to listOf("pubali bank", "pubali", "pi banking", "পূবালী ব্যাংক", "পূবালী"),
+        "ucb" to listOf("united commercial bank", "ucb", "unet", "ইউসিবি"),
         "mutual trust bank" to listOf("mutual trust bank", "mutual trust", "mtb", "মিউচুয়াল ট্রাস্ট"),
-        "bank asia" to listOf("bank asia", "ব্যাংক এশিয়া", "ব্যাংক এশিয়া"),
+        "bank asia" to listOf("bank asia", "smart app", "ব্যাংক এশিয়া", "ব্যাংক এশিয়া"),
         "dhaka bank" to listOf("dhaka bank", "ঢাকা ব্যাংক"),
         "ab bank" to listOf("ab bank", "এবি ব্যাংক"),
         "al-arafah bank" to listOf("al-arafah", "al arafah", "আল আরাফাহ"),
@@ -171,6 +187,7 @@ object ReceiptVoucherMatcher {
         "riyad bank" to listOf("riyad bank", "riyad", "রিয়াদ ব্যাংক"),
         "alinma" to listOf("alinma", "আলইনমা"),
         "stc pay" to listOf("stc pay", "stcpay", "stc bank", "এসটিসি"),
+        "urpay" to listOf("urpay", "ইউআরপে"),
         "qnb" to listOf("qnb", "qatar national bank", "কাতার ন্যাশনাল"),
         "cbq" to listOf("cbq", "commercial bank of qatar"),
         "dukhan" to listOf("dukhan", "দুখান"),
@@ -299,6 +316,328 @@ object ReceiptVoucherMatcher {
         }
     }
 
+    private val remittanceProviderSignals = listOf(
+        "remittance", "international transfer", "cross-border", "cross border", "overseas transfer",
+        "western union", "moneygram", "remitly", "taptap send", "taptapsend", "wise", "transferwise",
+        "worldremit", "xoom", "ria money", "al muzaini", "muzaini", "al ansari", "ansari exchange",
+        "al fardan", "bec exchange", "nec exchange", "bfc", "wall street exchange", "lulu exchange",
+        "enjaz", "tahweel", "fawri", "quickpay", "stcpay international", "instarem", "swift",
+        "exchange rate", "fx rate", "receiving currency", "payout currency", "beneficiary country",
+        "রেমিট্যান্স", "বিদেশ থেকে", "দেশে টাকা", "এক্সচেঞ্জ রেট"
+    )
+
+    private val banglaQrSignals = listOf(
+        "bangla qr", "banglaqr", "bqr", "qr payment", "qr pay", "merchant qr", "scan & pay",
+        "বাংলা qr", "বাংলা কিউআর", "কিউআর পেমেন্ট"
+    )
+
+    private val bankRailSignals = listOf(
+        "beftn", "npsb", "rtgs", "eft", "binimoy", "wire transfer", "fund transfer",
+        "bank transfer", "account transfer", "iban", "routing no", "routing number",
+        "interbank", "own bank", "other bank", "ব্যাংক ট্রান্সফার"
+    )
+
+    private val mfsProviderTokens = listOf(
+        "bkash", "b-kash", "nagad", "rocket", "upay", "tap", "ok wallet", "mcash",
+        "surecash", "mycash", "islamic wallet", "mfs", "stc pay", "stcpay", "urpay",
+        "বিকাশ", "নগদ", "রকেট", "উপায়", "উপায়", "ট্যাপ", "এমএফএস"
+    )
+
+    private val bankProviderTokens = listOf(
+        "bank", "dbbl", "citytouch", "astha", "cellfin", "nexuspay", "ibl", "ibbl", "ebl",
+        "ucb", "mtb", "sebl", "mbl", "kfh", "nbk", "abk", "cbk", "kib", "al rajhi", "snb",
+        "qnb", "cbq", "enbd", "fab", "dib", "adcb", "maybank", "cimb", "hsbc", "barclays",
+        "ব্যাংক"
+    )
+
+    /**
+     * Granular transfer/receipt flow classifier supporting:
+     * Bank-to-Bank, Bank-to-MFS, MFS-to-MFS (Send Money, Cash Out, Cash In, Bangla QR, Add Money, Pay Bill),
+     * International / Cross-Border Remittance from any country, Shopping/Retail/Dining bills, and Sales/Income vouchers.
+     */
+    fun classifyTransferFlow(
+        rawText: String,
+        documentKind: ReceiptDocumentKind,
+        transactionType: TransactionType,
+        providerHint: String = "",
+        sourceAccountHint: String = "",
+        destinationAccountHint: String = "",
+        sourceCurrencyCode: String = "",
+        destinationCurrencyCode: String = "",
+        exchangeRate: Double = 0.0,
+        modelFlowRaw: String? = null
+    ): ReceiptTransferFlow {
+        val norm = normalizeForMatch("$rawText $providerHint $sourceAccountHint $destinationAccountHint")
+        val normSource = normalizeForMatch("$providerHint $sourceAccountHint")
+        val normDest = normalizeForMatch(destinationAccountHint)
+
+        val hasCrossBorderCurrency = sourceCurrencyCode.isNotBlank() &&
+            destinationCurrencyCode.isNotBlank() &&
+            !sourceCurrencyCode.equals(destinationCurrencyCode, ignoreCase = true)
+        val hasRemittanceSignal = hasCrossBorderCurrency ||
+            exchangeRate > 0.0 ||
+            remittanceProviderSignals.any { matchesToken(norm, it) }
+
+        if (hasRemittanceSignal) {
+            return ReceiptTransferFlow.INTERNATIONAL_REMITTANCE
+        }
+
+        // Bangla QR / QR merchant payments
+        if (banglaQrSignals.any { matchesToken(norm, it) }) {
+            return ReceiptTransferFlow.MFS_BANGLA_QR
+        }
+
+        val hasAnyMfs = mfsProviderTokens.any { matchesToken(norm, it) }
+        val hasSourceMfs = mfsProviderTokens.any { matchesToken(normSource, it) }
+        val hasDestMfs = mfsProviderTokens.any { matchesToken(normDest, it) }
+        val hasAnyBank = bankProviderTokens.any { matchesToken(norm, it) } ||
+            bankRailSignals.any { matchesToken(norm, it) }
+        val hasSourceBank = bankProviderTokens.any { matchesToken(normSource, it) }
+        val hasDestBank = bankProviderTokens.any { matchesToken(normDest, it) }
+
+        // Specific MFS actions
+        if (matchesToken(norm, "cash out") || matchesToken(norm, "cash-out") ||
+            matchesToken(norm, "cashout") || matchesToken(norm, "ক্যাশ আউট") ||
+            matchesToken(norm, "ক্যাশ-আউট")
+        ) {
+            return ReceiptTransferFlow.MFS_CASH_OUT
+        }
+        if (matchesToken(norm, "cash in") || matchesToken(norm, "cash-in") ||
+            matchesToken(norm, "cashin") || matchesToken(norm, "ক্যাশ ইন") ||
+            matchesToken(norm, "ক্যাশ-ইন")
+        ) {
+            return ReceiptTransferFlow.MFS_CASH_IN
+        }
+        if (matchesToken(norm, "add money") || matchesToken(norm, "অ্যাড মানি") || matchesToken(norm, "এড মানি")) {
+            return if (hasAnyBank && hasAnyMfs) ReceiptTransferFlow.BANK_TO_MFS else ReceiptTransferFlow.MFS_ADD_MONEY
+        }
+        if (hasAnyMfs && (matchesToken(norm, "pay bill") || matchesToken(norm, "bill pay") ||
+                matchesToken(norm, "mobile recharge") || matchesToken(norm, "বিল পে") ||
+                matchesToken(norm, "বিল পরিশোধ") || matchesToken(norm, "মোবাইল রিচার্জ"))
+        ) {
+            return ReceiptTransferFlow.MFS_PAY_BILL
+        }
+
+        // Bank -> MFS transfer (e.g., City Bank / BRAC / DBBL / IBBL -> bKash / Nagad / Rocket / Upay)
+        if ((hasSourceBank && hasDestMfs) ||
+            (hasAnyBank && hasDestMfs && !hasDestBank) ||
+            (hasAnyBank && hasAnyMfs && (matchesToken(norm, "bank to bkash") ||
+                matchesToken(norm, "bank to nagad") || matchesToken(norm, "bank to rocket") ||
+                matchesToken(norm, "bank to upay") || matchesToken(norm, "bank to mfs") ||
+                matchesToken(norm, "to bkash") || matchesToken(norm, "to nagad") ||
+                matchesToken(norm, "to rocket") || matchesToken(norm, "to upay") ||
+                matchesToken(norm, "ব্যাংক থেকে বিকাশ") || matchesToken(norm, "ব্যাংক থেকে নগদ")))
+        ) {
+            return ReceiptTransferFlow.BANK_TO_MFS
+        }
+
+        // MFS -> MFS (Send Money / wallet-to-wallet)
+        if ((hasSourceMfs && hasDestMfs) ||
+            (hasAnyMfs && !hasAnyBank && (matchesToken(norm, "send money") ||
+                matchesToken(norm, "সেন্ড মানি") || matchesToken(norm, "received money") ||
+                matchesToken(norm, "transfer") || matchesToken(norm, "binimoy")))
+        ) {
+            return ReceiptTransferFlow.MFS_TO_MFS
+        }
+
+        // Bank -> Bank transfer
+        if ((hasSourceBank && hasDestBank) ||
+            (hasAnyBank && !hasAnyMfs && (bankRailSignals.any { matchesToken(norm, it) } ||
+                documentKind == ReceiptDocumentKind.BANK_TRANSFER_SLIP))
+        ) {
+            return ReceiptTransferFlow.BANK_TO_BANK
+        }
+
+        // Respect explicit valid model flow when deterministic heuristics didn't fire
+        ReceiptTransferFlow.fromWireName(modelFlowRaw)?.takeIf { it != ReceiptTransferFlow.GENERAL_SLIP }?.let {
+            return it
+        }
+
+        return when {
+            documentKind == ReceiptDocumentKind.SALE_INCOME_RECEIPT -> ReceiptTransferFlow.SALE_INCOME_VOUCHER
+            documentKind == ReceiptDocumentKind.RETAIL_DINING_EXPENSE -> ReceiptTransferFlow.RETAIL_DINING_BILL
+            hasAnyMfs && hasAnyBank -> ReceiptTransferFlow.BANK_TO_MFS
+            hasAnyMfs -> ReceiptTransferFlow.MFS_TO_MFS
+            hasAnyBank -> ReceiptTransferFlow.BANK_TO_BANK
+            transactionType == TransactionType.INCOME -> ReceiptTransferFlow.SALE_INCOME_VOUCHER
+            else -> ReceiptTransferFlow.RETAIL_DINING_BILL
+        }
+    }
+
+    private val exchangeRatePairRegex = Regex(
+        """1\s*(KWD|KD|SAR|SR|AED|QAR|MYR|USD|EUR|GBP|INR|BDT)\s*[=:]\s*(\d{1,5}(?:,\d{3})*(?:\.\d{1,4})?)\s*(BDT|TK|KWD|SAR|AED|QAR|MYR|USD|EUR|GBP|INR)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val labeledRateRegex = Regex(
+        """(?:exchange\s*rate|fx\s*rate|conversion\s*rate|rate)\s*[:=-]?\s*(?:1\s*[A-Z]{2,3}\s*=\s*)?(\d{1,5}(?:\.\d{1,4})?)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val receiveAmountRegex = Regex(
+        """(?:receive\s*amount|payout\s*amount|beneficiary\s*gets|recipient\s*gets|amount\s*in\s*bdt|net\s*payout|প্রাপক\s*পাবে)\s*[:=-]?\s*(?:(BDT|TK|৳|KWD|KD|SAR|AED|QAR|MYR|USD|EUR|GBP|INR)\s*)?(\d{1,3}(?:,\d{2,3})*(?:\.\d{1,3})?|\d+(?:\.\d{1,3})?)\s*(BDT|TK|৳|KWD|KD|SAR|AED|QAR|MYR|USD|EUR|GBP|INR)?""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Extracts destination currency, payout amount, and FX rate from international remittance slips.
+     */
+    fun extractCrossBorderRemittanceDetails(
+        rawText: String,
+        sourceCurrencyCode: String
+    ): CrossBorderRemittanceInfo {
+        val ascii = toAsciiDigits(rawText)
+        var destCurrency = ""
+        var destAmount = 0.0
+        var rate = 0.0
+
+        exchangeRatePairRegex.find(ascii)?.let { m ->
+            val leftCur = normalizeCurrencyCode(m.groupValues[1], sourceCurrencyCode)
+            val parsedRate = m.groupValues[2].replace(",", "").toDoubleOrNull() ?: 0.0
+            val rightCur = normalizeCurrencyCode(m.groupValues[3], "BDT")
+            if (parsedRate > 0.0) {
+                rate = parsedRate
+                destCurrency = if (!rightCur.equals(sourceCurrencyCode, ignoreCase = true)) rightCur else leftCur
+            }
+        }
+        if (rate <= 0.0) {
+            labeledRateRegex.find(ascii)?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.let { parsed ->
+                if (parsed > 0.0) rate = parsed
+            }
+        }
+        receiveAmountRegex.find(ascii)?.let { m ->
+            val curRaw = m.groupValues[1].ifBlank { m.groupValues[3] }
+            val amt = m.groupValues[2].replace(",", "").toDoubleOrNull() ?: 0.0
+            if (amt > 0.0) {
+                destAmount = amt
+                if (curRaw.isNotBlank()) {
+                    destCurrency = normalizeCurrencyCode(curRaw, "BDT")
+                } else if (destCurrency.isBlank() && !sourceCurrencyCode.equals("BDT", ignoreCase = true)) {
+                    destCurrency = "BDT"
+                }
+            }
+        }
+
+        val srcCountry = countryCodeForCurrency(sourceCurrencyCode)
+        val dstCountry = if (destCurrency.isNotBlank()) countryCodeForCurrency(destCurrency) else ""
+        return CrossBorderRemittanceInfo(
+            destinationCurrencyCode = destCurrency,
+            destinationAmount = destAmount,
+            exchangeRate = rate,
+            sourceCountryCode = srcCountry,
+            destinationCountryCode = dstCountry
+        )
+    }
+
+    private fun countryCodeForCurrency(currencyCode: String): String = when (currencyCode.uppercase(Locale.US)) {
+        "BDT" -> "BD"
+        "KWD" -> "KW"
+        "SAR" -> "SA"
+        "AED" -> "AE"
+        "QAR" -> "QA"
+        "MYR" -> "MY"
+        "USD" -> "US"
+        "GBP" -> "GB"
+        "EUR" -> "EU"
+        "INR" -> "IN"
+        else -> ""
+    }
+
+    /**
+     * Picks the best matching [SubcategoryOption] for [category] (both built-in and custom) given
+     * AI suggestions, transfer flow, and receipt context text.
+     */
+    fun matchSubcategoryOption(
+        category: ManagedCategoryItem?,
+        suggestedSubcategory: String,
+        contextText: String,
+        transferFlow: ReceiptTransferFlow
+    ): SubcategoryOption? {
+        if (category == null) return null
+        val subs = category.subcategories
+        if (subs.isEmpty()) return null
+
+        val normSuggested = normalizeForMatch(suggestedSubcategory)
+        if (normSuggested.isNotBlank()) {
+            subs.firstOrNull { sub ->
+                val en = normalizeForMatch(sub.en)
+                val bn = normalizeForMatch(sub.bn)
+                val key = normalizeForMatch(sub.key)
+                normSuggested == en || normSuggested == bn || normSuggested == key ||
+                    (en.isNotBlank() && normSuggested.contains(en)) ||
+                    (bn.isNotBlank() && normSuggested.contains(bn)) ||
+                    (en.isNotBlank() && en.contains(normSuggested)) ||
+                    (bn.isNotBlank() && bn.contains(normSuggested))
+            }?.let { return it }
+        }
+
+        // Semantic + percentage/numeric bilingual match (works identically for custom & built-in subcategories)
+        val combinedText = "$suggestedSubcategory $contextText".trim()
+        UnifiedCategoryDetector.findBestSubcategory(combinedText, category)?.let { return it }
+
+        val normCtx = normalizeForMatch(contextText)
+
+        // Flow-specific subcategory mapping
+        when (transferFlow) {
+            ReceiptTransferFlow.INTERNATIONAL_REMITTANCE -> {
+                subs.firstOrNull { normalizeForMatch(it.en).contains("remittance") }?.let { return it }
+            }
+            ReceiptTransferFlow.MFS_CASH_OUT -> {
+                subs.firstOrNull { normalizeForMatch(it.en).contains("cash out") }?.let { return it }
+            }
+            ReceiptTransferFlow.BANK_TO_BANK -> {
+                subs.firstOrNull { normalizeForMatch(it.en).contains("beftn") || normalizeForMatch(it.en).contains("npsb") }
+                    ?.let { return it }
+            }
+            ReceiptTransferFlow.MFS_TO_MFS, ReceiptTransferFlow.MFS_CASH_IN, ReceiptTransferFlow.MFS_ADD_MONEY -> {
+                subs.firstOrNull { normalizeForMatch(it.en).contains("bkash") || normalizeForMatch(it.en).contains("nagad") }
+                    ?.let { return it }
+            }
+            else -> Unit
+        }
+
+        // Direct text match against subcategory labels/tokens
+        subs.firstOrNull { sub ->
+            val tokens = (normalizeForMatch(sub.en) + " " + normalizeForMatch(sub.bn))
+                .split(" ", "/", "&", "-")
+                .filter { it.length >= 3 }
+            tokens.any { token -> matchesToken(normCtx, token) }
+        }?.let { return it }
+
+        return null
+    }
+
+    /**
+     * Picks the best matching subcategory label for [category] given AI suggestions, transfer flow,
+     * and receipt text so users get both Category and Sub-Category pre-selected accurately
+     * for both built-in and manually created custom categories.
+     */
+    fun matchSubcategory(
+        category: ManagedCategoryItem?,
+        suggestedSubcategory: String,
+        contextText: String,
+        transferFlow: ReceiptTransferFlow,
+        language: AppLanguage
+    ): String {
+        if (category == null) return suggestedSubcategory.trim()
+        val matchedOpt = matchSubcategoryOption(
+            category = category,
+            suggestedSubcategory = suggestedSubcategory,
+            contextText = contextText,
+            transferFlow = transferFlow
+        )
+        if (matchedOpt != null) {
+            return matchedOpt.label(language)
+        }
+        val subs = category.subcategories
+        val cleanSuggested = suggestedSubcategory.trim()
+        if (cleanSuggested.isNotBlank() &&
+            !cleanSuggested.equals(category.en, ignoreCase = true) &&
+            !cleanSuggested.equals(category.bn, ignoreCase = true)
+        ) {
+            return cleanSuggested
+        }
+        return subs.firstOrNull()?.label(language).orEmpty()
+    }
+
     /**
      * Deterministic direction classification (Money In / Income vs Money Out / Expense vs Transfer).
      * Checks explicit voucher action keywords first, then merchant/summary context, then AI model hint.
@@ -388,15 +727,27 @@ object ReceiptVoucherMatcher {
         Regex("(?<![a-z0-9])${Regex.escape(word)}(?![a-z0-9])").containsMatchIn(text)
 
     /**
-     * Automatically matches the detected provider (bKash, Nagad, Rocket, Bank/Card name)
-     * and/or card last-4 digits and currency to the user's added accounts/cards.
+     * Automatically matches the detected source provider (bKash, Nagad, Rocket, Bank/Card name),
+     * source account hint, transfer flow direction, card last-4 digits, and currency to the user's
+     * added accounts/cards.
+     *
+     * Direction-aware contract:
+     * - For Bank -> MFS / Bank -> Bank / International Bank transfers, prioritizes source bank/card
+     *   accounts (`DEBIT_BANK` / `CREDIT_CARD`) and ignores destination MFS names (e.g., "bKash")
+     *   so the true source bank account (such as "TBL Salary") is selected instead of the recipient MFS.
+     * - For MFS -> Bank / MFS -> MFS transfers, prioritizes source MFS wallets (`MFS`) and ignores
+     *   destination bank hints.
      */
     fun matchAccount(
         accounts: List<AccountEntity>,
         providerHint: String,
         accountLast4Hint: String = "",
         currencyCode: String = "BDT",
-        allowCurrencyFallback: Boolean = true
+        allowCurrencyFallback: Boolean = true,
+        transferFlow: ReceiptTransferFlow = ReceiptTransferFlow.GENERAL_SLIP,
+        sourceAccountHint: String = "",
+        destinationAccountHint: String = "",
+        merchantOrTitleHint: String = ""
     ): MatchedAccountResult {
         if (accounts.isEmpty()) {
             return MatchedAccountResult(
@@ -407,10 +758,80 @@ object ReceiptVoucherMatcher {
             )
         }
 
-        val cleanLast4 = Regex("\\d{4}").findAll(toAsciiDigits(accountLast4Hint))
+        val expectsBankOrCardSource = transferFlow == ReceiptTransferFlow.BANK_TO_MFS ||
+            transferFlow == ReceiptTransferFlow.BANK_TO_BANK ||
+            transferFlow == ReceiptTransferFlow.INTERNATIONAL_REMITTANCE
+        val expectsMfsSource = transferFlow == ReceiptTransferFlow.MFS_TO_MFS ||
+            transferFlow == ReceiptTransferFlow.MFS_CASH_OUT ||
+            transferFlow == ReceiptTransferFlow.MFS_BANGLA_QR ||
+            transferFlow == ReceiptTransferFlow.MFS_PAY_BILL
+
+        val hasBankOrCardAccount = accounts.any {
+            it.type == com.example.data.model.AccountType.DEBIT_BANK ||
+                it.type == com.example.data.model.AccountType.CREDIT_CARD
+        }
+        val hasMfsAccount = accounts.any { it.type == com.example.data.model.AccountType.MFS }
+
+        val eligibleAccounts = when {
+            expectsBankOrCardSource && hasBankOrCardAccount -> accounts.filter {
+                it.type == com.example.data.model.AccountType.DEBIT_BANK ||
+                    it.type == com.example.data.model.AccountType.CREDIT_CARD
+            }
+            expectsMfsSource && hasMfsAccount -> accounts.filter {
+                it.type == com.example.data.model.AccountType.MFS
+            }
+            else -> accounts
+        }
+
+        val destLast4 = Regex("\\d{4}").findAll(toAsciiDigits(destinationAccountHint))
             .lastOrNull()?.value.orEmpty()
-        val normProvider = normalizeForMatch(providerHint)
-        val canonicalProviderKey = resolveCanonicalProviderKey(normProvider)
+        val sourceHintLast4 = Regex("\\d{4}").findAll(toAsciiDigits(sourceAccountHint))
+            .lastOrNull()?.value.orEmpty()
+        val rawHintLast4 = Regex("\\d{4}").findAll(toAsciiDigits(accountLast4Hint))
+            .lastOrNull()?.value.orEmpty()
+        val cleanLast4 = when {
+            sourceHintLast4.isNotBlank() -> sourceHintLast4
+            rawHintLast4.isNotBlank() &&
+                !(expectsBankOrCardSource && destLast4.isNotBlank() && rawHintLast4 == destLast4) -> rawHintLast4
+            else -> ""
+        }
+
+        val normSourceHint = normalizeForMatch(sourceAccountHint)
+        val normProviderHint = normalizeForMatch(providerHint)
+        val normDestHint = normalizeForMatch(destinationAccountHint)
+        val normMerchantHint = normalizeForMatch(merchantOrTitleHint)
+
+        val sourceCanonicalKey = resolveCanonicalProviderKey(normSourceHint)
+        val providerCanonicalKey = resolveCanonicalProviderKey(normProviderHint)
+        val destCanonicalKey = resolveCanonicalProviderKey(normDestHint)
+        val merchantCanonicalKey = resolveCanonicalProviderKey(normMerchantHint)
+
+        val providerIsDestinationMfs = expectsBankOrCardSource && (
+            (providerCanonicalKey != null && providerCanonicalKey in mobileWalletProviders) ||
+                (destCanonicalKey != null && providerCanonicalKey == destCanonicalKey)
+            )
+        val providerIsDestinationBank = expectsMfsSource && (
+            (providerCanonicalKey != null && providerCanonicalKey !in mobileWalletProviders) ||
+                (destCanonicalKey != null && providerCanonicalKey == destCanonicalKey)
+            )
+
+        val effectiveSourceRaw = when {
+            normSourceHint.isNotBlank() -> sourceAccountHint
+            normProviderHint.isNotBlank() && !providerIsDestinationMfs && !providerIsDestinationBank -> providerHint
+            expectsBankOrCardSource && merchantCanonicalKey != null && merchantCanonicalKey !in mobileWalletProviders -> merchantOrTitleHint
+            expectsMfsSource && merchantCanonicalKey != null && merchantCanonicalKey in mobileWalletProviders -> merchantOrTitleHint
+            else -> ""
+        }
+        val normProvider = normalizeForMatch(effectiveSourceRaw)
+        val canonicalProviderKey = when {
+            sourceCanonicalKey != null &&
+                !(expectsBankOrCardSource && sourceCanonicalKey in mobileWalletProviders) &&
+                !(expectsMfsSource && sourceCanonicalKey !in mobileWalletProviders) -> sourceCanonicalKey
+            !providerIsDestinationMfs && !providerIsDestinationBank && providerCanonicalKey != null -> providerCanonicalKey
+            expectsBankOrCardSource && merchantCanonicalKey != null && merchantCanonicalKey !in mobileWalletProviders -> merchantCanonicalKey
+            expectsMfsSource && merchantCanonicalKey != null && merchantCanonicalKey in mobileWalletProviders -> merchantCanonicalKey
+            else -> resolveCanonicalProviderKey(normProvider)
+        }
         val normCurrency = if (currencyCode.isBlank()) "" else normalizeCurrencyCode(currencyCode)
 
         data class Candidate(
@@ -421,7 +842,7 @@ object ReceiptVoucherMatcher {
             val matchedByCurrency: Boolean
         )
 
-        val candidates = accounts.map { acc ->
+        val candidates = eligibleAccounts.map { acc ->
             val accLast4 = Regex("\\d{4}").findAll(toAsciiDigits(acc.accountNumberLast4))
                 .lastOrNull()?.value.orEmpty()
             val accSearchText = normalizeForMatch("${acc.name} ${acc.bankOrProvider} ${acc.cardNetwork}")
@@ -432,6 +853,7 @@ object ReceiptVoucherMatcher {
                 (canonicalProviderKey != null && canonicalProviderKey == accCanonicalKey) ||
                     accSearchText.contains(normProvider) ||
                     (acc.bankOrProvider.isNotBlank() && normProvider.contains(normalizeForMatch(acc.bankOrProvider))) ||
+                    (acc.name.isNotBlank() && normProvider.contains(normalizeForMatch(acc.name))) ||
                     matchesInternationalCatalog(normProvider, accSearchText)
                 )
             val currencyMatch = acc.currencyCode.equals(normCurrency, ignoreCase = true)
@@ -440,6 +862,8 @@ object ReceiptVoucherMatcher {
             if (last4Match) score += 120
             if (providerMatch) score += 70
             if (currencyMatch) score += 20
+            if (expectsBankOrCardSource && acc.type == com.example.data.model.AccountType.DEBIT_BANK) score += 10
+            if (expectsMfsSource && acc.type == com.example.data.model.AccountType.MFS) score += 10
 
             Candidate(
                 account = acc,
@@ -452,7 +876,7 @@ object ReceiptVoucherMatcher {
 
         val best = candidates.maxByOrNull { it.score }
         if (best != null && (best.matchedByLast4 || best.matchedByProvider)) {
-            val label = providerHint.ifBlank { best.account.name }
+            val label = effectiveSourceRaw.ifBlank { best.account.name }
             val reasonEn = when {
                 best.matchedByLast4 && best.matchedByProvider ->
                     "Auto-matched: ${best.account.name} (•••• ${cleanLast4})"
@@ -477,9 +901,16 @@ object ReceiptVoucherMatcher {
             )
         }
 
-        // Secondary fallback: match by currency (e.g., KD receipt -> KFH KWD account)
+        // Secondary fallback: match by currency & transfer-source account type (e.g., Bank->MFS BDT -> TBL Salary)
         if (allowCurrencyFallback && normCurrency.isNotBlank()) {
-            val currencyMatched = accounts.firstOrNull { it.currencyCode.equals(normCurrency, ignoreCase = true) }
+            val currencyMatched = eligibleAccounts.firstOrNull {
+                it.currencyCode.equals(normCurrency, ignoreCase = true) &&
+                    (!expectsBankOrCardSource || it.type == com.example.data.model.AccountType.DEBIT_BANK)
+            } ?: eligibleAccounts.firstOrNull {
+                it.currencyCode.equals(normCurrency, ignoreCase = true)
+            } ?: accounts.firstOrNull {
+                it.currencyCode.equals(normCurrency, ignoreCase = true)
+            }
             if (currencyMatched != null) {
                 val cleanBadge = AppCurrency.fromCode(normCurrency).cleanBadgeLabel()
                 return MatchedAccountResult(
@@ -491,7 +922,7 @@ object ReceiptVoucherMatcher {
             }
         }
 
-        val fallback = accounts.first()
+        val fallback = eligibleAccounts.firstOrNull() ?: accounts.first()
         return MatchedAccountResult(
             account = fallback,
             isAutoMatched = false,
@@ -549,7 +980,10 @@ object ReceiptVoucherMatcher {
         }
     }
 
-    private val mobileWalletProviders = setOf("bkash", "nagad", "rocket", "upay", "stc pay")
+    private val mobileWalletProviders = setOf(
+        "bkash", "nagad", "rocket", "upay", "tap", "ok wallet", "mcash",
+        "surecash", "islamic wallet", "stc pay", "urpay"
+    )
 
     private val trxIdExtractRegex = Regex(
         """(?:trx\s*id|txn\s*id|transaction\s*(?:id|no\.?|number|#)|trans\s*id|ট্রানজেকশন\s*আইডি)\s*[:#.-]?\s*([A-Za-z0-9][A-Za-z0-9_-]{4,31})""",

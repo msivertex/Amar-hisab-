@@ -1,6 +1,9 @@
 package com.example.data.ai
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color as AndroidColor
+import android.os.Build
 import android.util.Log
 import com.example.data.model.AppCurrency
 import com.example.data.model.BuiltInCategoriesCatalog
@@ -8,14 +11,19 @@ import com.example.data.model.ExpenseCategory
 import com.example.data.model.ManagedCategoryItem
 import com.example.data.model.ReceiptDocumentKind
 import com.example.data.model.ReceiptScanResult
+import com.example.data.model.ReceiptTransferFlow
 import com.example.data.model.TransactionType
 import com.example.localization.AppLanguage
 import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.Locale
 import kotlin.coroutines.resume
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 private const val TAG = "LocalReceiptParser"
 
@@ -44,15 +52,25 @@ object LocalReceiptTextParser {
         "fee", "charge", "service charge", "vat", "tax", "commission", "delivery charge", "ফি", "চার্জ"
     )
 
+    private val payoutOrDestinationAmountKeywords = listOf(
+        "receive amount", "receiving amount", "payout amount", "pay out amount", "payout",
+        "beneficiary receives", "recipient receives", "recipient gets", "destination amount",
+        "converted amount", "foreign amount", "local amount", "credit amount", "প্রাপক পাবেন"
+    )
+
     private val ignoredAmountLineKeywords = listOf(
         "balance", "avail", "available", "remaining", "limit", "trx", "ref", "auth",
-        "account", "card", "phone", "mobile", "tel", "invoice", "receipt", "order",
-        "qty", "date", "time", "table", "guest", "ব্যালেন্স"
+        "account", "a/c", "card", "phone", "mobile", "tel", "invoice", "receipt", "order",
+        "qty", "date", "time", "table", "guest", "exchange rate", "fx rate",
+        "bkash number", "nagad number", "rocket number", "upay number", "mfs number",
+        "wallet number", "account number", "account no", "reference no", "ref no",
+        "ব্যালেন্স", "নম্বর"
     )
 
     /**
      * Runs on-device ML Kit Text Recognition on [bitmap] and parses the recognized text.
-     * Returns null if OCR throws or produces no readable text.
+     * Reconstructs visual rows for 2-column digital receipts and retries with an upscaled
+     * copy if small text fails on the first pass.
      */
     suspend fun scanBitmapLocally(
         bitmap: Bitmap,
@@ -60,14 +78,60 @@ object LocalReceiptTextParser {
         managedCategories: List<ManagedCategoryItem> = BuiltInCategoriesCatalog.all,
         language: AppLanguage = AppLanguage.BN
     ): ReceiptScanResult? {
-        val rawText = recognizeTextOnDevice(bitmap)
-        if (rawText.isNullOrBlank()) return null
-        return parseRawReceiptText(
-            rawText = rawText,
-            defaultCurrencyCode = defaultCurrencyCode,
-            managedCategories = managedCategories,
-            language = language
-        )
+        val safeBitmap = ensureSoftwareOpaqueBitmap(bitmap)
+        val rawText = recognizeTextOnDevice(safeBitmap)
+        val firstPass = rawText?.takeIf { it.isNotBlank() }?.let {
+            parseRawReceiptText(
+                rawText = it,
+                defaultCurrencyCode = defaultCurrencyCode,
+                managedCategories = managedCategories,
+                language = language
+            )
+        }
+        if (firstPass != null && firstPass.amountBdt > 0.0) {
+            return firstPass
+        }
+
+        // Retry with gentle upscale for small/low-res digital receipts (< 1000px wide)
+        val minSide = minOf(safeBitmap.width, safeBitmap.height)
+        if (minSide in 120..950) {
+            val scale = (1200f / minSide.toFloat()).coerceAtMost(2.0f)
+            val upscaled = Bitmap.createScaledBitmap(
+                safeBitmap,
+                (safeBitmap.width * scale).roundToInt().coerceAtLeast(1),
+                (safeBitmap.height * scale).roundToInt().coerceAtLeast(1),
+                true
+            )
+            val retryText = recognizeTextOnDevice(upscaled)
+            if (!retryText.isNullOrBlank()) {
+                return parseRawReceiptText(
+                    rawText = retryText,
+                    defaultCurrencyCode = defaultCurrencyCode,
+                    managedCategories = managedCategories,
+                    language = language
+                )
+            }
+        }
+        return firstPass
+    }
+
+    private fun ensureSoftwareOpaqueBitmap(bitmap: Bitmap): Bitmap {
+        val software = if ((Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bitmap.config == Bitmap.Config.HARDWARE) ||
+            bitmap.config != Bitmap.Config.ARGB_8888
+        ) {
+            bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        } else {
+            bitmap
+        }
+        return if (software.hasAlpha()) {
+            val out = Bitmap.createBitmap(software.width, software.height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            canvas.drawColor(AndroidColor.WHITE)
+            canvas.drawBitmap(software, 0f, 0f, null)
+            out
+        } else {
+            software
+        }
     }
 
     private suspend fun recognizeTextOnDevice(bitmap: Bitmap): String? =
@@ -78,7 +142,9 @@ object LocalReceiptTextParser {
                 recognizer.process(inputImage)
                     .addOnSuccessListener { visionText ->
                         runCatching { recognizer.close() }
-                        if (cont.isActive) cont.resume(visionText.text)
+                        val reconstructed = reconstructVisualRows(visionText)
+                        val result = reconstructed.ifBlank { visionText.text }
+                        if (cont.isActive) cont.resume(result)
                     }
                     .addOnFailureListener { e ->
                         runCatching { recognizer.close() }
@@ -90,6 +156,55 @@ object LocalReceiptTextParser {
                 if (cont.isActive) cont.resume(null)
             }
         }
+
+    /**
+     * Groups ML Kit OCR text lines by visual Y-coordinate so 2-column digital receipts
+     * (left column label + right column value) stay paired on the same logical line
+     * instead of splitting into separate blocks.
+     */
+    private fun reconstructVisualRows(visionText: Text): String {
+        val allLines = visionText.textBlocks.flatMap { it.lines }
+            .filter { it.text.isNotBlank() }
+        if (allLines.isEmpty()) return visionText.text
+
+        data class PositionedLine(
+            val text: String,
+            val left: Int,
+            val centerY: Int,
+            val height: Int
+        )
+
+        val positioned = allLines.mapNotNull { line ->
+            val box = line.boundingBox ?: return@mapNotNull null
+            PositionedLine(
+                text = line.text.trim(),
+                left = box.left,
+                centerY = (box.top + box.bottom) / 2,
+                height = max(box.height(), 12)
+            )
+        }.sortedBy { it.centerY }
+
+        if (positioned.isEmpty()) return visionText.text
+
+        val rows = mutableListOf<MutableList<PositionedLine>>()
+        for (item in positioned) {
+            val matchingRow = rows.lastOrNull { row ->
+                val avgY = row.map { it.centerY }.average()
+                val avgH = row.map { it.height }.average()
+                val tolerance = max(14.0, avgH * 0.65)
+                abs(item.centerY - avgY) <= tolerance
+            }
+            if (matchingRow != null) {
+                matchingRow.add(item)
+            } else {
+                rows.add(mutableListOf(item))
+            }
+        }
+
+        return rows.joinToString("\n") { row ->
+            row.sortedBy { it.left }.joinToString(" ") { it.text }
+        }
+    }
 
     /**
      * Pure deterministic receipt/voucher text parser (unit-testable on JVM without ML Kit native libs).
@@ -111,15 +226,28 @@ object LocalReceiptTextParser {
         val currencyCode = detectCurrencyFromReceipt(rawText, lowerAll, defaultCurrencyCode)
 
         // 2. Detect Final Payable Total Amount (Grand Total / Net Payable beats Subtotals & item lines)
-        val totalAmount = extractTotalAmount(lines) ?: return null
+        val totalAmount = extractTotalAmount(lines, currencyCode) ?: return null
 
         // 3. Detect separate fee/charge if present
         val feeAmount = extractFeeAmount(lines, totalAmount)
 
-        // 4. Detect provider (bKash, Nagad, Rocket, KFH, DBBL, Trust Bank, etc.)
-        val providerHint = detectProvider(lowerAll)
+        // 4. Detect Reference / TrxID, Invoice/Receipt No, Card Last-4, Source & Destination first
+        val refInfo = ReceiptVoucherMatcher.extractReferenceInfo(asciiText)
+        val refId = refInfo?.id.orEmpty()
+        val last4 = extractCardLast4(asciiText)
+        val destinationAccountHint = extractDestinationAccountHint(lines)
 
-        // 5. Detect transaction direction (Money In vs Money Out)
+        // 5. Detect source provider (prioritizing source bank over destination MFS on Bank -> MFS slips)
+        val providerHint = detectProvider(lowerAll, destinationAccountHint)
+        val refKind = refInfo?.kind ?: ReceiptVoucherMatcher.resolveReferenceKind(
+            referenceId = refId,
+            providerHint = providerHint,
+            contextText = asciiText
+        )
+        val invoiceOrReceiptNo = extractInvoiceOrReceiptNo(asciiText, refId)
+        val sourceAccountHint = extractSourceAccountHint(lines, providerHint, last4)
+
+        // 6. Detect transaction direction (Money In vs Money Out)
         val detectedKeyword = detectActionKeyword(lowerAll)
         val txType = ReceiptVoucherMatcher.classifyTransactionDirection(
             detectedKeyword = detectedKeyword,
@@ -127,21 +255,12 @@ object LocalReceiptTextParser {
             itemsSummary = asciiText.take(400)
         )
 
-        // 6. Detect Reference / TrxID, Invoice/Receipt No, Card Last-4, Source/Destination & Date + Time
-        val refInfo = ReceiptVoucherMatcher.extractReferenceInfo(asciiText)
-        val refId = refInfo?.id.orEmpty()
-        val refKind = refInfo?.kind ?: ReceiptVoucherMatcher.resolveReferenceKind(
-            referenceId = refId,
-            providerHint = providerHint,
-            contextText = asciiText
+        // 7. Step-1 Receipt Archetype & Granular Flow Detection
+        val remittanceInfo = ReceiptVoucherMatcher.extractCrossBorderRemittanceDetails(
+            rawText = asciiText,
+            sourceCurrencyCode = currencyCode
         )
-        val invoiceOrReceiptNo = extractInvoiceOrReceiptNo(asciiText, refId)
-        val last4 = extractCardLast4(asciiText)
-        val sourceAccountHint = extractSourceAccountHint(lines, providerHint, last4)
-        val destinationAccountHint = extractDestinationAccountHint(lines)
-
-        // 7. Step-1 Receipt Archetype Detection (Bank/Transfer vs Retail/Dining Expense vs Sale/Income)
-        val documentKind = ReceiptVoucherMatcher.classifyReceiptDocumentKind(
+        val rawDocumentKind = ReceiptVoucherMatcher.classifyReceiptDocumentKind(
             rawText = asciiText,
             transactionType = txType,
             providerHint = providerHint,
@@ -149,15 +268,34 @@ object LocalReceiptTextParser {
             sourceAccountHint = sourceAccountHint,
             destinationAccountHint = destinationAccountHint
         )
+        val transferFlow = ReceiptVoucherMatcher.classifyTransferFlow(
+            rawText = asciiText,
+            documentKind = rawDocumentKind,
+            transactionType = txType,
+            providerHint = providerHint,
+            sourceAccountHint = sourceAccountHint,
+            destinationAccountHint = destinationAccountHint,
+            sourceCurrencyCode = currencyCode,
+            destinationCurrencyCode = remittanceInfo.destinationCurrencyCode,
+            exchangeRate = remittanceInfo.exchangeRate
+        )
+        val documentKind = if (transferFlow.isBankOrTransferSlip) {
+            ReceiptDocumentKind.BANK_TRANSFER_SLIP
+        } else {
+            rawDocumentKind
+        }
+        val paymentChannelLabel = detectPaymentChannelLabel(lowerAll, transferFlow)
 
         // 8. Extract type-aware merchant / store / buyer / recipient name
         val merchant = when (documentKind) {
             ReceiptDocumentKind.SALE_INCOME_RECEIPT ->
-                extractBuyerOrCustomerName(lines).ifBlank { extractMerchantName(lines, providerHint) }
+                extractBuyerOrCustomerName(lines).ifBlank {
+                    extractMerchantName(lines, providerHint, destinationAccountHint)
+                }
             ReceiptDocumentKind.BANK_TRANSFER_SLIP ->
-                extractMerchantName(lines, providerHint)
+                extractMerchantName(lines, providerHint, destinationAccountHint)
             ReceiptDocumentKind.RETAIL_DINING_EXPENSE ->
-                extractMerchantName(lines, providerHint)
+                extractMerchantName(lines, providerHint, destinationAccountHint)
         }
 
         val dateLabel = extractDateTimeLabel(asciiText) ?: "Today"
@@ -174,10 +312,18 @@ object LocalReceiptTextParser {
             ""
         }
 
+        val categoryContextText = "$merchant $destinationAccountHint $narrationDetails $purchasedItemsSummary $paymentChannelLabel $rawText"
         val detectedCat = UnifiedCategoryDetector.detectCategory(
-            text = "$merchant $destinationAccountHint $narrationDetails $purchasedItemsSummary $rawText",
+            text = categoryContextText,
             type = txType,
             managedCategories = managedCategories,
+            language = language
+        )
+        val matchedSubcategory = ReceiptVoucherMatcher.matchSubcategory(
+            category = detectedCat.managedCategory,
+            suggestedSubcategory = "",
+            contextText = categoryContextText,
+            transferFlow = transferFlow,
             language = language
         )
 
@@ -206,7 +352,7 @@ object LocalReceiptTextParser {
             referenceId = refId,
             referenceType = if (refId.isNotBlank()) refKind.name else "",
             timestampMillis = parsedTimestamp,
-            detectedDirectionKeyword = detectedKeyword,
+            detectedDirectionKeyword = detectedKeyword.ifBlank { paymentChannelLabel },
             isLocalFallback = true,
             managedCategoryId = detectedCat.managedCategory.id,
             managedCategoryLabel = detectedCat.managedCategory.label(language),
@@ -215,8 +361,33 @@ object LocalReceiptTextParser {
             destinationAccountHint = destinationAccountHint,
             narrationPurpose = narrationDetails,
             invoiceOrReceiptNo = invoiceOrReceiptNo,
-            purchasedItemsSummary = purchasedItemsSummary
+            purchasedItemsSummary = purchasedItemsSummary,
+            transferFlow = transferFlow,
+            suggestedSubcategory = matchedSubcategory,
+            sourceCountryCode = remittanceInfo.sourceCountryCode,
+            destinationCountryCode = remittanceInfo.destinationCountryCode,
+            destinationCurrencyCode = remittanceInfo.destinationCurrencyCode,
+            destinationAmount = remittanceInfo.destinationAmount,
+            exchangeRate = remittanceInfo.exchangeRate,
+            recipientNameOrNumber = destinationAccountHint,
+            paymentChannelLabel = paymentChannelLabel
         )
+    }
+
+    private fun detectPaymentChannelLabel(lowerAll: String, flow: ReceiptTransferFlow): String = when {
+        lowerAll.contains("bangla qr") || lowerAll.contains("banglaqr") || lowerAll.contains("বাংলা qr") -> "Bangla QR"
+        lowerAll.contains("npsb") -> "NPSB"
+        lowerAll.contains("beftn") -> "BEFTN"
+        lowerAll.contains("rtgs") -> "RTGS"
+        lowerAll.contains("binimoy") -> "Binimoy"
+        lowerAll.contains("swift") -> "SWIFT"
+        flow == ReceiptTransferFlow.MFS_CASH_OUT -> "Cash Out"
+        flow == ReceiptTransferFlow.MFS_CASH_IN -> "Cash In"
+        flow == ReceiptTransferFlow.MFS_ADD_MONEY -> "Add Money"
+        flow == ReceiptTransferFlow.MFS_PAY_BILL -> "Bill Pay"
+        flow == ReceiptTransferFlow.BANK_TO_MFS -> "Bank → MFS"
+        flow == ReceiptTransferFlow.INTERNATIONAL_REMITTANCE -> "Remittance"
+        else -> ""
     }
 
     private fun detectCurrencyFromReceipt(
@@ -245,7 +416,25 @@ object LocalReceiptTextParser {
         }
     }
 
-    private fun extractTotalAmount(lines: List<String>): Double? {
+    private fun detectCurrencyOnLine(line: String): String? {
+        val lower = line.lowercase(Locale.US)
+        return when {
+            Regex("(?<![a-z])(kwd|kd)(?![a-z])").containsMatchIn(lower) || line.contains("د.ك") -> "KWD"
+            Regex("(?<![a-z])(sar|sr)(?![a-z])").containsMatchIn(lower) || line.contains("ر.س") -> "SAR"
+            Regex("(?<![a-z])(aed|dhs)(?![a-z])").containsMatchIn(lower) || line.contains("د.إ") -> "AED"
+            Regex("(?<![a-z])(qar|qr)(?![a-z])").containsMatchIn(lower) -> "QAR"
+            Regex("(?<![a-z])(myr|rm)(?![a-z])").containsMatchIn(lower) -> "MYR"
+            line.contains("€") || Regex("(?<![a-z])eur(?![a-z])").containsMatchIn(lower) -> "EUR"
+            line.contains("£") || Regex("(?<![a-z])gbp(?![a-z])").containsMatchIn(lower) -> "GBP"
+            line.contains("$") || Regex("(?<![a-z])usd(?![a-z])").containsMatchIn(lower) -> "USD"
+            line.contains("₹") || Regex("(?<![a-z])inr(?![a-z])").containsMatchIn(lower) -> "INR"
+            line.contains("৳") || Regex("(?<![a-z])(bdt|tk|taka)(?![a-z])").containsMatchIn(lower) ||
+                line.contains("টাকা") -> "BDT"
+            else -> null
+        }
+    }
+
+    private fun extractTotalAmount(lines: List<String>, primaryCurrencyCode: String = ""): Double? {
         // Priority 1: Explicit final total lines (Grand Total / Net Payable / Total Paid strictly outrank Subtotal & item lines)
         var bestTotalScore = -1
         var bestTotalValue: Double? = null
@@ -254,6 +443,9 @@ object LocalReceiptTextParser {
             val lower = line.lowercase(Locale.US)
             val isSubtotalOrNonFinal = subtotalOrNonFinalAmountKeywords.any { lower.contains(it) }
             if (isSubtotalOrNonFinal) {
+                return@forEachIndexed
+            }
+            if (payoutOrDestinationAmountKeywords.any { lower.contains(it) }) {
                 return@forEachIndexed
             }
             if (ignoredAmountLineKeywords.any { lower.contains(it) } &&
@@ -269,7 +461,7 @@ object LocalReceiptTextParser {
                 }
 
             if (candidateValue != null && candidateValue > 0.0) {
-                val score = when {
+                val baseScore = when {
                     lower.contains("grand total") || lower.contains("net total") ||
                         lower.contains("net payable") || lower.contains("total payable") ||
                         lower.contains("total paid") || lower.contains("final total") ||
@@ -278,13 +470,24 @@ object LocalReceiptTextParser {
                     lower.contains("total amount") || lower.contains("net amount") ||
                         lower.contains("total due") || lower.contains("মোট টাকা") -> 115 + idx
                     lower.contains("total") || lower.contains("মোট") -> 95 + idx
+                    lower.contains("send amount") || lower.contains("transfer amount") ||
+                        lower.contains("principal amount") -> 90 + idx
                     lower.contains("amount") || lower.contains("paid") || lower.contains("sale") -> 65 + idx
                     hasCurrencySymbolOrCode(line) && !feeLineKeywords.any { lower.contains(it) } -> 40 + idx
                     else -> -1
                 }
-                if (score > bestTotalScore) {
-                    bestTotalScore = score
-                    bestTotalValue = candidateValue
+                if (baseScore >= 0) {
+                    val lineCurrency = detectCurrencyOnLine(line)
+                    val currencyAdjustment = when {
+                        primaryCurrencyCode.isBlank() || lineCurrency == null -> 0
+                        lineCurrency.equals(primaryCurrencyCode, ignoreCase = true) -> 25
+                        else -> -45
+                    }
+                    val score = baseScore + currencyAdjustment
+                    if (score > bestTotalScore) {
+                        bestTotalScore = score
+                        bestTotalValue = candidateValue
+                    }
                 }
             }
         }
@@ -318,12 +521,18 @@ object LocalReceiptTextParser {
     }
 
     private fun extractNumbersFromLine(line: String): List<Double> {
-        // Strip dates, times, card masks, and long phone/account IDs (8+ continuous digits)
+        // Normalize OCR-spaced commas (e.g. "1, 000.00" -> "1,000.00") and strip dates, times,
+        // phone/MFS numbers, card masks, alphanumeric Ref/TrxIDs, and long account IDs.
         val cleaned = line
+            .replace(Regex("(?<=\\d),\\s+(?=\\d{2,3}\\b)"), ",")
             .replace(Regex("\\b\\d{1,2}[/-]\\d{1,2}[/-]\\d{2,4}\\b"), " ")
             .replace(Regex("\\b\\d{4}[/-]\\d{1,2}[/-]\\d{1,2}\\b"), " ")
             .replace(Regex("\\b\\d{1,2}:\\d{2}(?::\\d{2})?\\b"), " ")
             .replace(Regex("[*xX•]{2,}\\s*\\d{4}"), " ")
+            .replace(Regex("\\b[A-Za-z]{2,}[0-9][A-Za-z0-9_-]{3,}\\b"), " ")
+            .replace(Regex("\\b[0-9]{3,}[A-Za-z]{2,}[A-Za-z0-9_-]*\\b"), " ")
+            .replace(Regex("(?:\\+?880|0)1[3-9]\\d[\\s-]?\\d{3,4}[\\s-]?\\d{3,4}\\b"), " ")
+            .replace(Regex("\\+\\d{1,3}[\\s-]?\\d{6,12}\\b"), " ")
             .replace(Regex("\\b\\d{8,}\\b"), " ")
 
         val regex = Regex("(\\d{1,3}(?:,\\d{2,3})+(?:\\.\\d{1,3})?|\\d+(?:\\.\\d{1,3})?)")
@@ -341,30 +550,49 @@ object LocalReceiptTextParser {
             Regex("(?<![a-z])(kd|kwd|bdt|tk|sar|aed|qar|myr|eur|gbp|usd|inr)(?![a-z])").containsMatchIn(lower)
     }
 
-    private fun detectProvider(lowerAll: String): String {
-        val providers = listOf(
+    private fun detectProvider(lowerAll: String, destinationAccountHint: String = ""): String {
+        val mfsProviders = listOf(
             "bKash" to listOf("bkash", "b-kash", "বিকাশ"),
             "Nagad" to listOf("nagad", "নগদ"),
             "Rocket" to listOf("rocket", "রকেট"),
             "Upay" to listOf("upay", "উপায়", "উপায়"),
+            "stc pay" to listOf("stc pay", "stcpay")
+        )
+        val bankProviders = listOf(
             "Dutch-Bangla Bank" to listOf("dutch-bangla", "dutch bangla", "dbbl", "nexuspay"),
             "Trust Bank" to listOf("trust bank", "tap"),
             "City Bank" to listOf("city bank", "citytouch"),
             "BRAC Bank" to listOf("brac bank", "astha"),
             "Islami Bank" to listOf("islami bank", "ibbl", "cellfin"),
+            "Eastern Bank" to listOf("eastern bank", "skybanking"),
+            "Prime Bank" to listOf("prime bank", "myprime"),
+            "Pubali Bank" to listOf("pubali bank", "pi banking"),
+            "Sonali Bank" to listOf("sonali bank"),
+            "UCB" to listOf("united commercial bank", "ucb"),
+            "Mutual Trust Bank" to listOf("mutual trust bank", "mtb"),
+            "Bank Asia" to listOf("bank asia"),
+            "Dhaka Bank" to listOf("dhaka bank"),
             "KFH" to listOf("kfh", "kuwait finance house"),
             "NBK" to listOf("nbk", "national bank of kuwait"),
+            "ABK" to listOf("abk", "al ahli bank of kuwait"),
             "Gulf Bank" to listOf("gulf bank"),
             "Boubyan" to listOf("boubyan"),
             "Al Rajhi" to listOf("al rajhi", "alrajhi"),
-            "stc pay" to listOf("stc pay", "stcpay"),
             "ENBD" to listOf("enbd", "emirates nbd"),
             "QNB" to listOf("qnb", "qatar national bank")
         )
-        for ((name, aliases) in providers) {
-            if (aliases.any { lowerAll.contains(it) }) return name
+        val lowerDest = destinationAccountHint.lowercase(Locale.US)
+        val destMentionsMfs = mfsProviders.any { (_, aliases) -> aliases.any { lowerDest.contains(it) } }
+        val matchedBank = bankProviders.firstOrNull { (_, aliases) -> aliases.any { lowerAll.contains(it) } }?.first
+        val matchedMfs = mfsProviders.firstOrNull { (_, aliases) -> aliases.any { lowerAll.contains(it) } }?.first
+
+        return when {
+            destMentionsMfs && matchedBank != null -> matchedBank
+            matchedBank != null && matchedMfs == null -> matchedBank
+            matchedMfs != null -> matchedMfs
+            matchedBank != null -> matchedBank
+            else -> ""
         }
-        return ""
     }
 
     private fun detectActionKeyword(lowerAll: String): String {
@@ -379,7 +607,11 @@ object LocalReceiptTextParser {
         return orderedKeywords.firstOrNull { lowerAll.contains(it) }.orEmpty()
     }
 
-    private fun extractMerchantName(lines: List<String>, providerHint: String): String {
+    private fun extractMerchantName(
+        lines: List<String>,
+        providerHint: String,
+        destinationAccountHint: String = ""
+    ): String {
         val candidate = lines.take(6).firstOrNull { line ->
             val lower = line.lowercase(Locale.US)
             line.length in 3..52 &&
@@ -392,26 +624,50 @@ object LocalReceiptTextParser {
                 !lower.startsWith("welcome") &&
                 !lower.startsWith("date") &&
                 !lower.startsWith("time") &&
+                !lower.startsWith("transaction date") &&
                 !lower.startsWith("tel") &&
                 !lower.startsWith("phone") &&
                 !lower.startsWith("trx") &&
-                !lower.startsWith("ref")
+                !lower.startsWith("ref") &&
+                !lower.startsWith("total") &&
+                !lower.startsWith("amount") &&
+                !lower.startsWith("fee") &&
+                !lower.startsWith("charge") &&
+                !lower.startsWith("narration") &&
+                !lower.startsWith("remarks") &&
+                !lower.startsWith("from ") &&
+                !lower.startsWith("from:") &&
+                !lower.startsWith("to ") &&
+                !lower.startsWith("to:") &&
+                !lower.startsWith("bkash number") &&
+                !lower.startsWith("nagad number") &&
+                !lower.startsWith("rocket number") &&
+                !lower.startsWith("upay number") &&
+                !lower.startsWith("mfs number") &&
+                !lower.startsWith("wallet number") &&
+                !lower.startsWith("account number")
         }
-        return candidate ?: providerHint.ifBlank { "Receipt Transaction" }
+        return candidate
+            ?: destinationAccountHint.ifBlank { providerHint.ifBlank { "Receipt Transaction" } }
     }
 
     private val sourceAccountLabelRegex = Regex(
-        """^(?:from(?:\s+account|\s+a/c|\s+card|\s+wallet)?|source(?:\s+account)?|debit\s*(?:account|a/c)|sender(?:\s+account|\s+a/c)?|paid\s+from|হতে|প্রেরক\s*অ্যাকাউন্ট)\s*[:#-]\s*(.+)$""",
+        """^(?:from(?:\s+account|\s+a/c|\s+card|\s+wallet)?|source(?:\s+account)?|debit\s*(?:account|a/c)|sender(?:\s+account|\s+a/c)?|paid\s+from|হতে|প্রেরক\s*অ্যাকাউন্ট)\s*(?:[:#-]\s*|\s+)(.+)$""",
         RegexOption.IGNORE_CASE
     )
 
     private val destinationAccountLabelRegex = Regex(
-        """^(?:to(?:\s+account|\s+a/c|\s+card|\s+wallet)?|beneficiary(?:\s+name|\s+account|\s+a/c)?|recipient(?:\s+name|\s+account)?|receiver(?:\s+name|\s+account)?|credit\s*(?:account|a/c)|paid\s+to|destination(?:\s+account)?|প্রাপক(?:\s+অ্যাকাউন্ট|\s+নম্বর)?|গন্তব্য)\s*[:#-]\s*(.+)$""",
+        """^(?:to(?:\s+account|\s+a/c|\s+card|\s+wallet)?|beneficiary(?:\s+name|\s+account|\s+a/c|\s+number)?|recipient(?:\s+name|\s+account|\s+number)?|receiver(?:\s+name|\s+account|\s+number|\s+mobile)?|credit\s*(?:account|a/c)|paid\s+to|destination(?:\s+account|\s+number)?|wallet\s*(?:no\.?|number)|mfs\s*(?:no\.?|number)|mobile\s*(?:no\.?|number)|প্রাপক(?:\s+অ্যাকাউন্ট|\s+নম্বর)?|গন্তব্য)\s*(?:[:#-]\s*|\s+)(.+)$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val mfsLabeledNumberRegex = Regex(
+        """^(b-?kash|nagad|rocket|upay|tap|ok\s*wallet|mcash|surecash|বিকাশ|নগদ|রকেট|উপায়|উপায়)\s+(?:number|no\.?|account|a/c|wallet|mobile|নম্বর)\s*[:#-]?\s*(.+)$""",
         RegexOption.IGNORE_CASE
     )
 
     private val buyerCustomerLabelRegex = Regex(
-        """^(?:buyer(?:\s+name)?|customer(?:\s+name)?|bill\s+to|sold\s+to|client(?:\s+name)?|received\s+from|payer|ক্রেতা(?:\s+নাম)?|গ্রাহক)\s*[:#-]\s*(.+)$""",
+        """^(?:buyer(?:\s+name)?|customer(?:\s+name)?|bill\s+to|sold\s+to|client(?:\s+name)?|received\s+from|payer|ক্রেতা(?:\s+নাম)?|গ্রাহক)\s*(?:[:#-]\s*|\s+)(.+)$""",
         RegexOption.IGNORE_CASE
     )
 
@@ -420,16 +676,25 @@ object LocalReceiptTextParser {
         RegexOption.IGNORE_CASE
     )
 
+    private val sourceAccountLabelOnlyRegex = Regex(
+        """^(?:from(?:\s+account|\s+a/c|\s+card|\s+wallet)?|source(?:\s+account)?|debit\s*(?:account|a/c)|sender(?:\s+account|\s+a/c)?|paid\s+from|হতে|প্রেরক\s*অ্যাকাউন্ট)\s*[:#-]?$""",
+        RegexOption.IGNORE_CASE
+    )
+
     private fun extractSourceAccountHint(
         lines: List<String>,
         providerHint: String,
         last4: String
     ): String {
-        for (line in lines) {
+        lines.forEachIndexed { idx, line ->
             val m = sourceAccountLabelRegex.find(line)
             if (m != null) {
                 val value = m.groupValues[1].trim()
                 if (value.isNotBlank()) return value.take(64)
+            }
+            if (sourceAccountLabelOnlyRegex.matches(line)) {
+                val nextLine = lines.getOrNull(idx + 1)?.trim().orEmpty()
+                if (nextLine.isNotBlank()) return nextLine.take(64)
             }
         }
         return when {
@@ -439,9 +704,37 @@ object LocalReceiptTextParser {
         }
     }
 
+    private val mfsLabelOnlyRegex = Regex(
+        """^(b-?kash|nagad|rocket|upay|tap|ok\s*wallet|mcash|surecash|বিকাশ|নগদ|রকেট|উপায়|উপায়)\s+(?:number|no\.?|account|a/c|wallet|mobile|নম্বর)\s*[:#-]?$""",
+        RegexOption.IGNORE_CASE
+    )
+
     private fun extractDestinationAccountHint(lines: List<String>): String {
         val parts = mutableListOf<String>()
-        for (line in lines) {
+        lines.forEachIndexed { idx, line ->
+            val mfsMatch = mfsLabeledNumberRegex.find(line)
+            if (mfsMatch != null) {
+                val wallet = mfsMatch.groupValues[1].trim()
+                val num = mfsMatch.groupValues[2].trim()
+                if (num.isNotBlank()) {
+                    val formatted = "$wallet $num"
+                    if (parts.none { it.equals(formatted, ignoreCase = true) }) {
+                        parts.add(formatted)
+                    }
+                    return@forEachIndexed
+                }
+            }
+            val mfsOnlyMatch = mfsLabelOnlyRegex.find(line)
+            if (mfsOnlyMatch != null) {
+                val nextLine = lines.getOrNull(idx + 1)?.trim().orEmpty()
+                if (nextLine.isNotBlank() && nextLine.any { it.isDigit() }) {
+                    val formatted = "${mfsOnlyMatch.groupValues[1].trim()} $nextLine"
+                    if (parts.none { it.equals(formatted, ignoreCase = true) }) {
+                        parts.add(formatted)
+                    }
+                    return@forEachIndexed
+                }
+            }
             val m = destinationAccountLabelRegex.find(line)
             if (m != null) {
                 val value = m.groupValues[1].trim()

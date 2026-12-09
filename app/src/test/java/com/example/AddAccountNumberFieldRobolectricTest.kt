@@ -133,8 +133,12 @@ class AddAccountNumberFieldRobolectricTest {
         composeRule.onNodeWithText("বর্তমান ব্যালেন্স (BDT)").assertIsDisplayed()
         composeRule.onNodeWithText("বর্তমান ব্যালেন্স (BDT) (BDT)").assertDoesNotExist()
 
-        // Switch country to Kuwait (KW / KWD) -> single "(KWD)" tag, never "(BDT) (KWD)"
-        composeRule.onNodeWithTag("wizard_country_KW").performScrollTo().performClick()
+        // Switch country to Kuwait (KW / KWD) via arrow-tab Country Picker Sheet -> single "(KWD)" tag
+        composeRule.onNodeWithTag("wizard_selected_country_card").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("app_country_picker_search").performTextReplacement("Kuwait")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("app_country_option_KW").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("wizard_balance_input").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("বর্তমান ব্যালেন্স (KWD)").assertIsDisplayed()

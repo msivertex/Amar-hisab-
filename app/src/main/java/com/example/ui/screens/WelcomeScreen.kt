@@ -263,7 +263,7 @@ fun WelcomeScreen(
                             )
                             Spacer(modifier = Modifier.height(10.dp))
                             Text(
-                                text = formatWelcomeCopy(strings.splashTagline),
+                                text = formatWelcomeCopy(strings.welcomeTagline),
                                 style = MaterialTheme.typography.labelLarge.copy(
                                     fontFamily = OutfitFontFamily,
                                     fontWeight = FontWeight.Medium,

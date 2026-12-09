@@ -12,10 +12,25 @@ data class BusinessSectorPreset(
     val bn: String,
     val accentColor: Color,
     val shortBadgeEn: String,
-    val shortBadgeBn: String
+    val shortBadgeBn: String,
+    val hi: String = en,
+    val ar: String = en,
+    val shortBadgeHi: String = hi,
+    val shortBadgeAr: String = ar
 ) {
-    fun label(lang: AppLanguage): String = if (lang.isBangla) bn else en
-    fun shortBadge(lang: AppLanguage): String = if (lang.isBangla) shortBadgeBn else shortBadgeEn
+    fun label(lang: AppLanguage): String = when (lang) {
+        AppLanguage.BN -> bn
+        AppLanguage.HI -> hi
+        AppLanguage.AR -> ar
+        else -> en
+    }
+
+    fun shortBadge(lang: AppLanguage): String = when (lang) {
+        AppLanguage.BN -> shortBadgeBn
+        AppLanguage.HI -> shortBadgeHi
+        AppLanguage.AR -> shortBadgeAr
+        else -> shortBadgeEn
+    }
 }
 
 object BusinessSectorCatalog {
@@ -26,7 +41,11 @@ object BusinessSectorCatalog {
             bn = "ই-কমার্স / অনলাইন শপ",
             accentColor = Color(0xFF0EA5E9),
             shortBadgeEn = "E-COMMERCE",
-            shortBadgeBn = "ই-কমার্স"
+            shortBadgeBn = "ই-কমার্স",
+            hi = "ई-कॉमर्स / ऑनलाइन शॉप",
+            ar = "التجارة الإلكترونية / متجر إلكتروني",
+            shortBadgeHi = "ई-कॉमर्स",
+            shortBadgeAr = "التجارة الإلكترونية"
         ),
         BusinessSectorPreset(
             id = "retail",
@@ -34,7 +53,11 @@ object BusinessSectorCatalog {
             bn = "খুচরা ব্যবসা",
             accentColor = Color(0xFF8B5CF6),
             shortBadgeEn = "RETAIL",
-            shortBadgeBn = "খুচরা ব্যবসা"
+            shortBadgeBn = "খুচরা ব্যবসা",
+            hi = "रिटेल व्यापार",
+            ar = "تجارة التجزئة",
+            shortBadgeHi = "रिटेल",
+            shortBadgeAr = "تجزئة"
         ),
         BusinessSectorPreset(
             id = "agriculture",
@@ -42,7 +65,11 @@ object BusinessSectorCatalog {
             bn = "কৃষি ও খামার",
             accentColor = Color(0xFF10B981),
             shortBadgeEn = "AGRI & FARM",
-            shortBadgeBn = "কৃষি ও খামার"
+            shortBadgeBn = "কৃষি ও খামার",
+            hi = "कृषि और फार्म",
+            ar = "الزراعة والمزرعة",
+            shortBadgeHi = "कृषि और फार्म",
+            shortBadgeAr = "الزراعة"
         ),
         BusinessSectorPreset(
             id = "trading",
@@ -50,7 +77,11 @@ object BusinessSectorCatalog {
             bn = "ট্রেডিং",
             accentColor = Color(0xFFF59E0B),
             shortBadgeEn = "TRADING",
-            shortBadgeBn = "ট্রেডিং"
+            shortBadgeBn = "ট্রেডিং",
+            hi = "ट्रेडिंग",
+            ar = "التجارة",
+            shortBadgeHi = "ट्रेडिंग",
+            shortBadgeAr = "التجارة"
         ),
         BusinessSectorPreset(
             id = "real_estate",
@@ -58,20 +89,38 @@ object BusinessSectorCatalog {
             bn = "রিয়েল এস্টেট",
             accentColor = Color(0xFF6366F1),
             shortBadgeEn = "REAL ESTATE",
-            shortBadgeBn = "রিয়েল এস্টেট"
+            shortBadgeBn = "রিয়েল এস্টেট",
+            hi = "रियल एस्टेट",
+            ar = "العقارات",
+            shortBadgeHi = "रियल एस्टेट",
+            shortBadgeAr = "العقارات"
         )
     )
 
     fun findMatchingSector(rawSector: String): BusinessSectorPreset? {
         val cleaned = rawSector.trim()
         if (cleaned.isBlank()) return null
+        val norm = com.example.localization.CustomLabelLocalizationEngine.normalizeKey(cleaned)
         return presets.firstOrNull { preset ->
             preset.id.equals(cleaned, ignoreCase = true) ||
-                preset.en.equals(cleaned, ignoreCase = true) ||
-                preset.bn.equals(cleaned, ignoreCase = true) ||
-                preset.shortBadgeEn.equals(cleaned, ignoreCase = true) ||
-                preset.shortBadgeBn.equals(cleaned, ignoreCase = true)
+                com.example.localization.CustomLabelLocalizationEngine.normalizeKey(preset.en) == norm ||
+                com.example.localization.CustomLabelLocalizationEngine.normalizeKey(preset.bn) == norm ||
+                com.example.localization.CustomLabelLocalizationEngine.normalizeKey(preset.hi) == norm ||
+                com.example.localization.CustomLabelLocalizationEngine.normalizeKey(preset.ar) == norm ||
+                com.example.localization.CustomLabelLocalizationEngine.normalizeKey(preset.shortBadgeEn) == norm ||
+                com.example.localization.CustomLabelLocalizationEngine.normalizeKey(preset.shortBadgeBn) == norm
         }
+    }
+
+    /**
+     * Resolves a built-in OR manually entered custom business sector into [lang] using
+     * preset matching + [CustomLabelLocalizationEngine.resolveRawText], with safe fallback.
+     */
+    fun resolveSectorLabel(rawSector: String, lang: AppLanguage): String {
+        val cleaned = rawSector.trim()
+        if (cleaned.isBlank()) return ""
+        findMatchingSector(cleaned)?.let { return it.label(lang) }
+        return com.example.localization.CustomLabelLocalizationEngine.resolveRawText(cleaned, lang)
     }
 }
 

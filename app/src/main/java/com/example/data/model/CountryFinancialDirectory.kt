@@ -454,6 +454,8 @@ object InternationalMfsCatalog {
         }
     }
 
+    fun allProviders(): List<InternationalMfsProvider> = byCountryCode.values.flatten()
+
     fun findMatchingBank(country: AppCountry, rawBankName: String): InternationalBank? {
         val needle = rawBankName.trim()
         if (needle.isBlank()) return null

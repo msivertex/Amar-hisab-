@@ -236,8 +236,9 @@ fun InvestmentBusinessVisualCard(
     val luminousAccent = resolveInvestmentAccent(account.colorArgb)
     val accountCurrency = AppCurrency.fromCode(account.currencyCode)
     val resolvedName = AccountNameResolver.resolveAccountName(account, language)
-    val sectorText = account.bankOrProvider.trim().ifBlank { strings.typeInvestment }
-    val referenceNote = account.accountSubtype.trim()
+    val sectorText = AccountNameResolver.resolveBankOrProvider(account, language)
+        .ifBlank { strings.typeInvestment }
+    val referenceNote = AccountNameResolver.resolveAccountSubtype(account, language)
     val profitEmerald = Color(0xFF34D399)
 
     Box(
@@ -550,7 +551,8 @@ fun InvestmentBusinessCompactCard(
     val luminousAccent = resolveInvestmentAccent(account.colorArgb)
     val accCur = AppCurrency.fromCode(account.currencyCode)
     val resolvedName = AccountNameResolver.resolveAccountName(account, language)
-    val sectorText = account.bankOrProvider.trim().ifBlank { strings.dashboard.cardTypeInvestment }
+    val sectorText = AccountNameResolver.resolveBankOrProvider(account, language)
+        .ifBlank { strings.dashboard.cardTypeInvestment }
     val profitEmerald = Color(0xFF34D399)
 
     Box(

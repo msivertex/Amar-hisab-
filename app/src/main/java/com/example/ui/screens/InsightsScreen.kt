@@ -1361,7 +1361,7 @@ private fun SpendingDonutCard(
                     breakdown.forEach { item ->
                         val sweep = (item.share * 360f).coerceAtLeast(4f)
                         drawArc(
-                            color = item.category.color,
+                            color = item.displayColor,
                             startAngle = startAngle,
                             sweepAngle = (sweep - 3f).coerceAtLeast(2f),
                             useCenter = false,
@@ -1437,10 +1437,10 @@ private fun SpendingDonutCard(
                                 modifier = Modifier
                                     .size(9.dp)
                                     .clip(CircleShape)
-                                    .background(item.category.color)
+                                    .background(item.displayColor)
                             )
                             Text(
-                                text = item.category.label(language),
+                                text = item.label(language),
                                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = HindSiliguriFamily),
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 2,

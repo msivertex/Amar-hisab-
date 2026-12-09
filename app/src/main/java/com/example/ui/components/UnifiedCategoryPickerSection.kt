@@ -51,7 +51,7 @@ import com.example.data.model.CategoryEditorCatalog
 import com.example.data.model.ManagedCategoryItem
 import com.example.data.model.TransactionType
 import com.example.localization.AppLanguage
-import com.example.ui.screens.resolveManagedCategoryIcon
+import com.example.ui.screens.ManagedCategoryIcon
 import com.example.ui.theme.LocalCrystalColors
 
 /**
@@ -292,11 +292,11 @@ fun UnifiedCategoryPickerSection(
                     selected = isSelected,
                     onClick = { onSelectCategory(item) },
                     leadingIcon = {
-                        Icon(
-                            imageVector = resolveManagedCategoryIcon(item.iconKey),
+                        ManagedCategoryIcon(
+                            iconKey = item.iconKey,
                             contentDescription = null,
                             tint = if (isSelected) MaterialTheme.colorScheme.primary else item.accentColor,
-                            modifier = Modifier.size(16.dp)
+                            size = 16.dp
                         )
                     },
                     label = {

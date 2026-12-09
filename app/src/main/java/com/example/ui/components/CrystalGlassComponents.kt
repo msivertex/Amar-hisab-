@@ -123,6 +123,7 @@ import com.example.core.LocalAppHaptics
 import com.example.core.ProfilePhotoUrlNormalizer
 import com.example.data.local.AccountEntity
 import com.example.data.model.AccountType
+import com.example.ui.theme.ThemeContrastEngine
 import com.example.data.model.AppCurrency
 import com.example.data.model.AppTab
 import com.example.data.model.AuthMode
@@ -486,20 +487,24 @@ fun AccountVisualCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        val resolvedProvider = com.example.data.model.AccountNameResolver
+                            .resolveBankOrProvider(account, language)
+                        val resolvedSubtype = com.example.data.model.AccountNameResolver
+                            .resolveAccountSubtype(account, language)
                         val subLabel = if (isPeekingBackground) {
-                            if (account.bankOrProvider.isNotBlank() &&
-                                !account.bankOrProvider.equals(resolvedCardName, ignoreCase = true)
+                            if (resolvedProvider.isNotBlank() &&
+                                !resolvedProvider.equals(resolvedCardName, ignoreCase = true)
                             ) {
-                                "$cardTypeLabel • ${account.bankOrProvider}"
+                                "$cardTypeLabel • $resolvedProvider"
                             } else {
                                 cardTypeLabel
                             }
                         } else {
                             buildString {
-                                append(account.bankOrProvider)
-                                if (account.accountSubtype.isNotBlank()) {
-                                    append(" • ")
-                                    append(account.accountSubtype)
+                                append(resolvedProvider)
+                                if (resolvedSubtype.isNotBlank()) {
+                                    if (isNotEmpty()) append(" • ")
+                                    append(resolvedSubtype)
                                 }
                             }
                         }
@@ -821,8 +826,9 @@ fun FloatingCrystalBottomBar(
 ) {
     val crystal = LocalCrystalColors.current
     val haptics = LocalAppHaptics.current
-    val purpleFabLight = Color(0xFF9333EA)
-    val purpleFabDeep = Color(0xFF6D28D9)
+    val fabStart = MaterialTheme.colorScheme.primary
+    val fabEnd = MaterialTheme.colorScheme.secondary
+    val fabContentColor = ThemeContrastEngine.bestOnColor(fabStart)
 
     Box(
         modifier = modifier
@@ -845,8 +851,8 @@ fun FloatingCrystalBottomBar(
                     .shadow(
                         elevation = 18.dp,
                         shape = RoundedCornerShape(28.dp),
-                        ambientColor = if (crystal.isDark) Color.Black.copy(alpha = 0.55f) else SkyCyanPrimary.copy(alpha = 0.20f),
-                        spotColor = if (crystal.isDark) Color.Black.copy(alpha = 0.60f) else SkyCyanPrimary.copy(alpha = 0.24f)
+                        ambientColor = if (crystal.isDark) Color.Black.copy(alpha = 0.55f) else fabStart.copy(alpha = 0.20f),
+                        spotColor = if (crystal.isDark) Color.Black.copy(alpha = 0.60f) else fabStart.copy(alpha = 0.24f)
                     ),
                 shape = RoundedCornerShape(28.dp),
                 color = crystal.navBarBackground,
@@ -906,23 +912,23 @@ fun FloatingCrystalBottomBar(
                 }
             }
 
-            // Right Circular Purple Floating + Action Button
+            // Right Circular Floating + Action Button
             Box(
                 modifier = Modifier
                     .size(58.dp)
                     .shadow(
                         elevation = 14.dp,
                         shape = CircleShape,
-                        ambientColor = purpleFabLight,
-                        spotColor = purpleFabDeep
+                        ambientColor = fabStart,
+                        spotColor = fabEnd
                     )
                     .clip(CircleShape)
                     .background(
                         Brush.linearGradient(
-                            colors = listOf(purpleFabLight, purpleFabDeep)
+                            colors = listOf(fabStart, fabEnd)
                         )
                     )
-                    .border(1.5.dp, Color.White.copy(alpha = 0.50f), CircleShape)
+                    .border(1.5.dp, fabContentColor.copy(alpha = 0.35f), CircleShape)
                     .clickable {
                         haptics.trigger(HapticStyle.CONFIRM)
                         onAddClick()
@@ -933,7 +939,7 @@ fun FloatingCrystalBottomBar(
                 Icon(
                     imageVector = Icons.Filled.Add,
                     contentDescription = strings.addTransactionTitle,
-                    tint = Color.White,
+                    tint = fabContentColor,
                     modifier = Modifier.size(30.dp)
                 )
             }
@@ -951,8 +957,9 @@ fun FloatingCrystalNavigationRail(
 ) {
     val crystal = LocalCrystalColors.current
     val haptics = LocalAppHaptics.current
-    val purpleFabLight = Color(0xFF9333EA)
-    val purpleFabDeep = Color(0xFF6D28D9)
+    val fabStart = MaterialTheme.colorScheme.primary
+    val fabEnd = MaterialTheme.colorScheme.secondary
+    val fabContentColor = ThemeContrastEngine.bestOnColor(fabStart)
 
     Box(
         modifier = modifier
@@ -974,16 +981,16 @@ fun FloatingCrystalNavigationRail(
                     .shadow(
                         elevation = 14.dp,
                         shape = CircleShape,
-                        ambientColor = purpleFabLight,
-                        spotColor = purpleFabDeep
+                        ambientColor = fabStart,
+                        spotColor = fabEnd
                     )
                     .clip(CircleShape)
                     .background(
                         Brush.linearGradient(
-                            colors = listOf(purpleFabLight, purpleFabDeep)
+                            colors = listOf(fabStart, fabEnd)
                         )
                     )
-                    .border(1.5.dp, Color.White.copy(alpha = 0.50f), CircleShape)
+                    .border(1.5.dp, fabContentColor.copy(alpha = 0.35f), CircleShape)
                     .clickable {
                         haptics.trigger(HapticStyle.CONFIRM)
                         onAddClick()
@@ -994,7 +1001,7 @@ fun FloatingCrystalNavigationRail(
                 Icon(
                     imageVector = Icons.Filled.Add,
                     contentDescription = strings.addTransactionTitle,
-                    tint = Color.White,
+                    tint = fabContentColor,
                     modifier = Modifier.size(28.dp)
                 )
             }
@@ -1005,8 +1012,8 @@ fun FloatingCrystalNavigationRail(
                     .shadow(
                         elevation = 18.dp,
                         shape = RoundedCornerShape(28.dp),
-                        ambientColor = if (crystal.isDark) Color.Black.copy(alpha = 0.55f) else SkyCyanPrimary.copy(alpha = 0.20f),
-                        spotColor = if (crystal.isDark) Color.Black.copy(alpha = 0.60f) else SkyCyanPrimary.copy(alpha = 0.24f)
+                        ambientColor = if (crystal.isDark) Color.Black.copy(alpha = 0.55f) else fabStart.copy(alpha = 0.20f),
+                        spotColor = if (crystal.isDark) Color.Black.copy(alpha = 0.60f) else fabStart.copy(alpha = 0.24f)
                     ),
                 shape = RoundedCornerShape(28.dp),
                 color = crystal.navBarBackground,
@@ -1076,13 +1083,23 @@ private fun NavTabItem(
     testTag: String,
     onClick: () -> Unit
 ) {
+    val crystal = LocalCrystalColors.current
+    val navBarOpaqueBg = ThemeContrastEngine.compositeOver(
+        crystal.navBarBackground,
+        MaterialTheme.colorScheme.background
+    )
+    val selectedAccent = ThemeContrastEngine.ensureReadableAccent(
+        accent = MaterialTheme.colorScheme.primary,
+        surface = navBarOpaqueBg,
+        minRatio = 4.5
+    )
     val pillWidth by animateDpAsState(
         targetValue = if (selected) 56.dp else 0.dp,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "navPillWidth"
     )
     val contentColor by animateColorAsState(
-        targetValue = if (selected) MaterialTheme.colorScheme.primary else LocalCrystalColors.current.mutedText,
+        targetValue = if (selected) selectedAccent else crystal.mutedText,
         label = "navItemColor"
     )
 
@@ -1102,7 +1119,7 @@ private fun NavTabItem(
                 .height(30.dp)
                 .clip(RoundedCornerShape(15.dp))
                 .background(
-                    if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                    if (selected) selectedAccent.copy(alpha = if (crystal.isDark) 0.20f else 0.14f)
                     else Color.Transparent
                 ),
             contentAlignment = Alignment.Center

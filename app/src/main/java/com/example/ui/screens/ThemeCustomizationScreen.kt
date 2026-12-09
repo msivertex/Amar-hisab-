@@ -4,6 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,17 +23,21 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.BrightnessAuto
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.EventNote
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,12 +45,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -54,13 +65,17 @@ import com.example.core.LocalRuntimeEnvironment
 import com.example.data.local.UserPrefs
 import com.example.data.model.AppColourTheme
 import com.example.data.model.AppThemeMode
+import com.example.data.model.CardColorCatalog
 import com.example.localization.AppLanguage
 import com.example.localization.AppStrings
 import com.example.localization.BdtFormatter
+import com.example.ui.components.CardColorMath
 import com.example.ui.components.CrystalCard
+import com.example.ui.components.CustomAccentColorPickerSheet
 import com.example.ui.theme.AmarHisabTheme
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalCrystalColors
+import com.example.ui.theme.ThemeContrastEngine
 
 @Composable
 fun ThemeCustomizationScreen(
@@ -68,7 +83,8 @@ fun ThemeCustomizationScreen(
     strings: AppStrings,
     onBack: () -> Unit,
     onSelectThemeMode: (AppThemeMode) -> Unit,
-    onSelectColourTheme: (AppColourTheme) -> Unit
+    onSelectColourTheme: (AppColourTheme) -> Unit,
+    onSelectCustomThemeColor: (Long) -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
     val crystal = LocalCrystalColors.current
@@ -79,6 +95,20 @@ fun ThemeCustomizationScreen(
         AppThemeMode.AUTO -> systemDark
         AppThemeMode.LIGHT -> false
         AppThemeMode.DARK -> true
+    }
+    var showCustomThemeSheet by remember { mutableStateOf(false) }
+    val customSeedColor = remember(prefs.customThemeColorArgb) {
+        Color(prefs.customThemeColorArgb or 0xFF000000L)
+    }
+    val customSeedPalette = remember(customSeedColor) {
+        ThemeContrastEngine.derivePaletteFromSeed(customSeedColor)
+    }
+    val activePreviewGradient = remember(prefs.colourTheme, customSeedPalette) {
+        if (prefs.colourTheme == AppColourTheme.CUSTOM) {
+            customSeedPalette.previewGradient
+        } else {
+            prefs.colourTheme.previewGradient
+        }
     }
 
     Box(
@@ -178,6 +208,7 @@ fun ThemeCustomizationScreen(
                     AmarHisabTheme(
                         darkTheme = previewDark,
                         colourTheme = prefs.colourTheme,
+                        customThemeColorArgb = prefs.customThemeColorArgb,
                         isBangla = lang == AppLanguage.BN
                     ) {
                         val previewCrystal = LocalCrystalColors.current
@@ -239,11 +270,12 @@ fun ThemeCustomizationScreen(
                                         )
                                     }
 
+                                    val pillMidColor = activePreviewGradient.getOrElse(1) { MaterialTheme.colorScheme.primary }
                                     Box(
                                         modifier = Modifier
                                             .clip(CircleShape)
                                             .background(
-                                                Brush.linearGradient(prefs.colourTheme.previewGradient)
+                                                Brush.linearGradient(activePreviewGradient)
                                             )
                                             .padding(horizontal = 10.dp, vertical = 5.dp)
                                     ) {
@@ -253,7 +285,7 @@ fun ThemeCustomizationScreen(
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 10.sp
                                             ),
-                                            color = Color.White
+                                            color = ThemeContrastEngine.bestOnColor(pillMidColor)
                                         )
                                     }
                                 }
@@ -485,18 +517,188 @@ fun ThemeCustomizationScreen(
                                 ) {
                                     Icon(
                                         imageVector = icon,
-                                        contentDescription = mode.en,
+                                        contentDescription = mode.label(lang),
                                         tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                         modifier = Modifier.size(20.dp)
                                     )
                                     Text(
-                                        text = mode.en,
+                                        text = mode.label(lang),
                                         style = MaterialTheme.typography.labelLarge.copy(
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                                         ),
                                         color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1
                                     )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Manual Custom Theme & Synced Card Color Studio Card
+            item {
+                val isCustomSelected = prefs.colourTheme == AppColourTheme.CUSTOM
+                val activeHex = remember(customSeedColor) { CardColorMath.colorToHex(customSeedColor) }
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = if (isCustomSelected) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = if (crystal.isDark) 0.18f else 0.10f)
+                    } else if (crystal.isDark) {
+                        Color(0xFF161C2B)
+                    } else {
+                        crystal.glassSurfaceElevated
+                    },
+                    border = BorderStroke(
+                        width = if (isCustomSelected) 2.dp else 1.dp,
+                        color = if (isCustomSelected) MaterialTheme.colorScheme.primary else crystal.glassBorder
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("colour_theme_CUSTOM")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(Brush.linearGradient(customSeedPalette.previewGradient))
+                                    .border(1.8.dp, Color.White.copy(alpha = 0.72f), CircleShape)
+                                    .clickable { showCustomThemeSheet = true },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Palette,
+                                    contentDescription = null,
+                                    tint = ThemeContrastEngine.bestOnColor(customSeedColor),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = if (lang == AppLanguage.BN) "কাস্টম থিম ও রঙ" else "Custom Theme & Color",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (isCustomSelected) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.primary,
+                                            shape = CircleShape
+                                        ) {
+                                            Text(
+                                                text = strings.themeSettings.activeThemeBadge,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                ),
+                                                color = ThemeContrastEngine.bestOnColor(MaterialTheme.colorScheme.primary),
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = if (lang == AppLanguage.BN) {
+                                        "কার্ডের রঙ বা নিজের HEX কোড • স্বয়ংক্রিয় কনট্রাস্ট ($activeHex)"
+                                    } else {
+                                        "Card colors or custom HEX • Auto WCAG contrast ($activeHex)"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = crystal.mutedText,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            // Rainbow "+" Custom Picker Trigger
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .clickable { showCustomThemeSheet = true }
+                                    .testTag("custom_theme_picker_button"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(if (crystal.isDark) Color(0xFF1E293B) else Color(0xFFF8FAFC))
+                                        .border(
+                                            width = 2.2.dp,
+                                            brush = Brush.sweepGradient(CardColorMath.rainbowSpectrumColors),
+                                            shape = CircleShape
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Add,
+                                        contentDescription = if (lang == AppLanguage.BN) "কাস্টম রঙ বেছে নিন" else "Pick custom theme color",
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        // Synced Card Colors Quick Strip
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CardColorCatalog.swatches.forEachIndexed { idx, swatch ->
+                                val swatchArgb = swatch.toArgb().toLong() and 0xFFFFFFFFL
+                                val isSwatchActive = isCustomSelected &&
+                                    ((prefs.customThemeColorArgb and 0xFFFFFFL) == (swatchArgb and 0xFFFFFFL))
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(swatch)
+                                        .border(
+                                            width = if (isSwatchActive) 2.5.dp else 1.dp,
+                                            color = if (isSwatchActive) {
+                                                MaterialTheme.colorScheme.onSurface
+                                            } else {
+                                                Color.White.copy(alpha = 0.45f)
+                                            },
+                                            shape = CircleShape
+                                        )
+                                        .clickable { onSelectCustomThemeColor(swatchArgb) }
+                                        .testTag("custom_theme_card_swatch_$idx"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (isSwatchActive) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Check,
+                                            contentDescription = null,
+                                            tint = ThemeContrastEngine.bestOnColor(swatch),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -514,9 +716,9 @@ fun ThemeCustomizationScreen(
                 )
             }
 
-            // Colour Theme Cards
+            // Built-In + Modern International Colour Theme Cards
             items(
-                items = AppColourTheme.entries,
+                items = AppColourTheme.entries.filterNot { it == AppColourTheme.CUSTOM },
                 key = { it.name }
             ) { theme ->
                 val isSelected = prefs.colourTheme == theme
@@ -591,7 +793,7 @@ fun ThemeCustomizationScreen(
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.Bold
                                             ),
-                                            color = Color.White,
+                                            color = ThemeContrastEngine.bestOnColor(MaterialTheme.colorScheme.primary),
                                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                         )
                                     }
@@ -618,6 +820,93 @@ fun ThemeCustomizationScreen(
                                 modifier = Modifier
                                     .size(22.dp)
                                     .border(1.5.dp, crystal.mutedText.copy(alpha = 0.45f), CircleShape)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCustomThemeSheet) {
+        CustomAccentColorPickerSheet(
+            initialColor = customSeedColor,
+            title = if (lang == AppLanguage.BN) "কাস্টম থিম রঙ তৈরি করুন" else "Create Custom Theme",
+            subtitle = if (lang == AppLanguage.BN) {
+                "যেকোনো রঙ বা HEX দিন — লাইট ও ডার্ক কনট্রাস্ট স্বয়ংক্রিয়ভাবে মিলবে"
+            } else {
+                "Pick any color or HEX — Light & Dark contrast adjusts automatically"
+            },
+            language = lang,
+            strings = strings,
+            sheetTestTag = "custom_theme_color_picker_sheet",
+            onApplyColor = { picked ->
+                val opaqueArgb = (picked.toArgb().toLong() and 0xFFFFFFFFL) or 0xFF000000L
+                onSelectCustomThemeColor(opaqueArgb)
+                showCustomThemeSheet = false
+            },
+            onDismiss = { showCustomThemeSheet = false }
+        ) { previewSeed ->
+            val derived = ThemeContrastEngine.derivePaletteFromSeed(previewSeed)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Mini Light Mode Auto-Contrast Preview
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = derived.lightCanvasTint,
+                    border = BorderStroke(1.dp, derived.lightPrimary.copy(alpha = 0.30f)),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = if (lang == AppLanguage.BN) "লাইট মোড" else "Light Mode",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = derived.lightPrimary
+                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = derived.lightPrimary
+                        ) {
+                            Text(
+                                text = if (lang == AppLanguage.BN) "বাটন টেক্সট" else "Button Text",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = ThemeContrastEngine.bestOnColor(derived.lightPrimary),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Mini Dark Mode Auto-Contrast Preview
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFF0E1420),
+                    border = BorderStroke(1.dp, derived.darkPrimary.copy(alpha = 0.36f)),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = if (lang == AppLanguage.BN) "ডার্ক মোড" else "Dark Mode",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = derived.darkPrimary
+                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = derived.darkPrimary
+                        ) {
+                            Text(
+                                text = if (lang == AppLanguage.BN) "বাটন টেক্সট" else "Button Text",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = ThemeContrastEngine.bestOnColor(derived.darkPrimary),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
                         }
                     }

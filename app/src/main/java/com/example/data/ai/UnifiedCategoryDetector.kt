@@ -3,6 +3,7 @@ package com.example.data.ai
 import com.example.data.model.BuiltInCategoriesCatalog
 import com.example.data.model.ExpenseCategory
 import com.example.data.model.ManagedCategoryItem
+import com.example.data.model.SubcategoryOption
 import com.example.data.model.TransactionType
 import com.example.localization.AppLanguage
 import java.util.Locale
@@ -10,7 +11,8 @@ import java.util.Locale
 data class DetectedCategoryMatch(
     val managedCategory: ManagedCategoryItem,
     val legacyCategory: ExpenseCategory,
-    val isExactCustomMatch: Boolean = false
+    val isExactCustomMatch: Boolean = false,
+    val matchedSubcategory: SubcategoryOption? = null
 )
 
 /**
@@ -176,6 +178,36 @@ object UnifiedCategoryDetector {
         "রিফান্ড", "ক্যাশব্যাক", "ক্যাশ ব্যাক", "ফেরত", "টাকা ফেরত", "রিভার্সাল", "রিইম্বার্সমেন্ট"
     )
 
+    // --- Lending / Borrowing / Loan Return / Loan Repayment Keywords ---
+    private val giveLoanKeywords = listOf(
+        "give loan", "gave loan", "loan given", "lent", "lend", "lending", "cash help", "urgent loan",
+        "ধার প্রদান", "ধার দিয়েছি", "ধার দিয়েছি", "ধার দিলাম", "ধার দেয়া", "ধার দেওয়া",
+        "কর্জ দিয়েছি", "কর্জ দিয়েছি", "কর্জ প্রদান", "হাওলাত দিয়েছি", "হাওলাত দিয়েছি",
+        "নগদ সহায়তা", "নগদ সহায়তা", "জরুরি ধার", "dhar diyechi", "dhar dilam"
+    )
+
+    private val loanRepaidKeywords = listOf(
+        "loan repaid", "repaid loan", "repay loan", "loan repayment", "debt repaid", "debt repayment",
+        "cash repaid", "partial repaid", "paid back loan",
+        "ধার শোধ", "ঋণ শোধ", "দেনা শোধ", "ধার পরিশোধ", "ঋণ পরিশোধ", "দেনা পরিশোধ",
+        "কর্জ শোধ", "কর্জ পরিশোধ", "নগদ পরিশোধ", "আংশিক পরিশোধ",
+        "ব্যাংক / কার্ড থেকে", "mfs থেকে", "dhar shodh", "dena shodh"
+    )
+
+    private val takeLoanKeywords = listOf(
+        "take loan", "took loan", "loan taken", "borrow", "borrowed", "borrowing", "urgent need",
+        "ধার গ্রহণ", "ধার নিয়েছি", "ধার নিয়েছি", "ধার নিলাম", "ঋণ গ্রহণ", "ঋণ নিয়েছি", "ঋণ নিয়েছি",
+        "কর্জ নিয়েছি", "কর্জ নিয়েছি", "হাওলাত নিয়েছি", "হাওলাত নিয়েছি",
+        "নগদ গ্রহণ", "জরুরি প্রয়োজন", "জরুরি প্রয়োজন", "dhar niyechi", "dhar nilam"
+    )
+
+    private val loanReceivedKeywords = listOf(
+        "loan received", "loan return", "loan returned", "loan collected", "receivable return",
+        "cash return", "partial return", "got back loan", "paid me back",
+        "পাওনা ফেরত", "ধার ফেরত", "কর্জ ফেরত", "হাওলাত ফেরত", "পাওনা পেয়েছি", "পাওনা পেয়েছি",
+        "ব্যাংক / কার্ডে ফেরত", "mfs-এ ফেরত", "নগদ ফেরত", "আংশিক ফেরত", "paona ferot"
+    )
+
     // --- Unified Transaction Type Signals ---
     private val typeTransferKeywords = listOf(
         "transfer", "transferred", "remit", "remitted", "send to", "sent to", "move to", "moved to",
@@ -218,7 +250,14 @@ object UnifiedCategoryDetector {
             (matchesKeyword(lower, "credit") && !lower.contains("credit card") && !lower.contains("credit limit"))
         val hasExpense = typeExpenseKeywords.any { matchesKeyword(lowerForExpense, it) }
 
+        val isGiveOrRepayLoan = giveLoanKeywords.any { matchesKeyword(lower, it) } ||
+            loanRepaidKeywords.any { matchesKeyword(lower, it) }
+        val isTakeOrReceiveLoan = takeLoanKeywords.any { matchesKeyword(lower, it) } ||
+            loanReceivedKeywords.any { matchesKeyword(lower, it) }
+
         return when {
+            isGiveOrRepayLoan && !isTakeOrReceiveLoan -> TransactionType.EXPENSE
+            isTakeOrReceiveLoan && !isGiveOrRepayLoan -> TransactionType.INCOME
             hasTransferVerb && (hasDirectionalTransfer || !hasIncome) -> TransactionType.TRANSFER
             hasIncome && !hasExpense && !hasTransferVerb -> TransactionType.INCOME
             hasExpense && !hasIncome -> TransactionType.EXPENSE
@@ -257,7 +296,8 @@ object UnifiedCategoryDetector {
                 return DetectedCategoryMatch(
                     managedCategory = customMatch,
                     legacyCategory = customMatch.legacyCategory ?: fallbackLegacy(type),
-                    isExactCustomMatch = true
+                    isExactCustomMatch = true,
+                    matchedSubcategory = findBestSubcategory(raw, customMatch)
                 )
             }
         }
@@ -278,7 +318,8 @@ object UnifiedCategoryDetector {
         return DetectedCategoryMatch(
             managedCategory = matchedItem,
             legacyCategory = matchedItem.legacyCategory ?: fallbackLegacy(type),
-            isExactCustomMatch = false
+            isExactCustomMatch = false,
+            matchedSubcategory = if (lower.isNotBlank()) findBestSubcategory(raw, matchedItem) else null
         )
     }
 
@@ -293,6 +334,10 @@ object UnifiedCategoryDetector {
     private fun detectIncomeCategoryId(lower: String): String {
         if (lower.isBlank()) return "inc_salary"
         return when {
+            takeLoanKeywords.any { matchesKeyword(lower, it) } ->
+                com.example.data.model.LoanCategoryCodec.TAKE_LOAN_CATEGORY_ID
+            loanReceivedKeywords.any { matchesKeyword(lower, it) } ->
+                com.example.data.model.LoanCategoryCodec.LOAN_RECEIVED_CATEGORY_ID
             incomeInvestmentReturnKeywords.any { matchesKeyword(lower, it) } ->
                 com.example.data.model.InvestmentReturnCodec.INVESTMENT_RETURN_CATEGORY_ID
             incomeRefundKeywords.any { matchesKeyword(lower, it) } -> "inc_refund"
@@ -320,6 +365,12 @@ object UnifiedCategoryDetector {
         val hasRawGroceryItem = rawGroceryItemKeywords.any { matchesKeyword(lowerForGroceryCheck, it) }
 
         return when {
+            // Lending ("ধার প্রদান") & Loan Repayment ("ধার শোধ") take priority before generic categories
+            giveLoanKeywords.any { matchesKeyword(lower, it) } ->
+                com.example.data.model.LoanCategoryCodec.GIVE_LOAN_CATEGORY_ID
+            loanRepaidKeywords.any { matchesKeyword(lower, it) } ->
+                com.example.data.model.LoanCategoryCodec.LOAN_REPAID_CATEGORY_ID
+
             // Reserve Groceries for explicit market/grocery shopping (not eating out / meals)
             hasStrongGrocery && !hasMealConsumption -> "exp_groceries"
 
@@ -546,6 +597,77 @@ object UnifiedCategoryDetector {
         }
 
         return 0
+    }
+
+    private val percentTokenRegex = Regex("""\d+(?:\.\d+)?%""")
+
+    /**
+     * Finds the best matching [SubcategoryOption] on [category] for [rawText], supporting exact
+     * Bengali/English labels, Bangla-to-ASCII numeric/percentage normalization (e.g. "10%" <-> "১০%"),
+     * and bilingual semantic concepts (e.g. "10% Govt Ded" -> "১০% সরকারি কর্তন").
+     */
+    fun findBestSubcategory(rawText: String, category: ManagedCategoryItem): SubcategoryOption? {
+        if (category.subcategories.isEmpty()) return null
+        val lower = ReceiptVoucherMatcher.toAsciiDigits(rawText).lowercase(Locale.US).trim()
+        if (lower.isBlank()) return null
+        val normalizedInput = normalizeCategoryText(lower)
+        val inputPercents = percentTokenRegex.findAll(lower).map { it.value }.toSet()
+
+        var bestOption: SubcategoryOption? = null
+        var bestScore = 0
+
+        for (sub in category.subcategories) {
+            val candidates = listOf(sub.en, sub.bn, sub.key)
+                .map { normalizeCategoryText(it) }
+                .filter { it.length >= 2 }
+                .distinct()
+            if (candidates.isEmpty()) continue
+
+            var score = 0
+            // 1. Direct exact / phrase match
+            if (candidates.any { cand -> matchesKeyword(lower, cand) || matchesKeyword(normalizedInput, cand) }) {
+                score = maxOf(score, 120)
+            }
+
+            // 2. Bilingual semantic concept match on subcategory text
+            for (concept in semanticCustomConcepts) {
+                val subHintHits = concept.categoryLabelHints.count { hint ->
+                    candidates.any { cand -> matchesKeyword(cand, hint) }
+                }
+                if (subHintHits > 0) {
+                    val inputHintHits = concept.receiptNarrationHints.count { hint ->
+                        matchesKeyword(lower, hint) || matchesKeyword(normalizedInput, hint)
+                    }
+                    if (inputHintHits > 0) {
+                        score = maxOf(score, concept.bonusScore + (subHintHits * 8) + (inputHintHits * 8))
+                    }
+                }
+            }
+
+            // 3. Percentage / numeric rate match bonus (e.g. "10%" in "10% Govt Ded" <-> "১০%" in "১০% সরকারি কর্তন")
+            val subLower = ReceiptVoucherMatcher.toAsciiDigits("${sub.en} ${sub.bn}").lowercase(Locale.US)
+            val subPercents = percentTokenRegex.findAll(subLower).map { it.value }.toSet()
+            if (inputPercents.isNotEmpty() && subPercents.any { it in inputPercents }) {
+                score += 45
+            }
+
+            // 4. Token overlap fallback
+            if (score == 0) {
+                for (cand in candidates) {
+                    val words = cand.split(" ").filter { it.length >= 2 }
+                    val hitCount = words.count { w -> matchesKeyword(normalizedInput, w) }
+                    if (hitCount > 0 && (hitCount == words.size || hitCount >= 2)) {
+                        score = maxOf(score, 50 + (hitCount * 12))
+                    }
+                }
+            }
+
+            if (score > bestScore) {
+                bestScore = score
+                bestOption = sub
+            }
+        }
+        return bestOption
     }
 
     private fun matchesCustomCategory(lower: String, item: ManagedCategoryItem): Boolean =

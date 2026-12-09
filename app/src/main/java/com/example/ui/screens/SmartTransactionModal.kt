@@ -15,6 +15,8 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -94,7 +96,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SmartTransactionModal(
     accounts: List<AccountEntity>,
@@ -147,27 +149,80 @@ fun SmartTransactionModal(
         customConversionRate: Double?,
         adjustmentPercent: Double,
         fixedAdjustmentAmount: Double
-    ) -> Unit)? = null
+    ) -> Unit)? = null,
+    categoryOrderExpense: List<String> = emptyList(),
+    categoryOrderIncome: List<String> = emptyList(),
+    categoryOrderTransfer: List<String> = emptyList(),
+    categorySortMode: com.example.data.model.CategorySortMode = com.example.data.model.CategorySortMode.DEFAULT,
+    transactions: List<TransactionEntity> = emptyList()
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val crystal = LocalCrystalColors.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
 
-    val mergedExpenseCategories = remember(managedCategoryOverrides, deletedCategoryIds) {
-        BuiltInCategoriesCatalog.mergedFor(TransactionType.EXPENSE, managedCategoryOverrides, deletedCategoryIds)
+    val mergedExpenseCategories = remember(
+        managedCategoryOverrides,
+        deletedCategoryIds,
+        categoryOrderExpense,
+        categorySortMode,
+        transactions
+    ) {
+        BuiltInCategoriesCatalog.orderedMergedFor(
+            type = TransactionType.EXPENSE,
+            overrides = managedCategoryOverrides,
+            deletedIds = deletedCategoryIds,
+            savedOrder = categoryOrderExpense,
+            sortMode = categorySortMode,
+            usageCountProvider = { item -> computeCategoryUsageCount(item, transactions) }
+        )
     }
-    val mergedIncomeCategories = remember(managedCategoryOverrides, deletedCategoryIds) {
-        BuiltInCategoriesCatalog.mergedFor(TransactionType.INCOME, managedCategoryOverrides, deletedCategoryIds)
+    val mergedIncomeCategories = remember(
+        managedCategoryOverrides,
+        deletedCategoryIds,
+        categoryOrderIncome,
+        categorySortMode,
+        transactions
+    ) {
+        BuiltInCategoriesCatalog.orderedMergedFor(
+            type = TransactionType.INCOME,
+            overrides = managedCategoryOverrides,
+            deletedIds = deletedCategoryIds,
+            savedOrder = categoryOrderIncome,
+            sortMode = categorySortMode,
+            usageCountProvider = { item -> computeCategoryUsageCount(item, transactions) }
+        )
     }
-    val mergedAllCategories = remember(managedCategoryOverrides, deletedCategoryIds) {
-        BuiltInCategoriesCatalog.mergedAll(managedCategoryOverrides, deletedCategoryIds)
+    val mergedTransferCategories = remember(
+        managedCategoryOverrides,
+        deletedCategoryIds,
+        categoryOrderTransfer,
+        categorySortMode,
+        transactions
+    ) {
+        BuiltInCategoriesCatalog.orderedMergedFor(
+            type = TransactionType.TRANSFER,
+            overrides = managedCategoryOverrides,
+            deletedIds = deletedCategoryIds,
+            savedOrder = categoryOrderTransfer,
+            sortMode = categorySortMode,
+            usageCountProvider = { item -> computeCategoryUsageCount(item, transactions) }
+        )
+    }
+    val mergedAllCategories = remember(mergedExpenseCategories, mergedIncomeCategories, mergedTransferCategories) {
+        mergedExpenseCategories + mergedIncomeCategories + mergedTransferCategories
     }
 
     val isEditMode = editingTransaction != null
     val initialTxMode = editingTransaction?.type ?: initialMode
     val initialInvReturnRef = remember(editingTransaction) {
         editingTransaction?.let { InvestmentReturnCodec.parseRef(it.note) }
+    }
+    val initialTaggedCategoryId = remember(editingTransaction) {
+        editingTransaction?.let { com.example.data.model.LoanCategoryCodec.parseAnyCategoryId(it.note) }
+    }
+    val initialTaggedSubcategoryId = remember(editingTransaction) {
+        editingTransaction?.let { com.example.data.model.LoanCategoryCodec.parseSubcategoryId(it.note) }
     }
     val initialParsedTransfer = remember(editingTransaction, accounts, marketSnapshot) {
         editingTransaction?.takeIf { it.type == TransactionType.TRANSFER }?.let { tx ->
@@ -178,23 +233,47 @@ fun SmartTransactionModal(
         when {
             editingTransaction == null -> ""
             editingTransaction.type == TransactionType.TRANSFER -> TransferNoteCodec.stripEncodedSegment(editingTransaction.note)
-            else -> InvestmentReturnCodec.stripTag(editingTransaction.note)
+            else -> com.example.data.model.LoanCategoryCodec.stripAllMetadataTags(editingTransaction.note)
         }
     }
     val initialCurrencyDecimals = remember(editingTransaction, defaultCurrencyCode) {
         AppCurrency.fromCode(editingTransaction?.currencyCode ?: defaultCurrencyCode).decimalPlaces.coerceIn(0, 3)
     }
-    val initialManagedCatId = remember(editingTransaction, initialTxMode, initialInvReturnRef, mergedExpenseCategories, mergedIncomeCategories) {
+    val initialManagedCatId = remember(editingTransaction, initialTxMode, initialInvReturnRef, initialTaggedCategoryId, mergedExpenseCategories, mergedIncomeCategories) {
         if (editingTransaction != null) {
-            if (initialInvReturnRef != null && initialTxMode == TransactionType.INCOME) {
+            val pool = when (initialTxMode) {
+                TransactionType.INCOME -> mergedIncomeCategories
+                TransactionType.EXPENSE -> mergedExpenseCategories
+                TransactionType.TRANSFER -> mergedTransferCategories
+            }
+            if (initialTaggedCategoryId != null && pool.any { it.id == initialTaggedCategoryId }) {
+                initialTaggedCategoryId
+            } else if (initialInvReturnRef != null && initialTxMode == TransactionType.INCOME) {
                 InvestmentReturnCodec.INVESTMENT_RETURN_CATEGORY_ID
             } else {
-                val pool = when (initialTxMode) {
-                    TransactionType.INCOME -> mergedIncomeCategories
-                    TransactionType.EXPENSE -> mergedExpenseCategories
-                    TransactionType.TRANSFER -> BuiltInCategoriesCatalog.defaultsFor(TransactionType.TRANSFER)
-                }
-                pool.firstOrNull { !it.isBuiltIn && (it.en.equals(editingTransaction.subcategory, true) || it.bn.equals(editingTransaction.subcategory, true)) }?.id
+                val resolvedKind = com.example.data.model.LoanCategoryCodec.resolveKind(
+                    type = initialTxMode,
+                    title = editingTransaction.title,
+                    subcategory = editingTransaction.subcategory,
+                    note = editingTransaction.note
+                )
+                resolvedKind?.categoryId?.takeIf { id -> pool.any { it.id == id } }
+                    ?: initialTaggedSubcategoryId?.let { subId ->
+                        pool.firstOrNull { cat -> cat.subcategories.any { it.key.equals(subId, true) } }?.id
+                    }
+                    ?: pool.firstOrNull { it.en.equals(editingTransaction.subcategory, true) || it.bn.equals(editingTransaction.subcategory, true) }?.id
+                    ?: pool.firstOrNull { cat ->
+                        cat.subcategories.any { opt ->
+                            opt.key.equals(editingTransaction.subcategory, true) ||
+                                opt.en.equals(editingTransaction.subcategory, true) ||
+                                opt.bn.equals(editingTransaction.subcategory, true)
+                        }
+                    }?.id
+                    ?: if (editingTransaction.category == ExpenseCategory.OTHER) {
+                        pool.firstOrNull { it.id == "exp_other" || it.id == "inc_other" }?.id
+                    } else {
+                        null
+                    }
                     ?: pool.firstOrNull { it.legacyCategory == editingTransaction.category }?.id
                     ?: pool.firstOrNull()?.id
                     ?: when (initialTxMode) {
@@ -225,7 +304,13 @@ fun SmartTransactionModal(
             if (editingTransaction != null && editingTransaction.type != TransactionType.TRANSFER) editingTransaction.title else ""
         )
     }
-    var note by remember(editingTransaction?.id) { mutableStateOf(initialCleanNote) }
+    val initialNoteParts = remember(initialCleanNote) {
+        com.example.data.model.TransactionNoteCodec.parse(initialCleanNote)
+    }
+    var preservedRecipient by remember(editingTransaction?.id) { mutableStateOf(initialNoteParts.recipient) }
+    var preservedFee by remember(editingTransaction?.id) { mutableStateOf(initialNoteParts.fee) }
+    var referenceId by remember(editingTransaction?.id) { mutableStateOf(initialNoteParts.referenceId) }
+    var note by remember(editingTransaction?.id) { mutableStateOf(initialNoteParts.userNote) }
     var hasManualTypeOverride by remember(editingTransaction?.id) { mutableStateOf(isEditMode) }
     var hasManualCategoryOverride by remember(editingTransaction?.id) { mutableStateOf(isEditMode) }
     var isCategoryAutoDetected by remember(editingTransaction?.id) { mutableStateOf(false) }
@@ -242,23 +327,97 @@ fun SmartTransactionModal(
             }
         )
     }
-    val activeManagedCategories = remember(mode, mergedExpenseCategories, mergedIncomeCategories) {
+    val activeManagedCategories = remember(mode, mergedExpenseCategories, mergedIncomeCategories, mergedTransferCategories) {
         when (mode) {
             TransactionType.INCOME -> mergedIncomeCategories
             TransactionType.EXPENSE -> mergedExpenseCategories
-            TransactionType.TRANSFER -> BuiltInCategoriesCatalog.defaultsFor(TransactionType.TRANSFER)
+            TransactionType.TRANSFER -> mergedTransferCategories
         }
     }
     val selectedManagedCategory = remember(selectedManagedCategoryId, activeManagedCategories) {
         activeManagedCategories.firstOrNull { it.id == selectedManagedCategoryId }
             ?: activeManagedCategories.firstOrNull()
     }
-    var selectedSubcategory by remember(selectedManagedCategory?.id, editingTransaction?.id, language) {
-        val preserved = editingTransaction?.subcategory?.takeIf {
-            it.isNotBlank() && selectedManagedCategory?.id == initialManagedCatId
+    val initialMatchedSubOpt = remember(selectedManagedCategory?.id, editingTransaction?.id, initialTaggedSubcategoryId) {
+        if (editingTransaction != null && selectedManagedCategory?.id == initialManagedCatId) {
+            com.example.data.model.LoanCategoryCodec.resolveSubcategoryOption(
+                category = selectedManagedCategory,
+                rawSub = editingTransaction.subcategory,
+                taggedSubId = initialTaggedSubcategoryId
+            )
+        } else {
+            selectedManagedCategory?.subcategories?.firstOrNull()
         }
-        val initialSub = preserved ?: selectedManagedCategory?.subcategories?.firstOrNull()?.label(language).orEmpty()
+    }
+    var selectedSubcategoryId by remember(selectedManagedCategory?.id, editingTransaction?.id) {
+        mutableStateOf(
+            initialMatchedSubOpt?.key
+                ?: initialTaggedSubcategoryId?.takeIf { selectedManagedCategory?.id == initialManagedCatId }
+        )
+    }
+    var selectedSubcategory by remember(selectedManagedCategory?.id, editingTransaction?.id) {
+        val preservedFromEdit = if (editingTransaction != null && selectedManagedCategory?.id == initialManagedCatId) {
+            when {
+                initialMatchedSubOpt != null -> initialMatchedSubOpt.label(language)
+                else -> {
+                    val raw = editingTransaction.subcategory.trim()
+                    val duplicatesCat = selectedManagedCategory != null && (
+                        raw.equals(selectedManagedCategory.en, ignoreCase = true) ||
+                            raw.equals(selectedManagedCategory.bn, ignoreCase = true)
+                        )
+                    if (raw.isNotBlank() && !duplicatesCat) {
+                        com.example.localization.CustomLabelLocalizationEngine.resolveRawText(raw, language)
+                    } else null
+                }
+            }
+        } else {
+            null
+        }
+        val initialSub = preservedFromEdit
+            ?: selectedManagedCategory?.subcategories?.firstOrNull()?.label(language).orEmpty()
         mutableStateOf(initialSub)
+    }
+
+    // Keep the selected subcategory display/input box dynamically localized whenever language,
+    // category translations, or background online translation cache updates arrive.
+    val localizationCacheRevision = com.example.localization.CustomLabelLocalizationEngine.cacheRevision
+    LaunchedEffect(selectedManagedCategory, selectedSubcategoryId, language, localizationCacheRevision) {
+        val subs = selectedManagedCategory?.subcategories.orEmpty()
+        val matchedById = selectedSubcategoryId?.let { id ->
+            subs.firstOrNull { it.key.equals(id, ignoreCase = true) }
+        }
+        if (matchedById != null) {
+            val localized = matchedById.label(language)
+            if (localized.isNotBlank() && selectedSubcategory != localized) {
+                selectedSubcategory = localized
+            }
+            return@LaunchedEffect
+        }
+        val currentText = selectedSubcategory.trim()
+        if (currentText.isNotBlank()) {
+            val matchedByLabel = subs.firstOrNull { sub ->
+                sub.key.equals(currentText, ignoreCase = true) ||
+                    com.example.localization.CustomLabelLocalizationEngine.matchesAnyLabel(
+                        query = currentText,
+                        en = sub.en,
+                        bn = sub.bn,
+                        originalLabel = sub.originalLabel,
+                        translations = sub.translations
+                    )
+            }
+            if (matchedByLabel != null) {
+                selectedSubcategoryId = matchedByLabel.key
+                val localized = matchedByLabel.label(language)
+                if (localized.isNotBlank() && selectedSubcategory != localized) {
+                    selectedSubcategory = localized
+                }
+            } else {
+                val resolved = com.example.localization.CustomLabelLocalizationEngine.resolveRawText(currentText, language)
+                if (resolved.isNotBlank() && resolved != selectedSubcategory) {
+                    selectedSubcategory = resolved
+                }
+            }
+        }
     }
 
     // Unified live category & type detection as user types title/note (unless manually overridden)
@@ -289,8 +448,11 @@ fun SmartTransactionModal(
             if (isSpecificMatch) {
                 selectedManagedCategoryId = detected.managedCategory.id
                 selectedCategory = detected.legacyCategory
-                if (detected.isExactCustomMatch) {
-                    selectedSubcategory = detected.managedCategory.label(language)
+                val matchedSub = detected.matchedSubcategory
+                    ?: detected.managedCategory.subcategories.firstOrNull()
+                if (matchedSub != null) {
+                    selectedSubcategoryId = matchedSub.key
+                    selectedSubcategory = matchedSub.label(language)
                 }
                 isCategoryAutoDetected = true
             }
@@ -561,7 +723,7 @@ fun SmartTransactionModal(
                             mode = m
                             val defaultManaged = when (m) {
                                 TransactionType.INCOME -> mergedIncomeCategories.firstOrNull()
-                                TransactionType.TRANSFER -> BuiltInCategoriesCatalog.defaultsFor(TransactionType.TRANSFER).firstOrNull()
+                                TransactionType.TRANSFER -> mergedTransferCategories.firstOrNull()
                                 TransactionType.EXPENSE -> mergedExpenseCategories.firstOrNull()
                             }
                             if (defaultManaged != null) {
@@ -1269,8 +1431,10 @@ fun SmartTransactionModal(
                     }
                 }
             } else {
-                val dynamicTitleLabel = when (mode) {
-                    TransactionType.INCOME -> if (language.isBangla) {
+                val selectedLoanKind = com.example.data.model.LoanCategoryCodec.kindForCategoryId(selectedManagedCategory?.id)
+                val dynamicTitleLabel = when {
+                    selectedLoanKind != null -> com.example.data.model.LoanCategoryCodec.titleFieldLabel(selectedLoanKind, language)
+                    mode == TransactionType.INCOME -> if (language.isBangla) {
                         "ক্রেতা / গ্রাহক / আয়ের উৎস"
                     } else {
                         "Buyer / Customer / Income Source"
@@ -1420,31 +1584,72 @@ fun SmartTransactionModal(
                     }
                 }
 
+                if (selectedLoanKind != null && !isEditMode) {
+                    val loanNoticeAccent = if (selectedLoanKind.createsOpenLoanRecord) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        crystal.assetGreen
+                    }
+                    Surface(
+                        color = loanNoticeAccent.copy(alpha = if (crystal.isDark) 0.16f else 0.10f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(0.8.dp, loanNoticeAccent.copy(alpha = 0.36f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("tx_loan_sync_hint")
+                    ) {
+                        Text(
+                            text = com.example.data.model.LoanCategoryCodec.helperNotice(selectedLoanKind, language),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = loanNoticeAccent,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+
                 if (enableSubcategories) {
                     val subs = selectedManagedCategory?.subcategories.orEmpty()
                     Text(text = strings.subcategoryLabel, style = MaterialTheme.typography.labelLarge)
                     if (subs.isNotEmpty()) {
-                        Row(
+                        FlowRow(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                .testTag("tx_subcategory_chips_wrap"),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             subs.forEach { sub ->
-                                val isSubSelected = selectedSubcategory.equals(sub.key, ignoreCase = true) ||
-                                    selectedSubcategory.equals(sub.en, ignoreCase = true) ||
-                                    selectedSubcategory.equals(sub.bn, ignoreCase = true)
+                                val subLabel = sub.label(language)
+                                val isSubSelected = selectedSubcategoryId.equals(sub.key, ignoreCase = true) ||
+                                    selectedSubcategory.equals(sub.key, ignoreCase = true) ||
+                                    selectedSubcategory.equals(subLabel, ignoreCase = true) ||
+                                    com.example.localization.CustomLabelLocalizationEngine.matchesAnyLabel(
+                                        query = selectedSubcategory,
+                                        en = sub.en,
+                                        bn = sub.bn,
+                                        originalLabel = sub.originalLabel,
+                                        translations = sub.translations
+                                    )
                                 FilterChip(
                                     selected = isSubSelected,
-                                    onClick = { selectedSubcategory = sub.label(language) },
-                                    label = { Text(sub.label(language)) }
+                                    onClick = {
+                                        selectedSubcategoryId = sub.key
+                                        selectedSubcategory = subLabel
+                                    },
+                                    label = { Text(subLabel) },
+                                    modifier = Modifier.testTag("tx_subcat_${sub.key}")
                                 )
                             }
                         }
                     }
                     OutlinedTextField(
                         value = selectedSubcategory,
-                        onValueChange = { selectedSubcategory = it },
+                        onValueChange = { typed ->
+                            selectedSubcategory = typed
+                            selectedSubcategoryId = com.example.data.model.LoanCategoryCodec
+                                .resolveSubcategoryOption(selectedManagedCategory, typed)
+                                ?.key
+                        },
                         label = { Text(strings.subcategoryLabel) },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
@@ -1549,48 +1754,69 @@ fun SmartTransactionModal(
                 )
             }
 
-            val dynamicNoteLabel = when (mode) {
-                TransactionType.TRANSFER -> if (language.isBangla) {
-                    "উদ্দেশ্য / প্রাপক / রেফারেন্স / TrxID (ঐচ্ছিক)"
-                } else {
-                    "Purpose / Recipient / Ref / TrxID (Optional)"
-                }
-                TransactionType.INCOME -> if (language.isBangla) {
-                    "ইনভয়েস / বিক্রিত পণ্য / রেফারেন্স (ঐচ্ছিক)"
-                } else {
-                    "Invoice / Sold Items / Ref (Optional)"
-                }
-                TransactionType.EXPENSE -> if (language.isBangla) {
-                    "বিবরণ / পণ্য / রেফারেন্স / TrxID (ঐচ্ছিক)"
-                } else {
-                    "Details / Items / Ref / TrxID (Optional)"
-                }
+            val referenceFieldLabel = if (language.isBangla) {
+                "রেফারেন্স / TrxID"
+            } else {
+                "Reference / TrxID"
             }
-            val dynamicNotePlaceholder = when (mode) {
-                TransactionType.TRANSFER -> "Ref: OWS100139031117 / TrxID: ..."
-                TransactionType.INCOME -> if (language.isBangla) {
-                    "Invoice #INV-102 • বিক্রিত পণ্য / রেফারেন্স"
+            val referenceFieldPlaceholder = if (language.isBangla) {
+                "Ref / TrxID / ভাউচার নম্বর (ঐচ্ছিক)"
+            } else {
+                "Ref / TrxID / Voucher ID (Optional)"
+            }
+            OutlinedTextField(
+                value = referenceId,
+                onValueChange = { referenceId = it },
+                label = { Text(referenceFieldLabel) },
+                placeholder = {
+                    Text(
+                        text = referenceFieldPlaceholder,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("tx_reference_input")
+            )
+
+            val noteFieldLabel = if (language.isBangla) {
+                "বিবরণ / উদ্দেশ্য / নোট"
+            } else {
+                "Description / Purpose / Note"
+            }
+            val noteFieldPlaceholder = when (mode) {
+                TransactionType.TRANSFER -> if (language.isBangla) {
+                    "ট্রান্সফারের উদ্দেশ্য বা সংক্ষিপ্ত নোট (ঐচ্ছিক)"
                 } else {
-                    "Invoice #INV-102 • Sold items / Ref"
+                    "Transfer purpose or short note (Optional)"
+                }
+                TransactionType.INCOME -> if (language.isBangla) {
+                    "আয়ের বিবরণ বা উদ্দেশ্য লিখুন (ঐচ্ছিক)"
+                } else {
+                    "Income details or purpose (Optional)"
                 }
                 TransactionType.EXPENSE -> if (language.isBangla) {
-                    "Bill #402 / Ref: OWS100139031117 / TrxID: ..."
+                    "খরচের উদ্দেশ্য বা সংক্ষিপ্ত নোট (ঐচ্ছিক)"
                 } else {
-                    "Bill #402 / Ref: OWS100139031117 / TrxID: ..."
+                    "Expense purpose or short note (Optional)"
                 }
             }
             OutlinedTextField(
                 value = note,
                 onValueChange = { note = it },
-                label = { Text(dynamicNoteLabel) },
+                label = { Text(noteFieldLabel) },
                 placeholder = {
                     Text(
-                        text = dynamicNotePlaceholder,
+                        text = noteFieldPlaceholder,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 },
-                maxLines = 3,
+                maxLines = 2,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1661,6 +1887,13 @@ fun SmartTransactionModal(
                     // Resolve any pending calculation cleanly before saving
                     expression = CalculatorEngine.formatResult(resolvedFinalAmount, currencyMaxDecimals)
                     triggerHaptic()
+                    val composedUserNote = com.example.data.model.TransactionNoteCodec.compose(
+                        recipient = preservedRecipient,
+                        referenceId = referenceId,
+                        fee = preservedFee,
+                        userNote = note,
+                        language = language
+                    )
                     if (mode == TransactionType.TRANSFER) {
                         val parsedCustomRate = customRateText.toDoubleOrNull()?.takeIf { it > 0.0 && it.isFinite() }
                         if (onExecuteTransferWithAdjustment != null) {
@@ -1668,7 +1901,7 @@ fun SmartTransactionModal(
                                 selectedAccountId,
                                 toAccountId,
                                 resolvedFinalAmount,
-                                note,
+                                composedUserNote,
                                 selectedTimestamp,
                                 parsedCustomRate,
                                 parsedAdjustmentPercent,
@@ -1679,40 +1912,57 @@ fun SmartTransactionModal(
                                 selectedAccountId,
                                 toAccountId,
                                 resolvedFinalAmount,
-                                note,
+                                composedUserNote,
                                 selectedTimestamp,
                                 parsedCustomRate
                             )
                         } else {
-                            onExecuteTransfer(selectedAccountId, toAccountId, resolvedFinalAmount, note, selectedTimestamp)
+                            onExecuteTransfer(selectedAccountId, toAccountId, resolvedFinalAmount, composedUserNote, selectedTimestamp)
                         }
                     } else {
                         val managedLabel = selectedManagedCategory?.label(language).orEmpty()
                         val linkedInvestmentAccount = if (isInvestmentReturnSelected) {
                             investmentAccounts.firstOrNull { it.id == selectedSourceInvestmentId }
                         } else null
+                        val trimmedSub = selectedSubcategory.trim()
+                        val matchedSubOpt = if (enableSubcategories && trimmedSub.isNotBlank()) {
+                            com.example.data.model.LoanCategoryCodec.resolveSubcategoryOption(
+                                category = selectedManagedCategory,
+                                rawSub = trimmedSub,
+                                taggedSubId = selectedSubcategoryId
+                            )
+                        } else null
                         val finalSubcat = when {
                             isInvestmentReturnSelected -> {
-                                if (enableSubcategories && selectedSubcategory.isNotBlank()) selectedSubcategory
+                                if (enableSubcategories && trimmedSub.isNotBlank()) trimmedSub
                                 else InvestmentReturnCodec.SUBCATEGORY_KEY_MONTHLY
                             }
-                            selectedManagedCategory != null && !selectedManagedCategory.isBuiltIn -> managedLabel
-                            enableSubcategories && selectedSubcategory.isNotBlank() -> selectedSubcategory
+                            enableSubcategories && trimmedSub.isNotBlank() -> trimmedSub
                             else -> managedLabel
+                        }
+                        val finalSubcatId = when {
+                            isInvestmentReturnSelected -> matchedSubOpt?.key ?: InvestmentReturnCodec.SUBCATEGORY_KEY_MONTHLY
+                            enableSubcategories && trimmedSub.isNotBlank() -> matchedSubOpt?.key
+                            else -> null
                         }
                         val finalTitle = title.ifBlank {
                             if (isInvestmentReturnSelected && linkedInvestmentAccount != null) {
                                 val ventureName = AccountNameResolver.resolveAccountName(linkedInvestmentAccount, language)
                                 if (language == AppLanguage.BN) "$ventureName • লাভ" else "$ventureName • Profit"
                             } else if (managedLabel.isNotBlank()) managedLabel
-                            else if (enableSubcategories && selectedSubcategory.isNotBlank()) selectedSubcategory
+                            else if (enableSubcategories && trimmedSub.isNotBlank()) trimmedSub
                             else selectedCategory.label(language)
                         }
-                        val encodedNote = if (isInvestmentReturnSelected && linkedInvestmentAccount != null) {
-                            InvestmentReturnCodec.encode(note, linkedInvestmentAccount)
+                        val baseNote = if (isInvestmentReturnSelected && linkedInvestmentAccount != null) {
+                            InvestmentReturnCodec.encode(composedUserNote, linkedInvestmentAccount)
                         } else {
-                            note
+                            composedUserNote
                         }
+                        val encodedNote = com.example.data.model.LoanCategoryCodec.encodeCategoryAndSubcategoryTags(
+                            userNote = baseNote,
+                            categoryId = selectedManagedCategory?.id,
+                            subcategoryId = finalSubcatId
+                        )
                         onSaveExpenseOrIncome(
                             finalTitle,
                             resolvedFinalAmount,

@@ -38,25 +38,49 @@ import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.AccountBalance
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Apartment
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.Celebration
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ChildCare
+import androidx.compose.material.icons.filled.CreditCard
+import androidx.compose.material.icons.filled.CurrencyExchange
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.DirectionsBus
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.DragIndicator
+import androidx.compose.material.icons.filled.FitnessCenter
 import androidx.compose.material.icons.filled.Flight
+import androidx.compose.material.icons.filled.Gavel
+import androidx.compose.material.icons.filled.Handshake
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.LocalCafe
+import androidx.compose.material.icons.filled.LocalGasStation
 import androidx.compose.material.icons.filled.LocalGroceryStore
 import androidx.compose.material.icons.filled.MedicalServices
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.Pets
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.Receipt
+import androidx.compose.material.icons.filled.RequestQuote
 import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.Savings
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.VolunteerActivism
+import androidx.compose.material.icons.filled.WaterDrop
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.Work
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -251,17 +275,22 @@ private fun CategoriesListContent(
     val savedOrder = prefs.categoryOrderFor(selectedTab)
     val sortMode = prefs.categorySortMode
 
-    val sortedItems = remember(activeMerged, savedOrder, sortMode, transactions) {
-        when (sortMode) {
-            CategorySortMode.DEFAULT -> activeMerged
-            CategorySortMode.CUSTOM -> BuiltInCategoriesCatalog.applyCustomOrder(activeMerged, savedOrder)
-            CategorySortMode.MOST_USED -> {
-                val freqById = activeMerged.associate { item ->
-                    item.id to computeCategoryUsageCount(item, transactions)
-                }
-                activeMerged.sortedByDescending { freqById[it.id] ?: 0 }
-            }
-        }
+    val sortedItems = remember(
+        selectedTab,
+        prefs.managedCategoryOverrides,
+        prefs.deletedCategoryIds,
+        savedOrder,
+        sortMode,
+        transactions
+    ) {
+        BuiltInCategoriesCatalog.orderedMergedFor(
+            type = selectedTab,
+            overrides = prefs.managedCategoryOverrides,
+            deletedIds = prefs.deletedCategoryIds,
+            savedOrder = savedOrder,
+            sortMode = sortMode,
+            usageCountProvider = { item -> computeCategoryUsageCount(item, transactions) }
+        )
     }
 
     var orderedItems by remember(sortedItems) {
@@ -932,11 +961,11 @@ private fun CategoryManagementCard(
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = resolveManagedCategoryIcon(item.iconKey),
+                ManagedCategoryIcon(
+                    iconKey = item.iconKey,
                     contentDescription = item.label(lang),
                     tint = item.accentColor,
-                    modifier = Modifier.size(22.dp)
+                    size = 22.dp
                 )
             }
 
@@ -1053,17 +1082,78 @@ private fun CategoryManagementCard(
     }
 }
 
-private fun computeCategoryUsageCount(
+internal fun computeCategoryUsageCount(
     item: ManagedCategoryItem,
     transactions: List<TransactionEntity>
 ): Int {
     if (transactions.isEmpty()) return 0
+    val isLoanCat = com.example.data.model.LoanCategoryCodec.isLoanCategoryId(item.id)
+    val isGenericOther = item.id == "exp_other" || item.id == "inc_other"
     return transactions.count { tx ->
-        tx.type == item.type && (
-            (item.legacyCategory != null && tx.category == item.legacyCategory) ||
-                (item.en.isNotBlank() && (tx.subcategory.equals(item.en, ignoreCase = true) || tx.title.contains(item.en, ignoreCase = true))) ||
-                (item.bn.isNotBlank() && (tx.subcategory.equals(item.bn, ignoreCase = true) || tx.title.contains(item.bn, ignoreCase = true)))
-            )
+        if (tx.type != item.type) return@count false
+        val taggedAnyId = com.example.data.model.LoanCategoryCodec.parseAnyCategoryId(tx.note)
+        if (taggedAnyId != null) {
+            return@count taggedAnyId == item.id
+        }
+        val taggedSubId = com.example.data.model.LoanCategoryCodec.parseSubcategoryId(tx.note)
+        if (taggedSubId != null) {
+            return@count item.subcategories.any { it.key.equals(taggedSubId, ignoreCase = true) }
+        }
+        val matchesSubOption = tx.subcategory.isNotBlank() && item.subcategories.any { sub ->
+            sub.key.equals(tx.subcategory, ignoreCase = true) ||
+                com.example.localization.CustomLabelLocalizationEngine.matchesAnyLabel(
+                    query = tx.subcategory,
+                    en = sub.en,
+                    bn = sub.bn,
+                    originalLabel = sub.originalLabel,
+                    translations = sub.translations
+                )
+        }
+        val matchesCategoryName =
+            com.example.localization.CustomLabelLocalizationEngine.matchesAnyLabel(
+                query = tx.subcategory,
+                en = item.en,
+                bn = item.bn,
+                originalLabel = item.originalLabel,
+                translations = item.translations
+            ) ||
+                (item.en.isNotBlank() && tx.title.contains(item.en, ignoreCase = true)) ||
+                (item.bn.isNotBlank() && tx.title.contains(item.bn, ignoreCase = true)) ||
+                (item.originalLabel.isNotBlank() && tx.title.contains(item.originalLabel, ignoreCase = true))
+        when {
+            isLoanCat -> matchesCategoryName || matchesSubOption
+            !item.isBuiltIn -> matchesCategoryName || matchesSubOption
+            isGenericOther -> tx.category == com.example.data.model.ExpenseCategory.OTHER && tx.subcategory.isBlank()
+            else -> (item.legacyCategory != null && item.legacyCategory != com.example.data.model.ExpenseCategory.OTHER && tx.category == item.legacyCategory) ||
+                matchesCategoryName || matchesSubOption
+        }
+    }
+}
+
+@Composable
+internal fun ManagedCategoryIcon(
+    iconKey: String,
+    tint: Color,
+    contentDescription: String?,
+    size: androidx.compose.ui.unit.Dp = 22.dp,
+    modifier: Modifier = Modifier
+) {
+    if (com.example.data.model.CategoryEditorCatalog.isCustomEmojiKey(iconKey)) {
+        val glyph = com.example.data.model.CategoryEditorCatalog.extractCustomEmoji(iconKey)
+        Text(
+            text = glyph,
+            fontSize = (size.value * 0.86f).sp,
+            color = tint,
+            maxLines = 1,
+            modifier = modifier
+        )
+    } else {
+        Icon(
+            imageVector = resolveManagedCategoryIcon(iconKey),
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = modifier.size(size)
+        )
     }
 }
 
@@ -1087,5 +1177,33 @@ internal fun resolveManagedCategoryIcon(iconKey: String): ImageVector = when (ic
     "travel" -> Icons.Filled.Flight
     "bills" -> Icons.AutoMirrored.Filled.ReceiptLong
     "savings" -> Icons.Filled.Savings
+    "handshake" -> Icons.Filled.Handshake
+    // Daily life & utilities
+    "coffee" -> Icons.Filled.LocalCafe
+    "bolt" -> Icons.Filled.Bolt
+    "water_drop" -> Icons.Filled.WaterDrop
+    "wifi" -> Icons.Filled.Wifi
+    "child_care" -> Icons.Filled.ChildCare
+    "pets" -> Icons.Filled.Pets
+    "fitness" -> Icons.Filled.FitnessCenter
+    "build" -> Icons.Filled.Build
+    // Finance, banking/MFS, lending/due
+    "credit_card" -> Icons.Filled.CreditCard
+    "wallet" -> Icons.Filled.AccountBalanceWallet
+    "currency_exchange" -> Icons.Filled.CurrencyExchange
+    "request_quote" -> Icons.Filled.RequestQuote
+    "volunteer_activism" -> Icons.Filled.VolunteerActivism
+    // Govt deductions, legal, tax & documents
+    "gavel" -> Icons.Filled.Gavel
+    "description" -> Icons.Filled.Description
+    "verified_user" -> Icons.Filled.VerifiedUser
+    "receipt" -> Icons.Filled.Receipt
+    // Lifestyle, transit, home & tech
+    "local_gas_station" -> Icons.Filled.LocalGasStation
+    "directions_bus" -> Icons.Filled.DirectionsBus
+    "devices" -> Icons.Filled.Devices
+    "book" -> Icons.Filled.MenuBook
+    "celebration" -> Icons.Filled.Celebration
+    "apartment" -> Icons.Filled.Apartment
     else -> Icons.Filled.Category
 }

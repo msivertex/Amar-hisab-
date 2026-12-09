@@ -1,7 +1,6 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,6 +20,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -28,18 +30,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -50,7 +51,6 @@ import com.example.data.local.AccountEntity
 import com.example.data.model.AppCurrency
 import com.example.localization.AppLanguage
 import com.example.localization.AppStrings
-import com.example.localization.BdtFormatter
 import com.example.ui.theme.LocalCrystalColors
 import com.example.core.HapticStyle
 import com.example.core.LocalAppHaptics
@@ -127,26 +127,52 @@ fun CashWalletVisualCard(
             }
             .testTag("cash_wallet_visual_card_${account.id}")
     ) {
-        // 1. High-polish banknote & gold coin artwork anchored cleanly to the right
+        // 1. Realistic wide open black leather wallet (empty card slots) with authentic banknotes & gold/silver coins
+        // Centered vertically on the right side with seamless feathered edges so the bottom-left balance & top badges stay 100% clear
         Image(
-            painter = painterResource(id = R.drawable.img_cash_banknote_coins),
+            painter = painterResource(id = R.drawable.cash_open_wallet_wide_coins_1796584629085),
             contentDescription = cashInHandLabel,
-            contentScale = ContentScale.Crop,
+            contentScale = ContentScale.Fit,
             alignment = Alignment.CenterEnd,
-            alpha = if (isPeekingBackground) 0.65f else 0.96f,
-            modifier = Modifier.fillMaxSize()
+            alpha = if (isPeekingBackground) 0.72f else 1.0f,
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxWidth(if (compact) 0.78f else 0.80f)
+                .padding(end = 4.dp, bottom = if (compact) 12.dp else 18.dp)
+                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                .drawWithContent {
+                    drawContent()
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            0.0f to Color.Transparent,
+                            0.28f to Color.Black,
+                            0.96f to Color.Black,
+                            1.0f to Color.Transparent
+                        ),
+                        blendMode = BlendMode.DstIn
+                    )
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0.0f to Color.Transparent,
+                            0.20f to Color.Black,
+                            0.92f to Color.Black,
+                            1.0f to Color.Transparent
+                        ),
+                        blendMode = BlendMode.DstIn
+                    )
+                }
         )
 
-        // 2. Smooth Crystal Liquid emerald frosted scrim on the left so all balances & titles stay ultra-crisp
+        // 2. Smooth emerald frosted scrim on the left only so all balances & titles stay ultra-crisp while keeping the realistic open wallet sharp
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     brush = Brush.horizontalGradient(
-                        0.0f to Color(0xFF043B2D).copy(alpha = 0.90f),
-                        0.46f to Color(0xFF065F46).copy(alpha = 0.78f),
-                        0.72f to Color(0xFF065F46).copy(alpha = 0.28f),
-                        1.0f to Color(0xFF022C22).copy(alpha = 0.14f)
+                        0.0f to Color(0xFF043B2D).copy(alpha = 0.84f),
+                        0.32f to Color(0xFF065F46).copy(alpha = 0.42f),
+                        0.44f to Color.Transparent,
+                        1.0f to Color.Transparent
                     )
                 )
         )
@@ -187,20 +213,28 @@ fun CashWalletVisualCard(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Surface(
-                        color = Color.White.copy(alpha = 0.18f),
+                        color = Color(0xFF022C22).copy(alpha = 0.42f),
                         shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(0.9.dp, Color(0xFFFDE68A).copy(alpha = 0.55f))
+                        border = BorderStroke(0.9.dp, Color.White.copy(alpha = 0.30f)),
+                        modifier = Modifier.testTag("cash_wallet_emblem_${account.id}")
                     ) {
-                        CashBanknoteCoinEmblem(
+                        Icon(
+                            imageVector = Icons.Filled.AccountBalanceWallet,
+                            contentDescription = cashInHandLabel,
+                            tint = Color.White,
                             modifier = Modifier
                                 .padding(if (isPeekingBackground) 6.dp else 7.dp)
-                                .size(if (isPeekingBackground) 20.dp else 24.dp),
-                            contentDesc = cashInHandLabel
+                                .size(if (isPeekingBackground) 20.dp else 22.dp)
                         )
                     }
+                    val resolvedCashName = com.example.data.model.AccountNameResolver
+                        .resolveAccountName(account, language)
+                        .ifBlank { cardTypeLabel }
+                    val resolvedCashSubtype = com.example.data.model.AccountNameResolver
+                        .resolveAccountSubtype(account, language)
                     Column {
                         Text(
-                            text = account.name.ifBlank { cardTypeLabel },
+                            text = resolvedCashName,
                             style = (if (isPeekingBackground) {
                                 MaterialTheme.typography.titleSmall
                             } else {
@@ -210,8 +244,8 @@ fun CashWalletVisualCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        val subLabel = if (account.accountSubtype.isNotBlank()) {
-                            "$cardTypeLabel • ${account.accountSubtype}"
+                        val subLabel = if (resolvedCashSubtype.isNotBlank()) {
+                            "$cardTypeLabel • $resolvedCashSubtype"
                         } else {
                             cashInHandLabel
                         }
@@ -259,42 +293,6 @@ fun CashWalletVisualCard(
                             color = Color(0xFFFEF3C7),
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                         )
-                    }
-                }
-            }
-
-            // Middle Row: Tactile Banknote + Gold Coins Graphic Badge (NO EMV chip, NO card digits)
-            if (!isPeekingBackground) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Start
-                ) {
-                    Surface(
-                        color = Color(0xFF022C22).copy(alpha = 0.44f),
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(0.9.dp, Color.White.copy(alpha = 0.28f)),
-                        modifier = Modifier.testTag("cash_banknote_coin_graphic_${account.id}")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            CashBanknoteCoinEmblem(
-                                modifier = Modifier.size(width = 34.dp, height = 22.dp),
-                                contentDesc = cashInHandLabel
-                            )
-                            Text(
-                                text = cardTypeLabel,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    letterSpacing = 0.4.sp
-                                ),
-                                color = Color.White.copy(alpha = 0.96f),
-                                maxLines = 1
-                            )
-                        }
                     }
                 }
             }
@@ -374,22 +372,47 @@ fun CashWalletCompactCard(
             .testTag("compact_wallet_card_${account.id}")
     ) {
         Image(
-            painter = painterResource(id = R.drawable.img_cash_banknote_coins),
+            painter = painterResource(id = R.drawable.cash_open_wallet_wide_coins_1796584629085),
             contentDescription = cashInHandLabel,
-            contentScale = ContentScale.Crop,
+            contentScale = ContentScale.Fit,
             alignment = Alignment.CenterEnd,
-            alpha = 0.94f,
-            modifier = Modifier.fillMaxSize()
+            alpha = 1.0f,
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxWidth(0.76f)
+                .padding(end = 4.dp, bottom = 10.dp)
+                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                .drawWithContent {
+                    drawContent()
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            0.0f to Color.Transparent,
+                            0.28f to Color.Black,
+                            0.96f to Color.Black,
+                            1.0f to Color.Transparent
+                        ),
+                        blendMode = BlendMode.DstIn
+                    )
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0.0f to Color.Transparent,
+                            0.20f to Color.Black,
+                            0.92f to Color.Black,
+                            1.0f to Color.Transparent
+                        ),
+                        blendMode = BlendMode.DstIn
+                    )
+                }
         )
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     brush = Brush.horizontalGradient(
-                        0.0f to Color(0xFF043B2D).copy(alpha = 0.90f),
-                        0.50f to Color(0xFF065F46).copy(alpha = 0.76f),
-                        0.76f to Color(0xFF065F46).copy(alpha = 0.25f),
-                        1.0f to Color(0xFF022C22).copy(alpha = 0.14f)
+                        0.0f to Color(0xFF043B2D).copy(alpha = 0.84f),
+                        0.32f to Color(0xFF065F46).copy(alpha = 0.42f),
+                        0.44f to Color.Transparent,
+                        1.0f to Color.Transparent
                     )
                 )
         )
@@ -410,20 +433,24 @@ fun CashWalletCompactCard(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Surface(
-                        color = Color.White.copy(alpha = 0.18f),
+                        color = Color(0xFF022C22).copy(alpha = 0.42f),
                         shape = RoundedCornerShape(11.dp),
-                        border = BorderStroke(0.8.dp, Color(0xFFFDE68A).copy(alpha = 0.55f))
+                        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.30f))
                     ) {
-                        CashBanknoteCoinEmblem(
+                        Icon(
+                            imageVector = Icons.Filled.AccountBalanceWallet,
+                            contentDescription = cashInHandLabel,
+                            tint = Color.White,
                             modifier = Modifier
                                 .padding(7.dp)
-                                .size(22.dp),
-                            contentDesc = cashInHandLabel
+                                .size(21.dp)
                         )
                     }
                     Column {
                         Text(
-                            text = account.name.ifBlank { cardTypeLabel },
+                            text = com.example.data.model.AccountNameResolver
+                                .resolveAccountName(account, language)
+                                .ifBlank { cardTypeLabel },
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = Color.White,
                             maxLines = 1,
@@ -477,96 +504,5 @@ fun CashWalletCompactCard(
                 )
             }
         }
-    }
-}
-
-/**
- * Crisp custom vector illustration combining a layered paper banknote (নোট) with
- * an overlapping gleaming golden metallic coin (কয়েন).
- */
-@Composable
-fun CashBanknoteCoinEmblem(
-    modifier: Modifier = Modifier,
-    contentDesc: String? = null
-) {
-    val semanticsModifier = if (contentDesc != null) {
-        modifier.semantics { contentDescription = contentDesc }
-    } else {
-        modifier
-    }
-
-    Canvas(modifier = semanticsModifier) {
-        val w = size.width
-        val h = size.height
-
-        // Back banknote layer (slightly raised for stacked bill depth)
-        val backNoteWidth = w * 0.78f
-        val backNoteHeight = h * 0.56f
-        drawRoundRect(
-            color = Color(0xFFA7F3D0).copy(alpha = 0.55f),
-            topLeft = Offset(w * 0.08f, h * 0.06f),
-            size = Size(backNoteWidth, backNoteHeight),
-            cornerRadius = CornerRadius(h * 0.14f, h * 0.14f)
-        )
-
-        // Front paper banknote body
-        val noteTop = h * 0.20f
-        val noteLeft = w * 0.02f
-        val noteWidth = w * 0.80f
-        val noteHeight = h * 0.60f
-        drawRoundRect(
-            brush = Brush.linearGradient(
-                colors = listOf(Color(0xFFECFDF5), Color(0xFF6EE7B7)),
-                start = Offset(noteLeft, noteTop),
-                end = Offset(noteLeft + noteWidth, noteTop + noteHeight)
-            ),
-            topLeft = Offset(noteLeft, noteTop),
-            size = Size(noteWidth, noteHeight),
-            cornerRadius = CornerRadius(h * 0.14f, h * 0.14f)
-        )
-
-        // Ornamental inner security border on the banknote
-        val inset = h * 0.08f
-        drawRoundRect(
-            color = Color(0xFF047857).copy(alpha = 0.55f),
-            topLeft = Offset(noteLeft + inset, noteTop + inset),
-            size = Size(noteWidth - inset * 2f, noteHeight - inset * 2f),
-            cornerRadius = CornerRadius(h * 0.08f, h * 0.08f),
-            style = Stroke(width = (h * 0.045f).coerceAtLeast(1f))
-        )
-
-        // Center oval medallion on the banknote
-        drawCircle(
-            color = Color(0xFF059669).copy(alpha = 0.85f),
-            radius = noteHeight * 0.24f,
-            center = Offset(noteLeft + noteWidth * 0.44f, noteTop + noteHeight * 0.50f)
-        )
-
-        // Gleaming metallic gold coin overlapping bottom-right of the banknote
-        val coinRadius = h * 0.29f
-        val coinCenter = Offset(w * 0.77f, h * 0.68f)
-        // Subtle shadow behind coin
-        drawCircle(
-            color = Color(0xFF022C22).copy(alpha = 0.35f),
-            radius = coinRadius * 1.08f,
-            center = Offset(coinCenter.x, coinCenter.y + h * 0.04f)
-        )
-        // Outer gold coin body
-        drawCircle(
-            brush = Brush.linearGradient(
-                colors = listOf(Color(0xFFFEF08A), Color(0xFFF59E0B), Color(0xFFB45309)),
-                start = Offset(coinCenter.x - coinRadius, coinCenter.y - coinRadius),
-                end = Offset(coinCenter.x + coinRadius, coinCenter.y + coinRadius)
-            ),
-            radius = coinRadius,
-            center = coinCenter
-        )
-        // Inner embossed coin rim
-        drawCircle(
-            color = Color(0xFFFEF9C3).copy(alpha = 0.85f),
-            radius = coinRadius * 0.72f,
-            center = coinCenter,
-            style = Stroke(width = (h * 0.04f).coerceAtLeast(1f))
-        )
     }
 }

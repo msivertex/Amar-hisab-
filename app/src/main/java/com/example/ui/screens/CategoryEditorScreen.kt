@@ -34,6 +34,8 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Mood
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -58,10 +60,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -72,8 +82,12 @@ import com.example.data.model.TransactionType
 import com.example.localization.AppLanguage
 import com.example.localization.AppStrings
 import com.example.localization.BdtFormatter
+import com.example.ui.components.CardColorMath
+import com.example.ui.components.CustomAccentColorPickerSheet
 import com.example.ui.theme.HindSiliguriFamily
+import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalCrystalColors
+import com.example.ui.theme.ThemeContrastEngine
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -88,6 +102,8 @@ fun CategoryEditorScreen(
 ) {
     BackHandler(onBack = onBack)
     val crystal = LocalCrystalColors.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val copy = strings.categoriesManagement
     val isEditMode = initialItem != null
 
@@ -107,6 +123,15 @@ fun CategoryEditorScreen(
     var selectedIconKey by remember(initialItem) {
         mutableStateOf(initialItem?.iconKey ?: CategoryEditorCatalog.iconKeys.first())
     }
+    var lastPresetIconKey by remember(initialItem) {
+        mutableStateOf(
+            if (initialItem != null && !CategoryEditorCatalog.isCustomEmojiKey(initialItem.iconKey)) {
+                initialItem.iconKey
+            } else {
+                CategoryEditorCatalog.iconKeys.first()
+            }
+        )
+    }
     val subcategories = remember(initialItem) {
         mutableStateListOf<SubcategoryOption>().apply {
             if (initialItem != null) addAll(initialItem.subcategories)
@@ -114,16 +139,61 @@ fun CategoryEditorScreen(
     }
     var newSubcategoryInput by remember { mutableStateOf("") }
     var showDeleteDialog by remember { mutableStateOf(false) }
+    var showCustomColorPicker by remember { mutableStateOf(false) }
+    var customEmojiField by remember(initialItem) {
+        val initialEmoji = if (initialItem != null && CategoryEditorCatalog.isCustomEmojiKey(initialItem.iconKey)) {
+            CategoryEditorCatalog.extractCustomEmoji(initialItem.iconKey)
+        } else {
+            ""
+        }
+        mutableStateOf(TextFieldValue(text = initialEmoji, selection = TextRange(initialEmoji.length)))
+    }
+
+    fun clearCustomEmoji() {
+        customEmojiField = TextFieldValue("")
+        if (CategoryEditorCatalog.isCustomEmojiKey(selectedIconKey)) {
+            selectedIconKey = lastPresetIconKey
+        }
+    }
+
+    fun applyCustomEmoji() {
+        val cleaned = CategoryEditorCatalog.extractSingleEmojiOrSymbol(customEmojiField.text)
+        if (cleaned.isNotBlank()) {
+            customEmojiField = TextFieldValue(
+                text = cleaned,
+                selection = TextRange(cleaned.length),
+                composition = null
+            )
+            selectedIconKey = CategoryEditorCatalog.encodeCustomEmoji(cleaned)
+        }
+        focusManager.clearFocus()
+        keyboardController?.hide()
+    }
 
     fun addSubcategory() {
         val trimmed = newSubcategoryInput.trim()
         if (trimmed.isEmpty()) return
         val alreadyExists = subcategories.any {
-            it.en.equals(trimmed, ignoreCase = true) || it.bn.equals(trimmed, ignoreCase = true)
+            com.example.localization.CustomLabelLocalizationEngine.matchesAnyLabel(
+                query = trimmed,
+                en = it.en,
+                bn = it.bn,
+                originalLabel = it.originalLabel,
+                translations = it.translations
+            )
         }
         if (!alreadyExists) {
             val safeKey = "sub_${System.currentTimeMillis()}_${subcategories.size}"
-            subcategories.add(SubcategoryOption(key = safeKey, en = trimmed, bn = trimmed))
+            val enrichedSub = com.example.localization.CustomLabelLocalizationEngine.enrichSubcategoryLocally(
+                option = SubcategoryOption(
+                    key = safeKey,
+                    en = trimmed,
+                    bn = trimmed,
+                    originalLabel = trimmed
+                ),
+                inputLanguage = language
+            )
+            subcategories.add(enrichedSub)
         }
         newSubcategoryInput = ""
     }
@@ -134,18 +204,54 @@ fun CategoryEditorScreen(
             nameError = true
             return
         }
-        val resultItem = if (initialItem != null) {
-            val updatedEn = if (language == AppLanguage.EN || !initialItem.isBuiltIn) trimmedName else initialItem.en
-            val updatedBn = if (language == AppLanguage.BN || !initialItem.isBuiltIn) trimmedName else initialItem.bn
-            initialItem.copy(
-                type = selectedType,
-                en = updatedEn,
-                bn = updatedBn,
-                accentColor = selectedColor,
-                iconKey = selectedIconKey,
-                isActive = isActive,
-                subcategories = subcategories.toList()
-            )
+        val pendingEmoji = CategoryEditorCatalog.extractSingleEmojiOrSymbol(customEmojiField.text)
+        val finalIconKey = if (pendingEmoji.isNotBlank()) {
+            CategoryEditorCatalog.encodeCustomEmoji(pendingEmoji)
+        } else {
+            selectedIconKey
+        }
+        val rawItem = if (initialItem != null) {
+            val previousDisplayed = initialItem.label(language).trim()
+            val nameWasEdited = !trimmedName.equals(previousDisplayed, ignoreCase = false)
+            if (initialItem.isBuiltIn) {
+                val updatedEn = if (language == AppLanguage.EN) trimmedName else initialItem.en
+                val updatedBn = if (language.isBangla) trimmedName else initialItem.bn
+                val updatedTranslations = if (nameWasEdited) {
+                    initialItem.translations + (language.code to trimmedName)
+                } else {
+                    initialItem.translations
+                }
+                initialItem.copy(
+                    type = selectedType,
+                    en = updatedEn,
+                    bn = updatedBn,
+                    accentColor = selectedColor,
+                    iconKey = finalIconKey,
+                    isActive = isActive,
+                    subcategories = subcategories.toList(),
+                    translations = updatedTranslations
+                )
+            } else if (nameWasEdited) {
+                initialItem.copy(
+                    type = selectedType,
+                    en = trimmedName,
+                    bn = trimmedName,
+                    accentColor = selectedColor,
+                    iconKey = finalIconKey,
+                    isActive = isActive,
+                    subcategories = subcategories.toList(),
+                    originalLabel = trimmedName,
+                    translations = mapOf(language.code to trimmedName)
+                )
+            } else {
+                initialItem.copy(
+                    type = selectedType,
+                    accentColor = selectedColor,
+                    iconKey = finalIconKey,
+                    isActive = isActive,
+                    subcategories = subcategories.toList()
+                )
+            }
         } else {
             ManagedCategoryItem(
                 id = "custom_${System.currentTimeMillis()}",
@@ -153,13 +259,18 @@ fun CategoryEditorScreen(
                 en = trimmedName,
                 bn = trimmedName,
                 accentColor = selectedColor,
-                iconKey = selectedIconKey,
+                iconKey = finalIconKey,
                 subcategories = subcategories.toList(),
                 isBuiltIn = false,
                 isActive = isActive,
-                legacyCategory = null
+                legacyCategory = null,
+                originalLabel = trimmedName
             )
         }
+        val resultItem = com.example.localization.CustomLabelLocalizationEngine.enrichCategoryLocally(
+            item = rawItem,
+            inputLanguage = language
+        )
         onSave(resultItem)
     }
 
@@ -256,103 +367,9 @@ fun CategoryEditorScreen(
                     .fillMaxWidth()
                     .weight(1f)
                     .testTag("category_editor_form"),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Live Preview Header Card
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = cardBg,
-                        border = BorderStroke(1.dp, selectedColor.copy(alpha = if (crystal.isDark) 0.40f else 0.28f)),
-                        shadowElevation = if (crystal.isDark) 6.dp else 4.dp,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(RoundedCornerShape(15.dp))
-                                    .background(selectedColor.copy(alpha = if (crystal.isDark) 0.24f else 0.14f))
-                                    .border(
-                                        1.dp,
-                                        selectedColor.copy(alpha = if (crystal.isDark) 0.44f else 0.30f),
-                                        RoundedCornerShape(15.dp)
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = resolveManagedCategoryIcon(selectedIconKey),
-                                    contentDescription = null,
-                                    tint = selectedColor,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                Text(
-                                    text = nameInput.trim().ifEmpty { copy.categoryNamePlaceholder },
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        fontFamily = HindSiliguriFamily
-                                    ),
-                                    color = if (nameInput.isBlank()) crystal.mutedText else MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    val typeBadgeText = when (selectedType) {
-                                        TransactionType.INCOME -> "↓ ${copy.tabIncome}"
-                                        TransactionType.EXPENSE -> "↑ ${copy.tabExpense}"
-                                        TransactionType.TRANSFER -> "⇄ ${copy.tabTransfer}"
-                                    }
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = selectedColor.copy(alpha = if (crystal.isDark) 0.22f else 0.12f)
-                                    ) {
-                                        Text(
-                                            text = typeBadgeText,
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontFamily = HindSiliguriFamily
-                                            ),
-                                            color = selectedColor,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                    if (!isActive) {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = crystal.mutedText.copy(alpha = 0.16f)
-                                        ) {
-                                            Text(
-                                                text = copy.inactiveTag,
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    fontFamily = HindSiliguriFamily
-                                                ),
-                                                color = crystal.mutedText,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
                 // 1. Category Type Pills: ↓ আয়, ↑ খরচ, ⇄ ট্রান্সফার
                 item {
                     EditorSectionCard(
@@ -476,7 +493,7 @@ fun CategoryEditorScreen(
                                     checked = isActive,
                                     onCheckedChange = { isActive = it },
                                     colors = SwitchDefaults.colors(
-                                        checkedThumbColor = Color.White,
+                                        checkedThumbColor = ThemeContrastEngine.bestOnColor(selectedColor),
                                         checkedTrackColor = selectedColor
                                     ),
                                     modifier = Modifier.testTag("editor_active_switch")
@@ -486,102 +503,452 @@ fun CategoryEditorScreen(
                     }
                 }
 
-                // 3. Color Swatch Picker (রং নির্বাচন করুন)
+                // 3. Color Swatch Picker (রং নির্বাচন করুন) — expanded + synced card colors + manual custom color
                 item {
+                    val isCustomSelectedColor = remember(selectedColor) {
+                        val targetArgb = selectedColor.toArgb()
+                        CategoryEditorCatalog.colorSwatches.none { it.toArgb() == targetArgb }
+                    }
+                    val activeHexText = remember(selectedColor) { CardColorMath.colorToHex(selectedColor) }
+
                     EditorSectionCard(
                         title = copy.selectColorLabel,
                         cardBg = cardBg,
-                        cardBorder = cardBorder
-                    ) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            CategoryEditorCatalog.colorSwatches.forEachIndexed { index, swatchColor ->
-                                val isSelected = swatchColor == selectedColor
-                                Box(
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(CircleShape)
-                                        .clickable { selectedColor = swatchColor }
-                                        .testTag("editor_color_$index"),
-                                    contentAlignment = Alignment.Center
+                        cardBorder = cardBorder,
+                        trailingBadge = {
+                            Surface(
+                                shape = CircleShape,
+                                color = selectedColor.copy(alpha = if (crystal.isDark) 0.22f else 0.12f),
+                                border = BorderStroke(1.dp, selectedColor.copy(alpha = 0.35f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(if (isSelected) 42.dp else 36.dp)
+                                            .size(10.dp)
                                             .clip(CircleShape)
-                                            .background(swatchColor)
-                                            .border(
-                                                width = if (isSelected) 2.5.dp else 1.dp,
-                                                color = if (isSelected) {
-                                                    MaterialTheme.colorScheme.onSurface
-                                                } else {
-                                                    Color.White.copy(alpha = 0.4f)
-                                                },
-                                                shape = CircleShape
-                                            ),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        if (isSelected) {
-                                            Icon(
-                                                imageVector = Icons.Filled.Check,
-                                                contentDescription = null,
-                                                tint = Color.White,
-                                                modifier = Modifier.size(20.dp)
-                                            )
+                                            .background(selectedColor)
+                                    )
+                                    Text(
+                                        text = activeHexText,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = JetBrainsMonoFamily,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = ThemeContrastEngine.ensureReadableAccent(selectedColor, cardBg, minRatio = 4.5),
+                                        modifier = Modifier.testTag("editor_active_color_hex")
+                                    )
+                                }
+                            }
+                        }
+                    ) {
+                        val colorRows = remember { CategoryEditorCatalog.colorSwatches.chunked(5) }
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            colorRows.forEachIndexed { rowIdx, rowColors ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    rowColors.forEachIndexed { colIdx, swatchColor ->
+                                        val index = rowIdx * 5 + colIdx
+                                        val isSelected = swatchColor.toArgb() == selectedColor.toArgb()
+                                        Box(
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .clip(CircleShape)
+                                                .clickable { selectedColor = swatchColor }
+                                                .testTag("editor_color_$index"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(if (isSelected) 40.dp else 34.dp)
+                                                    .clip(CircleShape)
+                                                    .background(swatchColor)
+                                                    .border(
+                                                        width = if (isSelected) 2.5.dp else 1.dp,
+                                                        color = if (isSelected) {
+                                                            MaterialTheme.colorScheme.onSurface
+                                                        } else {
+                                                            Color.White.copy(alpha = 0.4f)
+                                                        },
+                                                        shape = CircleShape
+                                                    ),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                if (isSelected) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Check,
+                                                        contentDescription = null,
+                                                        tint = ThemeContrastEngine.bestOnColor(swatchColor),
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
+
+                        // Sleek Classic Custom Color / Theme Picker Trigger Bar
+                        Surface(
+                            onClick = { showCustomColorPicker = true },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isCustomSelectedColor) {
+                                selectedColor.copy(alpha = if (crystal.isDark) 0.20f else 0.10f)
+                            } else if (crystal.isDark) {
+                                Color.White.copy(alpha = 0.05f)
+                            } else {
+                                Color(0xFFF3F6FA)
+                            },
+                            border = BorderStroke(
+                                width = if (isCustomSelectedColor) 1.5.dp else 1.dp,
+                                color = if (isCustomSelectedColor) {
+                                    ThemeContrastEngine.ensureReadableAccent(selectedColor, cardBg, minRatio = 3.5)
+                                } else {
+                                    cardBorder
+                                }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("editor_color_custom_button")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (isCustomSelectedColor) selectedColor
+                                            else if (crystal.isDark) Color(0xFF1E293B)
+                                            else Color.White
+                                        )
+                                        .border(
+                                            width = 2.2.dp,
+                                            brush = Brush.sweepGradient(CardColorMath.rainbowSpectrumColors),
+                                            shape = CircleShape
+                                        )
+                                        .then(
+                                            if (isCustomSelectedColor) Modifier.testTag("editor_color_custom_active")
+                                            else Modifier
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (isCustomSelectedColor) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Check,
+                                            contentDescription = null,
+                                            tint = ThemeContrastEngine.bestOnColor(selectedColor),
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Filled.Add,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = if (language == AppLanguage.BN) {
+                                        "কাস্টম রঙ ও থিম পিকার"
+                                    } else {
+                                        "Custom Color & Theme Picker"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFamily = HindSiliguriFamily
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Icon(
+                                    imageVector = Icons.Filled.Tune,
+                                    contentDescription = if (language == AppLanguage.BN) {
+                                        "কাস্টম রঙ নির্বাচন করুন"
+                                    } else {
+                                        "Open custom color picker"
+                                    },
+                                    tint = ThemeContrastEngine.ensureReadableAccent(selectedColor, cardBg, minRatio = 3.5),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                     }
                 }
 
-                // 4. Icon Picker (আইকন নির্বাচন করুন)
+                // 4. Icon Picker (আইকন নির্বাচন করুন) — 30 colorful non-duplicate everyday icons + clean single-emoji keyboard input
                 item {
+                    val readableIconAccent = ThemeContrastEngine.ensureReadableAccent(selectedColor, cardBg, minRatio = 3.5)
+                    val iconRows = remember { CategoryEditorCatalog.iconKeys.chunked(6) }
+                    val appliedCustomEmoji = remember(selectedIconKey) {
+                        if (CategoryEditorCatalog.isCustomEmojiKey(selectedIconKey)) {
+                            CategoryEditorCatalog.extractCustomEmoji(selectedIconKey)
+                        } else {
+                            ""
+                        }
+                    }
+                    val hasValidEmojiInput = remember(customEmojiField.text) {
+                        CategoryEditorCatalog.extractSingleEmojiOrSymbol(customEmojiField.text).isNotBlank()
+                    }
+
                     EditorSectionCard(
                         title = copy.selectIconLabel,
                         cardBg = cardBg,
-                        cardBorder = cardBorder
-                    ) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            CategoryEditorCatalog.iconKeys.forEach { iconKey ->
-                                val isSelected = iconKey == selectedIconKey
-                                Box(
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(
-                                            if (isSelected) {
-                                                selectedColor.copy(alpha = if (crystal.isDark) 0.28f else 0.16f)
-                                            } else if (crystal.isDark) {
-                                                Color.White.copy(alpha = 0.05f)
-                                            } else {
-                                                Color(0xFFF3F6FA)
-                                            }
-                                        )
-                                        .border(
-                                            width = if (isSelected) 1.6.dp else 1.dp,
-                                            color = if (isSelected) selectedColor else cardBorder,
-                                            shape = RoundedCornerShape(14.dp)
-                                        )
-                                        .clickable { selectedIconKey = iconKey }
-                                        .testTag("editor_icon_$iconKey"),
-                                    contentAlignment = Alignment.Center
+                        cardBorder = cardBorder,
+                        trailingBadge = if (appliedCustomEmoji.isNotBlank()) {
+                            {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = selectedColor.copy(alpha = if (crystal.isDark) 0.24f else 0.13f),
+                                    border = BorderStroke(1.dp, readableIconAccent.copy(alpha = 0.45f)),
+                                    modifier = Modifier.testTag("editor_active_custom_emoji_badge")
                                 ) {
-                                    Icon(
-                                        imageVector = resolveManagedCategoryIcon(iconKey),
-                                        contentDescription = iconKey,
-                                        tint = if (isSelected) selectedColor else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
-                                        modifier = Modifier.size(22.dp)
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Check,
+                                            contentDescription = null,
+                                            tint = readableIconAccent,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Text(
+                                            text = appliedCustomEmoji,
+                                            fontSize = 14.sp,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
+                            }
+                        } else {
+                            null
+                        }
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            iconRows.forEach { rowIcons ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    rowIcons.forEach { iconKey ->
+                                        val isSelected = iconKey == selectedIconKey
+                                        val iconBaseColor = CategoryEditorCatalog.iconAccentColor(iconKey)
+                                        val iconTileTint = ThemeContrastEngine.ensureReadableAccent(
+                                            accent = iconBaseColor,
+                                            surface = cardBg,
+                                            minRatio = 3.5
+                                        )
+                                        val tileBg = if (isSelected) {
+                                            iconBaseColor.copy(alpha = if (crystal.isDark) 0.30f else 0.20f)
+                                        } else {
+                                            iconBaseColor.copy(alpha = if (crystal.isDark) 0.15f else 0.10f)
+                                        }
+                                        val tileBorderColor = if (isSelected) {
+                                            readableIconAccent
+                                        } else {
+                                            iconBaseColor.copy(alpha = if (crystal.isDark) 0.30f else 0.22f)
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .clip(RoundedCornerShape(13.dp))
+                                                .background(tileBg)
+                                                .border(
+                                                    width = if (isSelected) 2.dp else 1.dp,
+                                                    color = tileBorderColor,
+                                                    shape = RoundedCornerShape(13.dp)
+                                                )
+                                                .semantics { selected = isSelected }
+                                                .clickable {
+                                                    selectedIconKey = iconKey
+                                                    lastPresetIconKey = iconKey
+                                                    if (customEmojiField.text.isNotEmpty()) {
+                                                        customEmojiField = TextFieldValue("")
+                                                    }
+                                                }
+                                                .testTag("editor_icon_$iconKey"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            ManagedCategoryIcon(
+                                                iconKey = iconKey,
+                                                contentDescription = iconKey,
+                                                tint = iconTileTint,
+                                                size = 22.dp
+                                            )
+                                            if (isSelected) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .padding(3.dp)
+                                                        .size(14.dp)
+                                                        .clip(CircleShape)
+                                                        .background(readableIconAccent)
+                                                        .testTag("editor_icon_selected_check_$iconKey"),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Check,
+                                                        contentDescription = null,
+                                                        tint = ThemeContrastEngine.bestOnColor(readableIconAccent),
+                                                        modifier = Modifier.size(9.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Direct Keyboard Single-Emoji / Symbol Input (Gboard & all Android keyboards)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = customEmojiField,
+                                onValueChange = { incoming ->
+                                    val previousText = customEmojiField.text
+                                    if (incoming.text == previousText) {
+                                        customEmojiField = incoming
+                                    } else {
+                                        val normalized = CategoryEditorCatalog.normalizeSingleEmojiInput(
+                                            raw = incoming.text,
+                                            previous = previousText
+                                        )
+                                        customEmojiField = TextFieldValue(
+                                            text = normalized,
+                                            selection = TextRange(normalized.length),
+                                            composition = null
+                                        )
+                                        if (normalized.isEmpty() && CategoryEditorCatalog.isCustomEmojiKey(selectedIconKey)) {
+                                            selectedIconKey = lastPresetIconKey
+                                        }
+                                    }
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.Mood,
+                                        contentDescription = null,
+                                        tint = readableIconAccent,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                },
+                                trailingIcon = if (customEmojiField.text.isNotEmpty() || appliedCustomEmoji.isNotBlank()) {
+                                    {
+                                        IconButton(
+                                            onClick = { clearCustomEmoji() },
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("editor_custom_icon_clear")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Close,
+                                                contentDescription = strings.close,
+                                                tint = crystal.mutedText,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    null
+                                },
+                                placeholder = {
+                                    Text(
+                                        text = if (language == AppLanguage.BN) {
+                                            "কীবোর্ড থেকে ইমোজি দিন"
+                                        } else {
+                                            "Type emoji from keyboard"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = HindSiliguriFamily),
+                                        color = crystal.mutedText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                textStyle = MaterialTheme.typography.titleMedium.copy(
+                                    fontSize = 18.sp,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                ),
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = readableIconAccent,
+                                    unfocusedBorderColor = if (appliedCustomEmoji.isNotBlank()) {
+                                        readableIconAccent.copy(alpha = 0.65f)
+                                    } else {
+                                        cardBorder
+                                    },
+                                    cursorColor = readableIconAccent
+                                ),
+                                keyboardOptions = KeyboardOptions(
+                                    autoCorrectEnabled = false,
+                                    imeAction = ImeAction.Done
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onDone = { applyCustomEmoji() }
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("editor_custom_icon_input")
+                            )
+
+                            FilledTonalButton(
+                                onClick = { applyCustomEmoji() },
+                                enabled = hasValidEmojiInput,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = readableIconAccent,
+                                    contentColor = ThemeContrastEngine.bestOnColor(readableIconAccent),
+                                    disabledContainerColor = if (crystal.isDark) {
+                                        Color.White.copy(alpha = 0.08f)
+                                    } else {
+                                        Color(0xFFE2E8F0)
+                                    },
+                                    disabledContentColor = crystal.mutedText.copy(alpha = 0.7f)
+                                ),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("editor_custom_icon_apply")
+                            ) {
+                                Text(
+                                    text = if (language == AppLanguage.BN) "ব্যবহার" else "Use",
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = HindSiliguriFamily
+                                    ),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
                         }
                     }
@@ -729,7 +1096,7 @@ fun CategoryEditorScreen(
                         shape = RoundedCornerShape(18.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = Color.White
+                            contentColor = ThemeContrastEngine.bestOnColor(MaterialTheme.colorScheme.primary)
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -813,6 +1180,75 @@ fun CategoryEditorScreen(
             modifier = Modifier.testTag("category_delete_confirm_dialog")
         )
     }
+    if (showCustomColorPicker) {
+        CustomAccentColorPickerSheet(
+            initialColor = selectedColor,
+            title = if (language == AppLanguage.BN) "কাস্টম ক্যাটাগরি রঙ" else "Custom Category Color",
+            subtitle = if (language == AppLanguage.BN) {
+                "পছন্দমতো রঙ বা HEX কোড নির্বাচন করুন"
+            } else {
+                "Pick any color across the spectrum or enter HEX"
+            },
+            language = language,
+            strings = strings,
+            sheetTestTag = "editor_custom_color_picker_sheet",
+            onApplyColor = { picked ->
+                selectedColor = picked
+                showCustomColorPicker = false
+            },
+            onDismiss = { showCustomColorPicker = false }
+        ) { previewColor ->
+            val previewSurface = if (crystal.isDark) Color(0xFF141D2E) else crystal.glassSurfaceElevated
+            val readablePreview = ThemeContrastEngine.ensureReadableAccent(previewColor, previewSurface, minRatio = 3.5)
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = previewSurface,
+                border = BorderStroke(1.dp, previewColor.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(previewColor.copy(alpha = if (crystal.isDark) 0.24f else 0.14f))
+                            .border(1.dp, previewColor.copy(alpha = 0.42f), RoundedCornerShape(14.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        ManagedCategoryIcon(
+                            iconKey = selectedIconKey,
+                            contentDescription = null,
+                            tint = readablePreview,
+                            size = 22.dp
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = nameInput.trim().ifEmpty { copy.categoryNamePlaceholder },
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = HindSiliguriFamily
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (language == AppLanguage.BN) "ক্যাটাগরি প্রিভিউ" else "Category Preview",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = readablePreview
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -820,6 +1256,7 @@ private fun EditorSectionCard(
     title: String,
     cardBg: Color,
     cardBorder: Color,
+    trailingBadge: (@Composable () -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
     Surface(
@@ -832,18 +1269,25 @@ private fun EditorSectionCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelLarge.copy(
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = HindSiliguriFamily,
-                    fontSize = 13.5.sp
-                ),
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = HindSiliguriFamily,
+                        fontSize = 13.5.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                trailingBadge?.invoke()
+            }
             content()
         }
     }
@@ -870,7 +1314,7 @@ private fun CategoryTypeChoicePill(
         label = "editorTypeBg"
     )
     val textColor by animateColorAsState(
-        targetValue = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
+        targetValue = if (selected) ThemeContrastEngine.bestOnColor(activeColor) else MaterialTheme.colorScheme.onSurface,
         label = "editorTypeText"
     )
     val borderColor by animateColorAsState(

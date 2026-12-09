@@ -121,7 +121,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [34])
 class ExampleRobolectricTest {
 
     @get:Rule
@@ -232,7 +232,7 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("scan_receipt_camera_button").assertIsDisplayed()
         composeRule.onNodeWithText("Scan with Camera").assertIsDisplayed()
         composeRule.onNodeWithTag("pick_receipt_photo_button").assertIsDisplayed()
-        composeRule.onNodeWithText("Choose Receipt Photo").assertIsDisplayed()
+        composeRule.onNodeWithText("Choose from Gallery").assertIsDisplayed()
     }
 
     @Test
@@ -3135,11 +3135,16 @@ class ExampleRobolectricTest {
         composeRule.waitForIdle()
         assertEquals("SAR", prefs.secondaryCurrencyCode)
 
-        // Open AddAccountWizardSheet in Dark mode, choose Kuwait -> NBK -> auto-sets KWD and saves card
+        // Open AddAccountWizardSheet in Dark mode, choose Kuwait via arrow-tab picker -> NBK -> auto-sets KWD and saves card
         useDark = true
         showWizard = true
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("wizard_country_KW")
+        composeRule.onNodeWithTag("wizard_selected_country_card")
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("app_country_picker_search").performTextReplacement("Kuwait")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("app_country_option_KW")
             .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("wizard_bank_kw_nbk")

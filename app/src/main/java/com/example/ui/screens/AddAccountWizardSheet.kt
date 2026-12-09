@@ -8,6 +8,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -76,13 +78,12 @@ import com.example.localization.AppStrings
 import com.example.localization.BdtFormatter
 import com.example.ui.components.AccountVisualCard
 import com.example.ui.components.AppCountryPickerSheet
-import com.example.ui.components.AppCurrencyPickerSheet
 import com.example.ui.components.CardColorMath
 import com.example.ui.components.CustomCardColorPickerSheet
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalCrystalColors
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AddAccountWizardSheet(
     language: AppLanguage,
@@ -243,6 +244,41 @@ fun AddAccountWizardSheet(
         )
     }
     var showCustomColorPicker by remember { mutableStateOf(false) }
+    var showColorPaletteSheet by remember { mutableStateOf(false) }
+    var showBankPicker by remember { mutableStateOf(false) }
+    var showMfsPicker by remember { mutableStateOf(false) }
+    var hasManualColorOverride by remember(existingAccount?.id) {
+        mutableStateOf(existingAccount != null)
+    }
+
+    val autoDetectedBrandColor: DetectedBrandColor? = remember(
+        selectedType,
+        selectedBank,
+        isManualCustomBank,
+        customBankName,
+        selectedMfs,
+        isManualCustomMfs,
+        customMfsName,
+        selectedCountry
+    ) {
+        when (selectedType) {
+            AccountType.DEBIT_BANK, AccountType.CREDIT_CARD -> {
+                if (!isManualCustomBank && selectedBank != null) {
+                    DetectedBrandColor(selectedBank!!.brandColor, selectedBank!!.label(language))
+                } else {
+                    BankCardColorDetector.detectForBankName(customBankName, selectedCountry)
+                }
+            }
+            AccountType.MFS -> {
+                if (!isManualCustomMfs && selectedMfs != null) {
+                    DetectedBrandColor(selectedMfs!!.brandColor, selectedMfs!!.label(language))
+                } else {
+                    BankCardColorDetector.detectForMfsName(customMfsName, selectedCountry)
+                }
+            }
+            else -> null
+        }
+    }
 
     var selectedCurrency by remember(existingAccount?.id, initialCountry) {
         mutableStateOf(
@@ -254,7 +290,6 @@ fun AddAccountWizardSheet(
         )
     }
     var showCountryPicker by remember { mutableStateOf(false) }
-    var showCurrencyPicker by remember { mutableStateOf(false) }
 
     var selectedSubtype by remember(existingAccount?.id) {
         mutableStateOf(
@@ -314,6 +349,7 @@ fun AddAccountWizardSheet(
             selectedMfs = null
         }
 
+        hasManualColorOverride = false
         selectedCardColor = when (selectedType) {
             AccountType.MFS -> countryMfs.firstOrNull()?.brandColor ?: CardColorCatalog.swatches.first()
             AccountType.DEBIT_BANK, AccountType.CREDIT_CARD ->
@@ -436,23 +472,24 @@ fun AddAccountWizardSheet(
                 modifier = Modifier.testTag("wizard_live_card_preview")
             )
 
-            // Account Type Selector (4 types)
+            // Account Type Selector (wrap layout so all 5 types remain visible without horizontal swiping)
             Text(
                 text = strings.accountTypeLabel,
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurface
             )
-            Row(
+            FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .testTag("wizard_account_type_wrap"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 listOf(
+                    AccountType.CASH to strings.typeCash,
                     AccountType.DEBIT_BANK to strings.typeDebitBank,
                     AccountType.CREDIT_CARD to strings.typeCreditCard,
                     AccountType.MFS to strings.typeMfs,
-                    AccountType.CASH to strings.typeCash,
                     AccountType.INVESTMENT to strings.typeInvestment
                 ).forEach { (type, label) ->
                     FilterChip(
@@ -460,10 +497,10 @@ fun AddAccountWizardSheet(
                         onClick = {
                             selectedType = type
                             selectedCurrency = when (type) {
+                                AccountType.CASH,
                                 AccountType.MFS,
                                 AccountType.DEBIT_BANK,
                                 AccountType.CREDIT_CARD -> selectedCountry.suggestedCurrency
-                                AccountType.CASH,
                                 AccountType.INVESTMENT -> AppCurrency.fromCodeOrNull(defaultCurrencyCode)
                                     ?: selectedCountry.suggestedCurrency
                             }
@@ -472,14 +509,20 @@ fun AddAccountWizardSheet(
                                 if (selectedMfs == null && !isManualCustomMfs) {
                                     selectedMfs = countryMfs.firstOrNull()
                                 }
-                                selectedMfs?.let { selectedCardColor = it.brandColor }
+                                if (!hasManualColorOverride) {
+                                    selectedMfs?.let { selectedCardColor = it.brandColor }
+                                }
                             } else if (type == AccountType.DEBIT_BANK || type == AccountType.CREDIT_CARD) {
-                                selectedBank?.let { selectedCardColor = it.brandColor }
+                                if (!hasManualColorOverride) {
+                                    selectedBank?.let { selectedCardColor = it.brandColor }
+                                }
                             } else if (type == AccountType.INVESTMENT) {
                                 if (selectedBusinessSector == null && !isManualCustomSector) {
                                     selectedBusinessSector = BusinessSectorCatalog.presets.first()
                                 }
-                                selectedBusinessSector?.let { selectedCardColor = it.accentColor }
+                                if (!hasManualColorOverride) {
+                                    selectedBusinessSector?.let { selectedCardColor = it.accentColor }
+                                }
                             }
                         },
                         label = { Text(label) },
@@ -498,66 +541,28 @@ fun AddAccountWizardSheet(
                         onOpenPicker = { showCountryPicker = true },
                         onSelectCountry = { applySelectedCountry(it) }
                     )
-                    // Dynamic Country Bank Selection Heading (e.g., "Select Bangladeshi Bank", "Select Kuwait Bank")
-                    Text(
-                        text = selectedCountry.bankSelectionHeading(language),
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.testTag("wizard_bank_section_heading")
+                    WizardBankSelectorCard(
+                        selectedCountry = selectedCountry,
+                        selectedBank = selectedBank,
+                        isManualCustomBank = isManualCustomBank,
+                        customBankName = customBankName,
+                        language = language,
+                        onOpenPicker = { showBankPicker = true }
                     )
-
-                    val countryBanks = remember(selectedCountry) {
-                        InternationalBankCatalog.banksForCountry(selectedCountry)
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        countryBanks.forEach { bank ->
-                            FilterChip(
-                                selected = !isManualCustomBank && selectedBank?.id == bank.id,
-                                onClick = {
-                                    isManualCustomBank = false
-                                    selectedBank = bank
-                                    selectedCardColor = bank.brandColor
-                                    selectedCurrency = bank.defaultCurrency
-                                },
-                                label = { Text(bank.label(language)) },
-                                modifier = Modifier.testTag("wizard_bank_${bank.id}")
-                            )
-                        }
-
-                        // Always available for every country: Manual / Custom Bank option
-                        FilterChip(
-                            selected = isManualCustomBank,
-                            onClick = { isManualCustomBank = true },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Filled.Add,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            label = {
-                                Text(
-                                    if (language == AppLanguage.BN) {
-                                        "ম্যানুয়াল / কাস্টম ব্যাংক"
-                                    } else {
-                                        "Manual / Custom Bank"
-                                    }
-                                )
-                            },
-                            modifier = Modifier.testTag("wizard_bank_custom")
-                        )
-                    }
 
                     // Manual / Custom Bank Name input when user chooses Manual / Custom Bank
                     if (isManualCustomBank) {
                         OutlinedTextField(
                             value = customBankName,
-                            onValueChange = { customBankName = it.take(60) },
+                            onValueChange = { next ->
+                                val trimmed = next.take(60)
+                                customBankName = trimmed
+                                BankCardColorDetector.detectForBankName(trimmed, selectedCountry)?.let { detected ->
+                                    if (!hasManualColorOverride) {
+                                        selectedCardColor = detected.color
+                                    }
+                                }
+                            },
                             label = {
                                 Text(
                                     if (language == AppLanguage.BN) {
@@ -584,20 +589,16 @@ fun AddAccountWizardSheet(
                         )
                     }
 
-                    // Card Color Picker (preset swatches + active custom color swatch + rainbow "+" custom picker)
-                    WizardCardColorSection(
+                    // Card Color Arrow-Tab Selector (opens bottom sheet with presets + custom color builder)
+                    WizardCardColorSelectorCard(
                         selectedColor = selectedCardColor,
                         customPickedColor = customPickedColor,
+                        isAutoDetected = !hasManualColorOverride &&
+                            autoDetectedBrandColor != null &&
+                            selectedCardColor.toArgb() == autoDetectedBrandColor.color.toArgb(),
+                        autoDetectedBrandName = autoDetectedBrandColor?.matchedLabel,
                         language = language,
-                        onSelectPreset = { swatch -> selectedCardColor = swatch },
-                        onSelectCustomSwatch = { customColor ->
-                            if (selectedCardColor.toArgb() == customColor.toArgb()) {
-                                showCustomColorPicker = true
-                            } else {
-                                selectedCardColor = customColor
-                            }
-                        },
-                        onOpenCustomPicker = { showCustomColorPicker = true }
+                        onOpenColorSheet = { showColorPaletteSheet = true }
                     )
 
                     if (selectedType == AccountType.DEBIT_BANK) {
@@ -647,63 +648,27 @@ fun AddAccountWizardSheet(
                         onSelectCountry = { applySelectedCountry(it) }
                     )
 
-                    Text(
-                        text = InternationalMfsCatalog.mfsSelectionHeading(selectedCountry, language),
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.testTag("wizard_mfs_section_heading")
+                    WizardMfsSelectorCard(
+                        selectedCountry = selectedCountry,
+                        selectedMfs = selectedMfs,
+                        isManualCustomMfs = isManualCustomMfs,
+                        customMfsName = customMfsName,
+                        language = language,
+                        onOpenPicker = { showMfsPicker = true }
                     )
-
-                    val countryMfsList = remember(selectedCountry) {
-                        InternationalMfsCatalog.providersForCountry(selectedCountry)
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        countryMfsList.forEach { provider ->
-                            FilterChip(
-                                selected = !isManualCustomMfs && selectedMfs?.id == provider.id,
-                                onClick = {
-                                    isManualCustomMfs = false
-                                    selectedMfs = provider
-                                    selectedCardColor = provider.brandColor
-                                    selectedCurrency = selectedCountry.suggestedCurrency
-                                },
-                                label = { Text(provider.label(language)) },
-                                modifier = Modifier.testTag("wizard_mfs_${provider.id}")
-                            )
-                        }
-
-                        FilterChip(
-                            selected = isManualCustomMfs,
-                            onClick = { isManualCustomMfs = true },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Filled.Add,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            label = {
-                                Text(
-                                    if (language == AppLanguage.BN) {
-                                        "ম্যানুয়াল / কাস্টম ওয়ালেট"
-                                    } else {
-                                        "Manual / Custom Wallet"
-                                    }
-                                )
-                            },
-                            modifier = Modifier.testTag("wizard_mfs_custom")
-                        )
-                    }
 
                     if (isManualCustomMfs) {
                         OutlinedTextField(
                             value = customMfsName,
-                            onValueChange = { customMfsName = it.take(60) },
+                            onValueChange = { next ->
+                                val trimmed = next.take(60)
+                                customMfsName = trimmed
+                                BankCardColorDetector.detectForMfsName(trimmed, selectedCountry)?.let { detected ->
+                                    if (!hasManualColorOverride) {
+                                        selectedCardColor = detected.color
+                                    }
+                                }
+                            },
                             label = {
                                 Text(
                                     if (language == AppLanguage.BN) {
@@ -730,19 +695,15 @@ fun AddAccountWizardSheet(
                         )
                     }
 
-                    WizardCardColorSection(
+                    WizardCardColorSelectorCard(
                         selectedColor = selectedCardColor,
                         customPickedColor = customPickedColor,
+                        isAutoDetected = !hasManualColorOverride &&
+                            autoDetectedBrandColor != null &&
+                            selectedCardColor.toArgb() == autoDetectedBrandColor.color.toArgb(),
+                        autoDetectedBrandName = autoDetectedBrandColor?.matchedLabel,
                         language = language,
-                        onSelectPreset = { swatch -> selectedCardColor = swatch },
-                        onSelectCustomSwatch = { customColor ->
-                            if (selectedCardColor.toArgb() == customColor.toArgb()) {
-                                showCustomColorPicker = true
-                            } else {
-                                selectedCardColor = customColor
-                            }
-                        },
-                        onOpenCustomPicker = { showCustomColorPicker = true }
+                        onOpenColorSheet = { showColorPaletteSheet = true }
                     )
                 }
 
@@ -818,109 +779,29 @@ fun AddAccountWizardSheet(
                         )
                     }
 
-                    WizardCardColorSection(
+                    WizardCardColorSelectorCard(
                         selectedColor = selectedCardColor,
                         customPickedColor = customPickedColor,
+                        isAutoDetected = false,
+                        autoDetectedBrandName = null,
                         language = language,
-                        onSelectPreset = { swatch -> selectedCardColor = swatch },
-                        onSelectCustomSwatch = { customColor ->
-                            if (selectedCardColor.toArgb() == customColor.toArgb()) {
-                                showCustomColorPicker = true
-                            } else {
-                                selectedCardColor = customColor
-                            }
-                        },
-                        onOpenCustomPicker = { showCustomColorPicker = true }
+                        onOpenColorSheet = { showColorPaletteSheet = true }
                     )
                 }
 
-                AccountType.CASH -> Unit
-            }
-
-            // Interactive Account / Card Currency Selector (opens synchronized flag+name+rate picker)
-            Text(
-                text = strings.accountCurrencyLabel,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Surface(
-                color = if (crystal.isDark) Color(0xFF161C2B) else crystal.glassSurfaceElevated,
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, crystal.glassBorder),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable { showCurrencyPicker = true }
-                    .testTag("wizard_currency_selector")
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(
-                                    MaterialTheme.colorScheme.primary.copy(
-                                        alpha = if (crystal.isDark) 0.22f else 0.14f
-                                    )
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = selectedCurrency.flag,
-                                fontSize = 20.sp
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = selectedCurrency.countryName(language),
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = selectedCurrency.currencyName(language),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = crystal.mutedText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = if (crystal.isDark) 0.24f else 0.12f),
-                            shape = CircleShape
-                        ) {
-                            Text(
-                                text = selectedCurrency.codeAndSymbolLabel(),
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = strings.accountCurrencyLabel,
-                            tint = crystal.mutedText,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
+                AccountType.CASH -> {
+                    WizardCountrySelectorBlock(
+                        selectedCountry = selectedCountry,
+                        language = language,
+                        strings = strings,
+                        headingOverride = if (language.isBangla) {
+                            "দেশ ও মুদ্রা (Country / Currency)"
+                        } else {
+                            "Country / Currency"
+                        },
+                        onOpenPicker = { showCountryPicker = true },
+                        onSelectCountry = { applySelectedCountry(it) }
+                    )
                 }
             }
 
@@ -937,19 +818,6 @@ fun AddAccountWizardSheet(
                     )
                 },
                 placeholder = { Text(defaultTitle) },
-                supportingText = {
-                    val hintText = if (language == AppLanguage.BN) {
-                        "ফাঁকা রাখলে স্বয়ংক্রিয়ভাবে \"$defaultTitle\" নাম সেট হবে"
-                    } else {
-                        "Leave blank to auto-name as \"$defaultTitle\""
-                    }
-                    Text(
-                        text = hintText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = crystal.mutedText,
-                        modifier = Modifier.testTag("wizard_name_auto_hint")
-                    )
-                },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
@@ -1135,20 +1003,91 @@ fun AddAccountWizardSheet(
         )
     }
 
-    if (showCurrencyPicker) {
-        AppCurrencyPickerSheet(
-            title = strings.accountCurrencyLabel,
-            subtitle = strings.mainCurrencySubtitle,
-            selectedCurrency = selectedCurrency,
+    if (showBankPicker) {
+        AppBankPickerSheet(
+            selectedCountry = selectedCountry,
+            selectedBank = selectedBank,
+            isManualCustomBank = isManualCustomBank,
             language = language,
-            referenceCurrency = AppCurrency.fromCode(defaultCurrencyCode),
-            marketSnapshot = marketSnapshot,
-            allowClear = false,
-            onSelect = { chosen ->
-                selectedCurrency = chosen
-                showCurrencyPicker = false
+            onSelectBank = { bank, bankCountry ->
+                selectedCountry = bankCountry
+                selectedCurrency = bank.defaultCurrency
+                isManualCustomBank = false
+                selectedBank = bank
+                hasManualColorOverride = false
+                selectedCardColor = bank.brandColor
+                showBankPicker = false
             },
-            onDismiss = { showCurrencyPicker = false }
+            onSelectManual = {
+                isManualCustomBank = true
+                BankCardColorDetector.detectForBankName(customBankName, selectedCountry)?.let { detected ->
+                    if (!hasManualColorOverride) {
+                        selectedCardColor = detected.color
+                    }
+                }
+                showBankPicker = false
+            },
+            onDismiss = { showBankPicker = false }
+        )
+    }
+
+    if (showMfsPicker) {
+        AppMfsPickerSheet(
+            selectedCountry = selectedCountry,
+            selectedMfs = selectedMfs,
+            isManualCustomMfs = isManualCustomMfs,
+            language = language,
+            onSelectProvider = { provider, providerCountry ->
+                selectedCountry = providerCountry
+                selectedCurrency = providerCountry.suggestedCurrency
+                isManualCustomMfs = false
+                selectedMfs = provider
+                hasManualColorOverride = false
+                selectedCardColor = provider.brandColor
+                showMfsPicker = false
+            },
+            onSelectManual = {
+                isManualCustomMfs = true
+                showMfsPicker = false
+            },
+            onDismiss = { showMfsPicker = false }
+        )
+    }
+
+    if (showColorPaletteSheet) {
+        WizardCardColorPickerSheet(
+            selectedColor = selectedCardColor,
+            customPickedColor = customPickedColor,
+            autoDetectedColor = autoDetectedBrandColor,
+            isManualOverride = hasManualColorOverride,
+            language = language,
+            onSelectPreset = { swatch ->
+                selectedCardColor = swatch
+                hasManualColorOverride = true
+                showColorPaletteSheet = false
+            },
+            onSelectCustomSwatch = { customColor ->
+                if (selectedCardColor.toArgb() == customColor.toArgb()) {
+                    showColorPaletteSheet = false
+                    showCustomColorPicker = true
+                } else {
+                    selectedCardColor = customColor
+                    hasManualColorOverride = true
+                    showColorPaletteSheet = false
+                }
+            },
+            onResetToAutoColor = {
+                autoDetectedBrandColor?.let { detected ->
+                    selectedCardColor = detected.color
+                    hasManualColorOverride = false
+                }
+                showColorPaletteSheet = false
+            },
+            onOpenCustomPicker = {
+                showColorPaletteSheet = false
+                showCustomColorPicker = true
+            },
+            onDismiss = { showColorPaletteSheet = false }
         )
     }
 
@@ -1160,6 +1099,7 @@ fun AddAccountWizardSheet(
             strings = strings,
             onApplyColor = { chosenColor ->
                 selectedCardColor = chosenColor
+                hasManualColorOverride = true
                 customPickedColor = if (CardColorCatalog.swatches.none { it.toArgb() == chosenColor.toArgb() }) {
                     chosenColor
                 } else {
@@ -1173,251 +1113,23 @@ fun AddAccountWizardSheet(
 }
 
 @Composable
-private fun WizardCardColorSection(
-    selectedColor: Color,
-    customPickedColor: Color?,
-    language: AppLanguage,
-    onSelectPreset: (Color) -> Unit,
-    onSelectCustomSwatch: (Color) -> Unit,
-    onOpenCustomPicker: () -> Unit
-) {
-    val crystal = LocalCrystalColors.current
-    val swatchScrollState = rememberScrollState()
-    val customWheelBrush = remember { Brush.sweepGradient(CardColorMath.rainbowSpectrumColors) }
-    val activeHex = CardColorMath.toHexString(selectedColor)
-
-    LaunchedEffect(customPickedColor) {
-        if (customPickedColor != null) {
-            swatchScrollState.animateScrollTo(swatchScrollState.maxValue)
-        }
-    }
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Filled.Palette,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp)
-            )
-            Text(
-                text = if (language == AppLanguage.BN) "কার্ডের রঙ (Card Color)" else "Card Color",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        }
-        Surface(
-            shape = CircleShape,
-            color = if (crystal.isDark) Color(0xFF161C2B) else crystal.glassSurfaceElevated,
-            border = BorderStroke(1.dp, crystal.glassBorder),
-            modifier = Modifier.testTag("wizard_card_color_hex_badge")
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(selectedColor)
-                        .border(0.8.dp, Color.White.copy(alpha = 0.5f), CircleShape)
-                )
-                Text(
-                    text = activeHex,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = JetBrainsMonoFamily,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = crystal.mutedText
-                )
-            }
-        }
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(swatchScrollState)
-            .testTag("wizard_card_color_picker"),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        CardColorCatalog.swatches.forEachIndexed { idx, swatch ->
-            val isSelectedColor = selectedColor.toArgb() == swatch.toArgb()
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .clickable { onSelectPreset(swatch) }
-                    .testTag("wizard_card_color_$idx"),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(if (isSelectedColor) 38.dp else 32.dp)
-                        .clip(CircleShape)
-                        .background(swatch)
-                        .border(
-                            width = if (isSelectedColor) 2.5.dp else 1.dp,
-                            color = if (isSelectedColor) {
-                                MaterialTheme.colorScheme.onSurface
-                            } else {
-                                Color.White.copy(alpha = 0.45f)
-                            },
-                            shape = CircleShape
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (isSelectedColor) {
-                        Icon(
-                            imageVector = Icons.Filled.Check,
-                            contentDescription = if (language == AppLanguage.BN) "নির্বাচিত রঙ" else "Selected color",
-                            tint = CardColorMath.contrastForegroundFor(swatch),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-        }
-
-        // Active Custom Color Swatch (shown right alongside presets when a non-preset custom color is chosen)
-        if (customPickedColor != null) {
-            val isCustomActive = selectedColor.toArgb() == customPickedColor.toArgb()
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .clickable { onSelectCustomSwatch(customPickedColor) }
-                    .testTag("wizard_card_color_custom_active"),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(if (isCustomActive) 40.dp else 34.dp)
-                        .clip(CircleShape)
-                        .border(
-                            width = if (isCustomActive) 2.5.dp else 1.5.dp,
-                            brush = customWheelBrush,
-                            shape = CircleShape
-                        )
-                        .padding(3.dp)
-                        .clip(CircleShape)
-                        .background(customPickedColor),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (isCustomActive) {
-                        Icon(
-                            imageVector = Icons.Filled.Check,
-                            contentDescription = if (language == AppLanguage.BN) "কাস্টম নির্বাচিত রঙ" else "Selected custom color",
-                            tint = CardColorMath.contrastForegroundFor(customPickedColor),
-                            modifier = Modifier.size(17.dp)
-                        )
-                    }
-                }
-            }
-        }
-
-        // Manual Custom Color Wheel "+" Swatch Button at the end of the row
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .clickable(onClick = onOpenCustomPicker)
-                .testTag("wizard_card_color_custom_button"),
-            contentAlignment = Alignment.Center
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .border(
-                        width = 2.5.dp,
-                        brush = customWheelBrush,
-                        shape = CircleShape
-                    )
-                    .padding(3.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (crystal.isDark) Color(0xFF161F31) else Color.White
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Add,
-                    contentDescription = if (language == AppLanguage.BN) {
-                        "কাস্টম রঙ নির্বাচন করুন"
-                    } else {
-                        "Pick custom card color"
-                    },
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun WizardCountrySelectorBlock(
     selectedCountry: AppCountry,
     language: AppLanguage,
     strings: AppStrings,
     onOpenPicker: () -> Unit,
-    onSelectCountry: (AppCountry) -> Unit
+    @Suppress("UNUSED_PARAMETER") onSelectCountry: (AppCountry) -> Unit,
+    headingOverride: String? = null
 ) {
     val crystal = LocalCrystalColors.current
 
-    // Synchronized Country Selector (reads directly from unified AppCountry.entries)
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = strings.bankCountryRegionLabel,
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurface
-        )
-        Surface(
-            onClick = onOpenPicker,
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.primary.copy(alpha = if (crystal.isDark) 0.22f else 0.12f),
-            modifier = Modifier.testTag("wizard_country_picker_button")
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Search,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(14.dp)
-                )
-                Text(
-                    text = if (language == AppLanguage.BN) {
-                        "সব দেশ (${BdtFormatter.formatNumber(AppCountry.entries.size, language)})"
-                    } else {
-                        "All ${AppCountry.entries.size} Countries"
-                    },
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-        }
-    }
+    Text(
+        text = headingOverride ?: strings.bankCountryRegionLabel,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurface
+    )
 
-    // Active Country Card (tappable to open searchable 195-country picker)
+    // Active Country Card (tappable arrow tab opening the searchable 195-country bottom picker sheet)
     Surface(
         color = if (crystal.isDark) Color(0xFF161C2B) else crystal.glassSurfaceElevated,
         shape = RoundedCornerShape(16.dp),
@@ -1476,30 +1188,6 @@ private fun WizardCountrySelectorBlock(
                 contentDescription = strings.bankCountryRegionLabel,
                 tint = crystal.mutedText,
                 modifier = Modifier.size(20.dp)
-            )
-        }
-    }
-
-    // Quick scrollable country chips for featured expatriate & neighboring countries
-    val quickCountries = remember(selectedCountry) {
-        if (AppCountry.quickSelectCountries.any { it.code == selectedCountry.code }) {
-            AppCountry.quickSelectCountries
-        } else {
-            listOf(selectedCountry) + AppCountry.quickSelectCountries
-        }
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        quickCountries.forEach { country ->
-            FilterChip(
-                selected = selectedCountry == country,
-                onClick = { onSelectCountry(country) },
-                label = { Text("${country.flag} ${country.label(language)}") },
-                modifier = Modifier.testTag("wizard_country_${country.code}")
             )
         }
     }

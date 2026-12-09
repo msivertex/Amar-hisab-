@@ -773,7 +773,9 @@ fun HomeDashboardScreen(
                                         accountName = acc?.let { AccountNameResolver.resolveAccountName(it, lang) }.orEmpty(),
                                         language = lang,
                                         accountsById = accountsById,
-                                        marketSnapshot = marketSyncState.snapshot
+                                        marketSnapshot = marketSyncState.snapshot,
+                                        prefs = state.prefs,
+                                        loans = state.loans
                                     )
                                     if (index < recent.lastIndex) {
                                         Spacer(modifier = Modifier.height(10.dp))
@@ -941,7 +943,8 @@ fun HomeDashboardScreen(
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
                                             Text(
-                                                text = goal.name,
+                                                text = com.example.localization.CustomLabelLocalizationEngine
+                                                    .resolveRawText(goal.name, lang),
                                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                                                 color = MaterialTheme.colorScheme.onSurface,
                                                 maxLines = 1,
@@ -2117,12 +2120,14 @@ private fun CompactWalletStrip(
                     AccountType.CASH -> strings.dashboard.cardTypeCash
                     AccountType.INVESTMENT -> strings.dashboard.cardTypeInvestment
                 }
+                val resolvedCompactName = AccountNameResolver.resolveAccountName(account, language)
+                val resolvedCompactProvider = AccountNameResolver.resolveBankOrProvider(account, language)
                 val subLabel = if (
-                    account.bankOrProvider.isNotBlank() &&
-                    !account.bankOrProvider.equals(account.name, ignoreCase = true) &&
+                    resolvedCompactProvider.isNotBlank() &&
+                    !resolvedCompactProvider.equals(resolvedCompactName, ignoreCase = true) &&
                     account.type != AccountType.CASH
                 ) {
-                    "$cardTypeLabel • ${account.bankOrProvider}"
+                    "$cardTypeLabel • $resolvedCompactProvider"
                 } else {
                     cardTypeLabel
                 }
@@ -2220,7 +2225,7 @@ private fun CompactWalletStrip(
                                 }
                                 Column {
                                     Text(
-                                        text = account.name.ifBlank { account.bankOrProvider },
+                                        text = resolvedCompactName.ifBlank { resolvedCompactProvider },
                                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                         color = Color.White,
                                         maxLines = 1,
@@ -2852,10 +2857,11 @@ private fun CurrencyBudgetBreakdownContent(
         Spacer(modifier = Modifier.height(6.dp))
         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
             summary.topCategories.forEach { item ->
+                val badgeSize = if (showCurrencyHeader) 30.dp else 34.dp
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("home_budget_cat_${summary.currencyCode}_${item.category.name}"),
+                        .testTag("home_budget_cat_${summary.currencyCode}_${item.stableKey}"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -2864,12 +2870,29 @@ private fun CurrencyBudgetBreakdownContent(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        CategoryIconBadge(
-                            category = item.category,
-                            size = if (showCurrencyHeader) 30.dp else 34.dp
-                        )
+                        if (!item.iconKey.isNullOrBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(badgeSize)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(item.displayColor.copy(alpha = if (crystal.isDark) 0.22f else 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                ManagedCategoryIcon(
+                                    iconKey = item.iconKey,
+                                    contentDescription = item.label(language),
+                                    tint = item.displayColor,
+                                    size = badgeSize * 0.56f
+                                )
+                            }
+                        } else {
+                            CategoryIconBadge(
+                                category = item.category,
+                                size = badgeSize
+                            )
+                        }
                         Text(
-                            text = item.category.label(language),
+                            text = item.label(language),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
@@ -3137,7 +3160,9 @@ fun TransactionRowItem(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     accountsById: Map<Long, AccountEntity> = emptyMap(),
-    marketSnapshot: MarketSnapshot = MarketSnapshot.defaultReference()
+    marketSnapshot: MarketSnapshot = MarketSnapshot.defaultReference(),
+    prefs: com.example.data.local.UserPrefs = com.example.data.local.UserPrefs(),
+    loans: List<com.example.data.local.LoanEntity> = emptyList()
 ) {
     val crystal = LocalCrystalColors.current
     val activeTzId = java.util.TimeZone.getDefault().id
@@ -3161,20 +3186,36 @@ fun TransactionRowItem(
     }
 
     val isTransfer = tx.type == TransactionType.TRANSFER
-    val displayTitle = remember(tx, accountsById, language) {
+    val resolvedRowCategory = remember(tx, language, prefs, loans) {
+        if (isTransfer) null
+        else com.example.data.model.LoanCategoryCodec.resolveDisplayCategory(
+            tx = tx,
+            prefs = prefs,
+            language = language,
+            loans = loans
+        )
+    }
+    val cacheRevision = com.example.localization.CustomLabelLocalizationEngine.cacheRevision
+    val displayTitle = remember(tx, accountsById, language, resolvedRowCategory, cacheRevision) {
         if (isTransfer) {
             val (fromLabel, toLabel) = AccountNameResolver.resolveTransferEndpoints(tx, accountsById, language)
             "$fromLabel → $toLabel"
         } else {
-            tx.title.ifBlank { tx.category.label(language) }
+            val rawTitle = tx.title.trim()
+            if (rawTitle.isNotBlank()) {
+                com.example.localization.CustomLabelLocalizationEngine.resolveRawText(rawTitle, language)
+            } else {
+                resolvedRowCategory?.categoryLabel ?: tx.category.label(language)
+            }
         }
     }
-    val resolvedWalletLabel = remember(tx, accountName, accountsById, language) {
+    val resolvedWalletLabel = remember(tx, accountName, accountsById, language, cacheRevision) {
         when {
             isTransfer -> ""
             accountsById.containsKey(tx.accountId) ->
                 AccountNameResolver.resolveAccountName(accountsById.getValue(tx.accountId), language)
-            accountName.isNotBlank() -> accountName.trim()
+            accountName.isNotBlank() ->
+                com.example.localization.CustomLabelLocalizationEngine.resolveRawText(accountName.trim(), language)
             else -> AccountNameResolver.defaultWalletFallback(tx.currencyCode, language)
         }
     }
@@ -3207,7 +3248,25 @@ fun TransactionRowItem(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            CategoryIconBadge(category = tx.category)
+            val managedCat = resolvedRowCategory?.managedCategory
+            if (!isTransfer && managedCat != null) {
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(managedCat.accentColor.copy(alpha = if (crystal.isDark) 0.22f else 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    ManagedCategoryIcon(
+                        iconKey = managedCat.iconKey,
+                        contentDescription = resolvedRowCategory.categoryLabel,
+                        tint = managedCat.accentColor,
+                        size = 21.dp
+                    )
+                }
+            } else {
+                CategoryIconBadge(category = tx.category)
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = displayTitle,
@@ -3231,9 +3290,20 @@ fun TransactionRowItem(
                 }
                 val subPrefix = buildString {
                     if (resolvedWalletLabel.isNotBlank()) append(resolvedWalletLabel)
-                    if (!isTransfer && tx.subcategory.isNotBlank()) {
-                        if (isNotEmpty()) append(" • ")
-                        append(tx.subcategory)
+                    if (!isTransfer) {
+                        val catHint = resolvedRowCategory?.combinedLabel.orEmpty()
+                        if (catHint.isNotBlank()) {
+                            if (isNotEmpty()) append(" • ")
+                            append(catHint)
+                        } else if (tx.subcategory.isNotBlank()) {
+                            if (isNotEmpty()) append(" • ")
+                            append(
+                                com.example.localization.CustomLabelLocalizationEngine.resolveRawText(
+                                    tx.subcategory,
+                                    language
+                                )
+                            )
+                        }
                     } else if (isTransfer) {
                         val transferTag = if (language == AppLanguage.BN) "ওয়ালেট ট্রান্সফার" else "Wallet Transfer"
                         append(transferTag)

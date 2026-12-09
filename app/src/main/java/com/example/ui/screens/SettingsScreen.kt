@@ -263,6 +263,7 @@ fun SettingsScreen(
         if (mode != AppThemeMode.AUTO) onSetDarkTheme(mode == AppThemeMode.DARK)
     },
     onSetColourTheme: (AppColourTheme) -> Unit = {},
+    onSetCustomThemeColor: (Long) -> Unit = {},
     onExportSampleTemplate: (android.net.Uri) -> Unit = {},
     onDeleteAllFinancialData: () -> Unit = {},
     onUpdateCategoryOrder: (TransactionType, List<String>) -> Unit = { _, _ -> },
@@ -542,32 +543,6 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         elevated = true
                     ) {
-                        if (accounts.isNotEmpty()) {
-                            Text(
-                                text = strings.defaultWalletLabel,
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            val effectiveDefaultId = accounts.firstOrNull { it.id == prefs.defaultAccountId }?.id
-                                ?: accounts.firstOrNull()?.id ?: 0L
-                            Row(
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                accounts.forEach { acc ->
-                                    FilterChip(
-                                        selected = acc.id == effectiveDefaultId,
-                                        onClick = { onSetDefaultAccount(acc.id) },
-                                        label = {
-                                            Text("${acc.name} (${BdtFormatter.formatBalance(acc.balance, acc.currencyCode, lang)})")
-                                        }
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(12.dp))
-                        }
-
                         SettingsNavTile(
                             title = strings.categoriesOverviewLabel,
                             subtitle = refined.categoriesSubtitle,
@@ -846,7 +821,8 @@ fun SettingsScreen(
                     strings = strings,
                     onBack = { activeSubPage = parentSectionPage },
                     onSelectThemeMode = onSetThemeMode,
-                    onSelectColourTheme = onSetColourTheme
+                    onSelectColourTheme = onSetColourTheme,
+                    onSelectCustomThemeColor = onSetCustomThemeColor
                 )
             }
 

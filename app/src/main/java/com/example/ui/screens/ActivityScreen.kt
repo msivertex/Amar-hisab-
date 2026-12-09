@@ -110,17 +110,34 @@ fun ActivityScreen(
         state.accounts.associateBy { it.id }
     }
 
-    val filteredTransactions = remember(state.transactions, accountsById, searchQuery, selectedTypeFilter, sortOption, lang) {
+    val filteredTransactions = remember(state.transactions, accountsById, searchQuery, selectedTypeFilter, sortOption, lang, state.prefs, state.loans) {
         val base = state.transactions.filter { tx ->
             val matchesType = selectedTypeFilter == null || tx.type == selectedTypeFilter
             val walletDisplay = AccountNameResolver.resolveTransactionWalletDisplay(tx, accountsById, lang)
-            val matchesQuery = searchQuery.isBlank() ||
+            val matchesQuery = if (searchQuery.isBlank()) {
+                true
+            } else {
+                val resolvedCat = com.example.data.model.LoanCategoryCodec.resolveDisplayCategory(
+                    tx = tx,
+                    prefs = state.prefs,
+                    language = lang,
+                    loans = state.loans
+                )
+                val cleanNote = com.example.data.model.LoanCategoryCodec.stripAllMetadataTags(tx.note)
+                val resolvedTitle = com.example.localization.CustomLabelLocalizationEngine.resolveRawText(tx.title, lang)
+                val resolvedSub = com.example.localization.CustomLabelLocalizationEngine.resolveRawText(tx.subcategory, lang)
                 tx.title.contains(searchQuery, ignoreCase = true) ||
-                tx.note.contains(searchQuery, ignoreCase = true) ||
-                tx.subcategory.contains(searchQuery, ignoreCase = true) ||
-                walletDisplay.contains(searchQuery, ignoreCase = true) ||
-                tx.category.en.contains(searchQuery, ignoreCase = true) ||
-                tx.category.bn.contains(searchQuery, ignoreCase = true)
+                    resolvedTitle.contains(searchQuery, ignoreCase = true) ||
+                    cleanNote.contains(searchQuery, ignoreCase = true) ||
+                    tx.subcategory.contains(searchQuery, ignoreCase = true) ||
+                    resolvedSub.contains(searchQuery, ignoreCase = true) ||
+                    walletDisplay.contains(searchQuery, ignoreCase = true) ||
+                    tx.category.en.contains(searchQuery, ignoreCase = true) ||
+                    tx.category.bn.contains(searchQuery, ignoreCase = true) ||
+                    resolvedCat.categoryLabel.contains(searchQuery, ignoreCase = true) ||
+                    resolvedCat.subcategoryLabel.contains(searchQuery, ignoreCase = true) ||
+                    resolvedCat.combinedLabel.contains(searchQuery, ignoreCase = true)
+            }
             matchesType && matchesQuery
         }
         when (sortOption) {
@@ -473,12 +490,22 @@ fun ActivityScreen(
                         val invReturnRef = InvestmentReturnCodec.parseRef(tx.note)
                         val displayNote = when {
                             tx.type == TransactionType.TRANSFER -> TransferNoteCodec.stripEncodedSegment(tx.note)
-                            else -> InvestmentReturnCodec.stripTag(tx.note)
+                            else -> com.example.data.model.LoanCategoryCodec.stripAllMetadataTags(tx.note)
                         }
                         val ventureMeta = invReturnRef?.ventureName?.takeIf { it.isNotBlank() }?.let { name ->
                             if (lang.isBangla) "ব্যবসা: $name" else "Business: $name"
                         }.orEmpty()
-                        val displaySubcat = if (tx.type == TransactionType.TRANSFER) "" else tx.subcategory.trim()
+                        val resolvedCat = com.example.data.model.LoanCategoryCodec.resolveDisplayCategory(
+                            tx = tx,
+                            prefs = state.prefs,
+                            language = lang,
+                            loans = state.loans
+                        )
+                        val displaySubcat = if (tx.type == TransactionType.TRANSFER) {
+                            ""
+                        } else {
+                            resolvedCat.combinedLabel
+                        }
                         CrystalCard(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -490,7 +517,9 @@ fun ActivityScreen(
                                 accountName = accName,
                                 language = lang,
                                 accountsById = accountsById,
-                                marketSnapshot = marketSnapshot
+                                marketSnapshot = marketSnapshot,
+                                prefs = state.prefs,
+                                loans = state.loans
                             )
                             if (displaySubcat.isNotBlank() || ventureMeta.isNotBlank() || displayNote.isNotBlank()) {
                                 Spacer(modifier = Modifier.height(4.dp))
@@ -516,6 +545,7 @@ fun ActivityScreen(
             strings = strings,
             marketSnapshot = marketSnapshot,
             prefs = state.prefs,
+            loans = state.loans,
             onEdit = onEditTransaction?.let { editCb -> { editCb(voucherTx) } },
             onDelete = { onDeleteTransaction(voucherTx.id) },
             onDismiss = { selectedVoucherTx = null },

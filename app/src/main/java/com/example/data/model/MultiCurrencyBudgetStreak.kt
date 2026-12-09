@@ -97,8 +97,32 @@ data class CurrencyNetWorthSummary(
 object CategoryBudgetKeyCodec {
     private const val DELIMITER = "::"
 
+    private val primaryBuiltInLegacyMap: Map<String, ExpenseCategory> = mapOf(
+        "exp_food_dining" to ExpenseCategory.FOOD_DINING,
+        "exp_groceries" to ExpenseCategory.GROCERIES,
+        "exp_housing_rent" to ExpenseCategory.RENT_UTILITIES,
+        "exp_transport" to ExpenseCategory.TRANSPORT,
+        "exp_shopping" to ExpenseCategory.SHOPPING,
+        "exp_health" to ExpenseCategory.HEALTH,
+        "exp_subscriptions" to ExpenseCategory.ENTERTAINMENT,
+        "exp_other" to ExpenseCategory.OTHER
+    )
+
+    fun primaryLegacyCategoryOrNull(managedCategoryId: String): ExpenseCategory? =
+        primaryBuiltInLegacyMap[managedCategoryId]
+
     fun encode(category: ExpenseCategory, currencyCode: String): String =
         "${category.name}$DELIMITER${AppCurrency.fromCode(currencyCode).code}"
+
+    fun encodeManaged(managedCategoryId: String, currencyCode: String): String {
+        val primaryLegacy = primaryLegacyCategoryOrNull(managedCategoryId)
+        val normCur = AppCurrency.fromCode(currencyCode).code
+        return if (primaryLegacy != null) {
+            "${primaryLegacy.name}$DELIMITER$normCur"
+        } else {
+            "${managedCategoryId.trim()}$DELIMITER$normCur"
+        }
+    }
 
     fun resolveLimit(
         categoryBudgets: List<CategoryBudgetEntity>,
@@ -115,6 +139,23 @@ object CategoryBudgetKeyCodec {
             val legacy = categoryBudgets.firstOrNull { it.categoryName.equals(category.name, ignoreCase = true) }
             if (legacy != null) return legacy.limitAmount.coerceAtLeast(0.0)
         }
+        return 0.0
+    }
+
+    fun resolveManagedLimit(
+        categoryBudgets: List<CategoryBudgetEntity>,
+        managedCategory: ManagedCategoryItem,
+        currencyCode: String,
+        mainCurrencyCode: String
+    ): Double {
+        val primaryLegacy = primaryLegacyCategoryOrNull(managedCategory.id)
+        if (primaryLegacy != null) {
+            return resolveLimit(categoryBudgets, primaryLegacy, currencyCode, mainCurrencyCode)
+        }
+        val normCur = AppCurrency.fromCode(currencyCode).code
+        val compositeKey = encodeManaged(managedCategory.id, normCur)
+        val exact = categoryBudgets.firstOrNull { it.categoryName.equals(compositeKey, ignoreCase = true) }
+        if (exact != null) return exact.limitAmount.coerceAtLeast(0.0)
         return 0.0
     }
 }
@@ -196,7 +237,8 @@ object MultiCurrencyBudgetStreakCalculator {
     fun computeBudgetSummaries(
         activeCurrencyCodes: List<String>,
         prefs: UserPrefs,
-        monthTransactions: List<TransactionEntity>
+        monthTransactions: List<TransactionEntity>,
+        loans: List<LoanEntity> = emptyList()
     ): List<CurrencyBudgetSummary> {
         val expensesByCurrency = monthTransactions
             .filter { it.type == TransactionType.EXPENSE }
@@ -208,15 +250,13 @@ object MultiCurrencyBudgetStreakCalculator {
             val spent = curExpenses.sumOf { it.amount.coerceAtLeast(0.0) }
             val budget = prefs.monthlyBudgetFor(code)
 
-            val topCategories = curExpenses
-                .groupBy { it.category }
-                .map { (cat, list) ->
-                    val sum = list.sumOf { it.amount.coerceAtLeast(0.0) }
-                    val share = if (spent > 0.0) (sum / spent).toFloat() else 0f
-                    CategorySpend(category = cat, amount = sum, share = share)
-                }
-                .sortedByDescending { it.amount }
-                .take(3)
+            val topCategories = LoanCategoryCodec.aggregateCategorySpend(
+                transactions = curExpenses,
+                prefs = prefs,
+                loans = loans,
+                totalBase = spent,
+                amountSelector = { it.amount.coerceAtLeast(0.0) }
+            ).take(3)
 
             CurrencyBudgetSummary(
                 currencyCode = code,

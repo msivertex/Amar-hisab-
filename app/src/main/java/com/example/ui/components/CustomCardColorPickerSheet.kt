@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -126,6 +128,8 @@ object CardColorMath {
         val rgb = color.toArgb() and 0x00FFFFFF
         return String.format(Locale.US, "#%06X", rgb)
     }
+
+    fun colorToHex(color: Color): String = toHexString(color)
 
     /**
      * Parses a user-entered HEX string (with or without '#').
@@ -888,3 +892,509 @@ private fun RgbChannelSliderRow(
         )
     }
 }
+
+/**
+ * Reusable Spectrum + RGB + HEX custom color picker sheet shared by
+ * Category Editor ("ক্যাটাগরি সম্পাদনা") and Theme Customization ("থিম"),
+ * aligned with Account/Card color customization and automatic WCAG contrast calculation.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CustomAccentColorPickerSheet(
+    initialColor: Color,
+    title: String,
+    subtitle: String,
+    language: AppLanguage,
+    strings: AppStrings,
+    onApplyColor: (Color) -> Unit,
+    onDismiss: () -> Unit,
+    sheetTestTag: String = "custom_accent_color_picker_sheet",
+    previewContent: @Composable (Color) -> Unit
+) {
+    val crystal = LocalCrystalColors.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    val initialHsv = remember(initialColor) { CardColorMath.colorToHsv(initialColor) }
+    var hue by remember(initialColor) { mutableFloatStateOf(initialHsv.hue) }
+    var saturation by remember(initialColor) { mutableFloatStateOf(initialHsv.saturation) }
+    var brightness by remember(initialColor) { mutableFloatStateOf(initialHsv.value) }
+    var hexInput by remember(initialColor) { mutableStateOf(CardColorMath.colorToHex(initialColor)) }
+    var isHexInvalid by remember { mutableStateOf(false) }
+    var pickerMode by remember { mutableStateOf(CustomColorPickerMode.SPECTRUM) }
+
+    val activeColor = remember(hue, saturation, brightness) {
+        CardColorMath.hsvToColor(hue, saturation, brightness)
+    }
+    val activeHexFormatted = remember(activeColor) { CardColorMath.colorToHex(activeColor) }
+    val redInt = remember(activeColor) { (activeColor.red * 255f).roundToInt().coerceIn(0, 255) }
+    val greenInt = remember(activeColor) { (activeColor.green * 255f).roundToInt().coerceIn(0, 255) }
+    val blueInt = remember(activeColor) { (activeColor.blue * 255f).roundToInt().coerceIn(0, 255) }
+
+    fun syncFromHsv(newHue: Float, newSat: Float, newVal: Float) {
+        hue = newHue.coerceIn(0f, 360f)
+        saturation = newSat.coerceIn(0f, 1f)
+        brightness = newVal.coerceIn(0f, 1f)
+        hexInput = CardColorMath.colorToHex(CardColorMath.hsvToColor(hue, saturation, brightness))
+        isHexInvalid = false
+    }
+
+    fun syncFromRgb(r: Int, g: Int, b: Int) {
+        val c = Color(r.coerceIn(0, 255), g.coerceIn(0, 255), b.coerceIn(0, 255))
+        val hsv = CardColorMath.colorToHsv(c)
+        hue = hsv.hue
+        saturation = hsv.saturation
+        brightness = hsv.value
+        hexInput = CardColorMath.colorToHex(c)
+        isHexInvalid = false
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = if (crystal.isDark) Color(0xFF0D1320) else crystal.glassSurfaceElevated,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        modifier = Modifier.testTag(sheetTestTag)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(activeColor.copy(alpha = if (crystal.isDark) 0.24f else 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Palette,
+                            contentDescription = null,
+                            tint = com.example.ui.theme.ThemeContrastEngine.ensureReadableAccent(
+                                activeColor,
+                                MaterialTheme.colorScheme.surface,
+                                minRatio = 3.2
+                            ),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = crystal.mutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("custom_accent_close_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = strings.close,
+                        tint = crystal.mutedText
+                    )
+                }
+            }
+
+            // Live Preview Header + Auto-Contrast & HEX pills
+            val contrastOnActive = remember(activeColor) {
+                val onColor = com.example.ui.theme.ThemeContrastEngine.bestOnColor(activeColor)
+                com.example.ui.theme.ThemeContrastEngine.contrastRatio(onColor, activeColor)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = if (language == AppLanguage.BN) "লাইভ প্রিভিউ" else "Live Preview",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = activeColor.copy(alpha = if (crystal.isDark) 0.22f else 0.12f),
+                        border = BorderStroke(1.dp, activeColor.copy(alpha = 0.35f))
+                    ) {
+                        Text(
+                            text = if (language == AppLanguage.BN) {
+                                "অটো-কনট্রাস্ট • ${String.format(Locale.US, "%.1f", contrastOnActive)}:1"
+                            } else {
+                                "Auto-Contrast • ${String.format(Locale.US, "%.1f", contrastOnActive)}:1"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 10.sp
+                            ),
+                            color = com.example.ui.theme.ThemeContrastEngine.ensureReadableAccent(
+                                activeColor,
+                                MaterialTheme.colorScheme.surface,
+                                minRatio = 4.5
+                            ),
+                            modifier = Modifier
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                .testTag("custom_accent_contrast_badge")
+                        )
+                    }
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = if (crystal.isDark) Color(0xFF161F31) else crystal.glassSurfaceElevated,
+                    border = BorderStroke(1.dp, crystal.glassBorder)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .clip(CircleShape)
+                                .background(activeColor)
+                                .border(1.dp, Color.White.copy(alpha = 0.5f), CircleShape)
+                        )
+                        Text(
+                            text = activeHexFormatted,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.testTag("custom_accent_hex_badge")
+                        )
+                    }
+                }
+            }
+
+            previewContent(activeColor)
+
+            // Synced Card Color Quick Swatches Strip
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                com.example.data.model.CardColorCatalog.swatches.forEach { cardSwatch ->
+                    val isMatched = CardColorMath.toHexString(cardSwatch) == activeHexFormatted
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(cardSwatch)
+                            .border(
+                                width = if (isMatched) 2.5.dp else 1.dp,
+                                color = if (isMatched) MaterialTheme.colorScheme.onSurface else Color.White.copy(alpha = 0.45f),
+                                shape = CircleShape
+                            )
+                            .clickable {
+                                val hsv = CardColorMath.colorToHsv(cardSwatch)
+                                syncFromHsv(hsv.hue, hsv.saturation, hsv.value)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isMatched) {
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = null,
+                                tint = com.example.ui.theme.ThemeContrastEngine.bestOnColor(cardSwatch),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Spectrum vs RGB Mode Toggle
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                PickerModeChip(
+                    selected = pickerMode == CustomColorPickerMode.SPECTRUM,
+                    label = if (language == AppLanguage.BN) "স্পেকট্রাম প্যালেট" else "Spectrum",
+                    icon = Icons.Filled.Palette,
+                    onClick = { pickerMode = CustomColorPickerMode.SPECTRUM },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("custom_accent_mode_spectrum")
+                )
+                PickerModeChip(
+                    selected = pickerMode == CustomColorPickerMode.RGB,
+                    label = if (language == AppLanguage.BN) "RGB স্লাইডার" else "RGB Sliders",
+                    icon = Icons.Filled.Tune,
+                    onClick = { pickerMode = CustomColorPickerMode.RGB },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("custom_accent_mode_rgb")
+                )
+            }
+
+            if (pickerMode == CustomColorPickerMode.SPECTRUM) {
+                SaturationBrightnessPanel(
+                    hue = hue,
+                    saturation = saturation,
+                    brightness = brightness,
+                    activeColor = activeColor,
+                    onSaturationBrightnessChange = { newSat, newVal ->
+                        syncFromHsv(hue, newSat, newVal)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(168.dp)
+                        .testTag("custom_accent_sv_box")
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (language == AppLanguage.BN) "রঙের শেড (Hue)" else "Hue Spectrum",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = crystal.mutedText
+                        )
+                        Text(
+                            text = "${hue.roundToInt()}°",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = crystal.mutedText
+                        )
+                    }
+                    HueSpectrumBar(
+                        hue = hue,
+                        onHueChange = { newHue ->
+                            syncFromHsv(newHue, saturation, brightness)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("custom_accent_hue_slider")
+                    )
+                }
+            } else {
+                Surface(
+                    color = if (crystal.isDark) Color(0xFF141D2E) else crystal.glassSurfaceElevated,
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, crystal.glassBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("custom_accent_rgb_panel")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        RgbChannelSliderRow(
+                            label = if (language == AppLanguage.BN) "লাল (R)" else "Red (R)",
+                            value = redInt,
+                            accentColor = Color(0xFFEF4444),
+                            onValueChange = { syncFromRgb(it, greenInt, blueInt) },
+                            sliderTestTag = "custom_accent_rgb_r_slider"
+                        )
+                        RgbChannelSliderRow(
+                            label = if (language == AppLanguage.BN) "সবুজ (G)" else "Green (G)",
+                            value = greenInt,
+                            accentColor = Color(0xFF22C55E),
+                            onValueChange = { syncFromRgb(redInt, it, blueInt) },
+                            sliderTestTag = "custom_accent_rgb_g_slider"
+                        )
+                        RgbChannelSliderRow(
+                            label = if (language == AppLanguage.BN) "নীল (B)" else "Blue (B)",
+                            value = blueInt,
+                            accentColor = Color(0xFF3B82F6),
+                            onValueChange = { syncFromRgb(redInt, greenInt, it) },
+                            sliderTestTag = "custom_accent_rgb_b_slider"
+                        )
+                    }
+                }
+            }
+
+            // HEX Input Field
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(activeColor)
+                            .border(
+                                width = 1.5.dp,
+                                color = if (crystal.isDark) Color.White.copy(alpha = 0.28f) else crystal.glassBorder,
+                                shape = RoundedCornerShape(15.dp)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Check,
+                            contentDescription = null,
+                            tint = com.example.ui.theme.ThemeContrastEngine.bestOnColor(activeColor),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = hexInput,
+                        onValueChange = { raw ->
+                            val filtered = raw
+                                .uppercase(Locale.US)
+                                .filter { ch -> ch == '#' || ch in '0'..'9' || ch in 'A'..'F' }
+                                .take(7)
+                            hexInput = filtered
+                            val parsed = CardColorMath.parseHexColorOrNull(filtered)
+                            if (parsed != null) {
+                                val hsv = CardColorMath.colorToHsv(parsed)
+                                hue = hsv.hue
+                                saturation = hsv.saturation
+                                brightness = hsv.value
+                                isHexInvalid = false
+                            } else {
+                                isHexInvalid = true
+                            }
+                        },
+                        label = {
+                            Text(
+                                text = if (language == AppLanguage.BN) "HEX রঙের কোড" else "HEX Color Code"
+                            )
+                        },
+                        placeholder = { Text("#0F766E") },
+                        isError = isHexInvalid,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.titleSmall.copy(
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp
+                        ),
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Characters,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                            }
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("custom_accent_hex_input")
+                    )
+                }
+
+                if (isHexInvalid) {
+                    Text(
+                        text = if (language == AppLanguage.BN) {
+                            "সঠিক ৬-অক্ষরের HEX কোড দিন (যেমন: #0F766E)"
+                        } else {
+                            "Enter a valid HEX code (e.g., #0F766E)"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = crystal.liabilityRed,
+                        modifier = Modifier.padding(start = 66.dp)
+                    )
+                }
+            }
+
+            // Action Buttons
+            val applyContentColor = com.example.ui.theme.ThemeContrastEngine.bestOnColor(activeColor)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, crystal.glassBorder),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 50.dp)
+                        .testTag("custom_accent_cancel_button")
+                ) {
+                    Text(
+                        text = strings.cancel,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                }
+                Button(
+                    onClick = {
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
+                        onApplyColor(activeColor)
+                    },
+                    enabled = !isHexInvalid,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = activeColor,
+                        contentColor = applyContentColor
+                    ),
+                    modifier = Modifier
+                        .weight(1.3f)
+                        .heightIn(min = 50.dp)
+                        .testTag("custom_accent_apply_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (language == AppLanguage.BN) "রঙ প্রয়োগ করুন" else "Apply Color",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
+            }
+        }
+    }
+}
+

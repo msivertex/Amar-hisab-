@@ -208,7 +208,7 @@ object InsightsSummaryHelper {
         if (analytics.incomeBreakdown.isNotEmpty()) {
             return analytics.incomeBreakdown.take(2).map { item ->
                 IncomeSourceItem(
-                    label = item.category.label(lang),
+                    label = item.label(lang),
                     amount = item.amount,
                     sharePercent = (item.share * 100).toInt().coerceIn(0, 100)
                 )
@@ -218,7 +218,14 @@ object InsightsSummaryHelper {
         if (incomeTxs.isEmpty()) return emptyList()
         val total = incomeTxs.sumOf { it.amount }.coerceAtLeast(1.0)
         return incomeTxs
-            .groupBy { tx -> tx.subcategory.ifBlank { tx.category.label(lang) } }
+            .groupBy { tx ->
+                com.example.data.model.LoanCategoryCodec.resolveDisplayCategory(
+                    tx = tx,
+                    prefs = state.prefs,
+                    language = lang,
+                    loans = state.loans
+                ).categoryLabel
+            }
             .map { (label, list) ->
                 val sum = list.sumOf { it.amount }
                 IncomeSourceItem(
@@ -313,7 +320,7 @@ object InsightsSummaryHelper {
                     val c1 = topExpenses[0]
                     val amt1 = BdtFormatter.formatCurrency(c1.amount, currencyCode, lang)
                     val pct1 = BdtFormatter.formatPercent((c1.share * 100).toInt(), lang)
-                    "খরচের খাত বিশ্লেষণে দেখা যায়, সর্বোচ্চ খরচ হয়েছে ${c1.category.label(lang)} খাতে, যার পরিমাণ $amt1 ($pct1)।"
+                    "খরচের খাত বিশ্লেষণে দেখা যায়, সর্বোচ্চ খরচ হয়েছে ${c1.label(lang)} খাতে, যার পরিমাণ $amt1 ($pct1)।"
                 }
                 2 -> {
                     val c1 = topExpenses[0]
@@ -322,7 +329,7 @@ object InsightsSummaryHelper {
                     val amt2 = BdtFormatter.formatCurrency(c2.amount, currencyCode, lang)
                     val pct1 = BdtFormatter.formatPercent((c1.share * 100).toInt(), lang)
                     val pct2 = BdtFormatter.formatPercent((c2.share * 100).toInt(), lang)
-                    "খরচের শীর্ষ দুটি খাত হলো ${c1.category.label(lang)} খাতে $amt1 ($pct1) এবং ${c2.category.label(lang)} খাতে $amt2 ($pct2)।"
+                    "খরচের শীর্ষ দুটি খাত হলো ${c1.label(lang)} খাতে $amt1 ($pct1) এবং ${c2.label(lang)} খাতে $amt2 ($pct2)।"
                 }
                 else -> {
                     val c1 = topExpenses[0]
@@ -334,7 +341,7 @@ object InsightsSummaryHelper {
                     val pct1 = BdtFormatter.formatPercent((c1.share * 100).toInt(), lang)
                     val pct2 = BdtFormatter.formatPercent((c2.share * 100).toInt(), lang)
                     val pct3 = BdtFormatter.formatPercent((c3.share * 100).toInt(), lang)
-                    "খরচের শীর্ষ তিনটি খাত হলো প্রথমত ${c1.category.label(lang)} খাতে $amt1 ($pct1), দ্বিতীয়ত ${c2.category.label(lang)} খাতে $amt2 ($pct2), এবং তৃতীয়ত ${c3.category.label(lang)} খাতে $amt3 ($pct3)।"
+                    "খরচের শীর্ষ তিনটি খাত হলো প্রথমত ${c1.label(lang)} খাতে $amt1 ($pct1), দ্বিতীয়ত ${c2.label(lang)} খাতে $amt2 ($pct2), এবং তৃতীয়ত ${c3.label(lang)} খাতে $amt3 ($pct3)।"
                 }
             }
             sections.add(expenseBreakdownText)
@@ -485,14 +492,14 @@ object InsightsSummaryHelper {
                 1 -> {
                     val c1 = topExpenses[0]
                     val amt1 = BdtFormatter.formatCurrency(c1.amount, currencyCode, lang)
-                    "Looking at spending categories, your top expense is ${c1.category.label(lang)} at $amt1 (${(c1.share * 100).toInt()}%)."
+                    "Looking at spending categories, your top expense is ${c1.label(lang)} at $amt1 (${(c1.share * 100).toInt()}%)."
                 }
                 2 -> {
                     val c1 = topExpenses[0]
                     val c2 = topExpenses[1]
                     val amt1 = BdtFormatter.formatCurrency(c1.amount, currencyCode, lang)
                     val amt2 = BdtFormatter.formatCurrency(c2.amount, currencyCode, lang)
-                    "Your top two spending categories are ${c1.category.label(lang)} at $amt1 (${(c1.share * 100).toInt()}%) and ${c2.category.label(lang)} at $amt2 (${(c2.share * 100).toInt()}%)."
+                    "Your top two spending categories are ${c1.label(lang)} at $amt1 (${(c1.share * 100).toInt()}%) and ${c2.label(lang)} at $amt2 (${(c2.share * 100).toInt()}%)."
                 }
                 else -> {
                     val c1 = topExpenses[0]
@@ -501,7 +508,7 @@ object InsightsSummaryHelper {
                     val amt1 = BdtFormatter.formatCurrency(c1.amount, currencyCode, lang)
                     val amt2 = BdtFormatter.formatCurrency(c2.amount, currencyCode, lang)
                     val amt3 = BdtFormatter.formatCurrency(c3.amount, currencyCode, lang)
-                    "Your top three spending categories are ${c1.category.label(lang)} at $amt1 (${(c1.share * 100).toInt()}%), ${c2.category.label(lang)} at $amt2 (${(c2.share * 100).toInt()}%), and ${c3.category.label(lang)} at $amt3 (${(c3.share * 100).toInt()}%)."
+                    "Your top three spending categories are ${c1.label(lang)} at $amt1 (${(c1.share * 100).toInt()}%), ${c2.label(lang)} at $amt2 (${(c2.share * 100).toInt()}%), and ${c3.label(lang)} at $amt3 (${(c3.share * 100).toInt()}%)."
                 }
             }
             sections.add(expText)
@@ -613,7 +620,7 @@ object InsightsSummaryHelper {
         }
         if (topExpenses.isNotEmpty()) {
             val topList = topExpenses.joinToString(" و") { c ->
-                "${c.category.label(lang)} بقيمة ${BdtFormatter.formatCurrency(c.amount, currencyCode, lang)} (${(c.share * 100).toInt()}%)"
+                "${c.label(lang)} بقيمة ${BdtFormatter.formatCurrency(c.amount, currencyCode, lang)} (${(c.share * 100).toInt()}%)"
             }
             sections.add("أعلى فئات الإنفاق هي $topList.")
         }
@@ -681,7 +688,7 @@ object InsightsSummaryHelper {
         }
         if (topExpenses.isNotEmpty()) {
             val topList = topExpenses.joinToString(", ") { c ->
-                "${c.category.label(lang)} में ${BdtFormatter.formatCurrency(c.amount, currencyCode, lang)} (${(c.share * 100).toInt()}%)"
+                "${c.label(lang)} में ${BdtFormatter.formatCurrency(c.amount, currencyCode, lang)} (${(c.share * 100).toInt()}%)"
             }
             sections.add("प्रमुख खर्च श्रेणियाँ हैं: $topList।")
         }
@@ -749,7 +756,7 @@ object InsightsSummaryHelper {
         }
         if (topExpenses.isNotEmpty()) {
             val topList = topExpenses.joinToString("، ") { c ->
-                "${c.category.label(lang)} میں ${BdtFormatter.formatCurrency(c.amount, currencyCode, lang)} (${(c.share * 100).toInt()}%)"
+                "${c.label(lang)} میں ${BdtFormatter.formatCurrency(c.amount, currencyCode, lang)} (${(c.share * 100).toInt()}%)"
             }
             sections.add("اخراجات کے نمایاں شعبے یہ ہیں: $topList۔")
         }
@@ -880,20 +887,21 @@ object InsightsSummaryHelper {
                 combined.contains("appcheck") ||
                 combined.contains("token is invalid") ||
                 combined.contains("attestation") ||
+                combined.contains("recaptcha") ||
                 combined.contains("403") ||
                 combined.contains("permission_denied") ||
                 combined.contains("unauthenticated") -> ReceiptScanErrorCategory.APP_CHECK_INVALID
 
             combined.contains("unable to resolve host") ||
                 combined.contains("unknownhost") ||
-                combined.contains("network") ||
-                combined.contains("offline") ||
-                combined.contains("failed to connect") ||
                 combined.contains("no address associated") ||
-                combined.contains("socket") -> ReceiptScanErrorCategory.OFFLINE
+                combined.contains("network is unreachable") ||
+                combined.contains("failed to connect") ||
+                combined.contains("offline") -> ReceiptScanErrorCategory.OFFLINE
 
             combined.contains("timeout") ||
-                combined.contains("timed out") -> ReceiptScanErrorCategory.TIMEOUT
+                combined.contains("timed out") ||
+                combined.contains("deadline exceeded") -> ReceiptScanErrorCategory.TIMEOUT
 
             combined.contains("quota") ||
                 combined.contains("resource_exhausted") ||
@@ -907,56 +915,56 @@ object InsightsSummaryHelper {
         return if (language == AppLanguage.BN) {
             when (category) {
                 ReceiptScanErrorCategory.APP_CHECK_INVALID -> SanitizedReceiptError(
-                    message = "এই মুহূর্তে এআই রসিদ যাচাইকরণ (App Check) সম্পন্ন করা যায়নি।",
-                    guidance = "ইন্টারনেট সংযোগ যাচাই করে আবার চেষ্টা করুন, অথবা অপেক্ষা না করে নিচের বাটনে ট্যাপ করে রসিদ দেখেই এখনই ম্যানুয়ালি হিসাব যোগ করুন।",
+                    message = "অনলাইন এআই স্ক্যানিং সার্ভার যাচাইকরণ সাময়িকভাবে সম্পন্ন হয়নি এবং ছবিতে স্পষ্ট সংখ্যা মেলেনি।",
+                    guidance = "আরেকটি স্পষ্ট ও সোজা রসিদের ছবি দিয়ে আবার চেষ্টা করুন, অথবা নিচের বাটনে ট্যাপ করে এখনই ম্যানুয়ালি হিসাব যোগ করুন।",
                     category = category
                 )
                 ReceiptScanErrorCategory.OFFLINE -> SanitizedReceiptError(
-                    message = "ইন্টারনেট সংযোগ না থাকায় এআই রসিদ স্ক্যান করা যায়নি।",
-                    guidance = "ওয়াই-ফাই বা মোবাইল ডাটা চালু করে পুনরায় চেষ্টা করুন, অথবা অফলাইনেই নিচের বাটন থেকে ম্যানুয়ালি হিসাব যোগ করুন।",
+                    message = "ডিভাইস অফলাইনে থাকায় অনলাইন এআই স্ক্যানিং সংযোগ পাওয়া যায়নি।",
+                    guidance = "ডাটা/ওয়াই-ফাই চালু করে আবার চেষ্টা করুন, অথবা নিচের বাটন থেকে এখনই ম্যানুয়ালি হিসাব যোগ করুন।",
                     category = category
                 )
                 ReceiptScanErrorCategory.TIMEOUT -> SanitizedReceiptError(
-                    message = "রসিদটি বিশ্লেষণ করতে নির্ধারিত সময়ের চেয়ে বেশি সময় লেগেছে।",
-                    guidance = "পরিষ্কার আলোতে আরেকটি ছবি তুলে আবার চেষ্টা করুন, অথবা নিচের বাটন থেকে দ্রুত ম্যানুয়ালি হিসাব যোগ করুন।",
+                    message = "এআই স্ক্যানিং সম্পন্ন হতে নির্ধারিত সময়ের চেয়ে বেশি সময় লেগেছে।",
+                    guidance = "আবার চেষ্টা করুন অথবা নিচের বাটন থেকে দ্রুত ম্যানুয়ালি হিসাব যোগ করুন।",
                     category = category
                 )
                 ReceiptScanErrorCategory.QUOTA_EXCEEDED -> SanitizedReceiptError(
-                    message = "এআই রসিদ স্ক্যানের বর্তমান সীমা সাময়িকভাবে পূর্ণ হয়েছে।",
-                    guidance = "কিছুক্ষণ পর আবার চেষ্টা করুন, অথবা এখনই নিচের বাটন থেকে রসিদ দেখে ম্যানুয়ালি হিসাব যোগ করুন।",
+                    message = "এআই স্ক্যানিং সার্ভারের বর্তমান চাপ সাময়িকভাবে বেশি রয়েছে।",
+                    guidance = "কিছুক্ষণ পর আবার চেষ্টা করুন, অথবা এখনই নিচের বাটন থেকে ম্যানুয়ালি হিসাব যোগ করুন।",
                     category = category
                 )
                 ReceiptScanErrorCategory.GENERAL -> SanitizedReceiptError(
-                    message = "রসিদের ছবিটি স্বয়ংক্রিয়ভাবে পড়া যায়নি।",
-                    guidance = "আরও স্পষ্ট ছবি তুলে আবার চেষ্টা করুন, অথবা ছবিটি দেখেই নিচের বাটন থেকে সরাসরি ম্যানুয়ালি হিসাব যোগ করুন।",
+                    message = "রসিদের তথ্য স্বয়ংক্রিয়ভাবে পড়া যায়নি।",
+                    guidance = "আরও স্পষ্ট ও পূর্ণ রসিদের ছবি দিয়ে আবার চেষ্টা করুন, অথবা নিচের বাটন থেকে সরাসরি ম্যানুয়ালি হিসাব যোগ করুন।",
                     category = category
                 )
             }
         } else {
             when (category) {
                 ReceiptScanErrorCategory.APP_CHECK_INVALID -> SanitizedReceiptError(
-                    message = "AI receipt verification (App Check) could not be completed right now.",
-                    guidance = "Check your connection and retry, or tap below to record this receipt manually right away while viewing your photo.",
+                    message = "Online AI Scanning verification was unavailable and no clear total was found locally.",
+                    guidance = "Retry with a clear, full-frame receipt photo, or tap below to record this transaction manually right away.",
                     category = category
                 )
                 ReceiptScanErrorCategory.OFFLINE -> SanitizedReceiptError(
-                    message = "No internet connection detected for AI receipt scanning.",
-                    guidance = "Reconnect and retry, or tap below to record the receipt manually offline right now.",
+                    message = "Device is offline so online AI Scanning could not connect.",
+                    guidance = "Reconnect and retry, or tap below to record the transaction manually right now.",
                     category = category
                 )
                 ReceiptScanErrorCategory.TIMEOUT -> SanitizedReceiptError(
-                    message = "Receipt scanning took longer than expected.",
-                    guidance = "Retry with a clear, well-lit photo, or tap below to enter the receipt details manually.",
+                    message = "AI Scanning took longer than expected.",
+                    guidance = "Retry in a moment, or tap below to enter the details manually.",
                     category = category
                 )
                 ReceiptScanErrorCategory.QUOTA_EXCEEDED -> SanitizedReceiptError(
-                    message = "AI receipt scanning capacity is temporarily reached.",
+                    message = "AI Scanning service is temporarily busy.",
                     guidance = "Try again shortly, or tap below to log this receipt manually right now.",
                     category = category
                 )
                 ReceiptScanErrorCategory.GENERAL -> SanitizedReceiptError(
-                    message = "Could not read this receipt automatically.",
-                    guidance = "Try again with a sharper photo, or tap below to enter the currency, amount, merchant, and date manually.",
+                    message = "Could not automatically read the receipt details.",
+                    guidance = "Try again with a sharper full receipt photo, or tap below to enter the amount and details manually.",
                     category = category
                 )
             }

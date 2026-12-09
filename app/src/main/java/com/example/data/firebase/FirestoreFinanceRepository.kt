@@ -3,6 +3,8 @@ package com.example.data.firebase
 import android.content.Context
 import android.util.Log
 import androidx.annotation.Keep
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.room.withTransaction
 import com.example.R
 import com.example.data.local.AccountEntity
@@ -14,9 +16,20 @@ import com.example.data.local.TransactionEntity
 import com.example.data.local.UserPreferencesRepository
 import com.example.data.local.UserPrefs
 import com.example.data.model.AccountType
+import com.example.data.model.AppColourTheme
+import com.example.data.model.AppCurrency
+import com.example.data.model.AppThemeMode
+import com.example.data.model.CategorySortMode
 import com.example.data.model.ExpenseCategory
+import com.example.data.model.HomeLayoutStyle
+import com.example.data.model.HomeSectionId
 import com.example.data.model.LoanType
+import com.example.data.model.ManagedCategoryItem
+import com.example.data.model.StartOfWeek
+import com.example.data.model.SubcategoryOption
 import com.example.data.model.TransactionType
+import com.example.localization.AppLanguage
+import com.example.notifications.VoiceAlertHonorific
 import com.google.android.gms.tasks.Task
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
@@ -52,6 +65,58 @@ data class FirestoreUserProfile(
     val mainCurrencyCode: String = "BDT",
     val secondaryCurrencyCode: String = "",
     val monthlyBudget: Double = 0.0,
+    val monthlyBudgetsByCurrency: Map<String, Any>? = null,
+    val accountOrder: List<Long>? = null,
+    val categoryOrderExpense: List<String>? = null,
+    val categoryOrderIncome: List<String>? = null,
+    val categoryOrderTransfer: List<String>? = null,
+    val categorySortMode: String? = null,
+    val deletedCategoryIds: List<String>? = null,
+    val homeSectionOrder: List<String>? = null,
+    val hiddenHomeSections: List<String>? = null,
+    val homeLayoutStyle: String? = null,
+    val languageCode: String? = null,
+    val themeMode: String? = null,
+    val colourTheme: String? = null,
+    val customThemeColorArgb: Long? = null,
+    val enableSubcategories: Boolean? = null,
+    val autoOpenKeypad: Boolean? = null,
+    val defaultAccountId: Long? = null,
+    val startOfWeek: String? = null,
+    val hapticFeedbackEnabled: Boolean? = null,
+    val notifBudgetAlerts: Boolean? = null,
+    val notifCreditAlerts: Boolean? = null,
+    val notifLoanReminders: Boolean? = null,
+    val notifDailyReminderEnabled: Boolean? = null,
+    val notifDailyReminderHour: Int? = null,
+    val notifDailyReminderMinute: Int? = null,
+    val voiceAlertEnabled: Boolean? = null,
+    val voiceAlertHonorific: String? = null,
+    val notifLoanDayBeforeEnabled: Boolean? = null,
+    val notifLoanReminderHour: Int? = null,
+    val notifLoanReminderMinute: Int? = null,
+    val notifHighSpendAlertEnabled: Boolean? = null,
+    val notifDailySpendLimit: Double? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class FirestoreManagedCategoryRecord(
+    @com.google.firebase.firestore.DocumentId val id: String = "",
+    val userId: String = "",
+    val categoryId: String = "",
+    val type: String = TransactionType.EXPENSE.name,
+    val en: String = "",
+    val bn: String = "",
+    val colorArgb: Long = 0xFF0284C7L,
+    val iconKey: String = "category",
+    val builtIn: Boolean = false,
+    val active: Boolean = true,
+    val legacyCategory: String? = null,
+    val sortOrder: Int = 0,
+    val subcategories: List<Map<String, Any>> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -72,6 +137,7 @@ data class FirestoreAccountRecord(
     val accountNumberLast4: String = "",
     val colorArgb: Long = 0xFF0284C7L,
     val currencyCode: String = "BDT",
+    val sortOrder: Int? = null,
     val localCreatedAtMillis: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -108,6 +174,7 @@ data class FirestoreSavingsGoalRecord(
     val savedAmount: Double = 0.0,
     val dueDateMillis: Long? = null,
     val colorArgb: Long = 0xFF10B981L,
+    val currencyCode: String? = null,
     val localCreatedAtMillis: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -143,40 +210,144 @@ data class FirestoreCategoryBudgetRecord(
 )
 
 /**
- * Pure payload mappers matching `firestore.rules` 1:1 (no `"id"` key, null optional fields omitted,
- * strict string bounds enforced, and `FieldValue.serverTimestamp()` used for timestamps).
+ * Pure payload mappers and domain hydrators matching `firestore.rules` 1:1 (no `"id"` key,
+ * null optional fields omitted, strict string/list bounds enforced, and
+ * `FieldValue.serverTimestamp()` used for timestamps).
  */
 object FirestorePayloadMapper {
     fun accountDocId(localId: Long): String = "acc_${localId.coerceAtLeast(1L)}"
     fun transactionDocId(localId: Long): String = "tx_${localId.coerceAtLeast(1L)}"
     fun goalDocId(localId: Long): String = "goal_${localId.coerceAtLeast(1L)}"
     fun loanDocId(localId: Long): String = "loan_${localId.coerceAtLeast(1L)}"
+    fun categoryDocId(categoryId: String): String {
+        val clean = categoryId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(80).ifBlank { "custom_cat" }
+        return "cat_$clean"
+    }
     fun budgetDocId(categoryName: String): String {
-        val clean = categoryName.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(60).ifBlank { "OTHER" }
+        val clean = categoryName.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(110).ifBlank { "OTHER" }
         return "budget_$clean"
     }
 
-    fun profileCreateMap(uid: String, prefs: UserPrefs): Map<String, Any> = mapOf(
-        "userId" to uid,
-        "displayName" to prefs.userName.trim().take(120),
-        "userCountryCode" to prefs.userCountryCode.trim().ifBlank { "BD" }.take(8),
-        "mainCurrencyCode" to prefs.mainCurrencyCode.trim().ifBlank { "BDT" }.take(8),
-        "secondaryCurrencyCode" to prefs.secondaryCurrencyCode.trim().take(8),
-        "monthlyBudget" to prefs.monthlyBudget.coerceAtLeast(0.0),
-        "createdAt" to FieldValue.serverTimestamp(),
-        "updatedAt" to FieldValue.serverTimestamp()
-    )
+    private fun cleanCurrencyBudgetsMap(raw: Map<String, Double>): Map<String, Double> {
+        val out = linkedMapOf<String, Double>()
+        raw.entries
+            .sortedBy { it.key }
+            .take(24)
+            .forEach { (code, value) ->
+                if (value.isFinite() && value >= 0.0) {
+                    out[AppCurrency.fromCode(code).code] = value
+                }
+            }
+        return out
+    }
 
-    fun profileUpdateMap(prefs: UserPrefs): Map<String, Any> = mapOf(
-        "displayName" to prefs.userName.trim().take(120),
-        "userCountryCode" to prefs.userCountryCode.trim().ifBlank { "BD" }.take(8),
-        "mainCurrencyCode" to prefs.mainCurrencyCode.trim().ifBlank { "BDT" }.take(8),
-        "secondaryCurrencyCode" to prefs.secondaryCurrencyCode.trim().take(8),
-        "monthlyBudget" to prefs.monthlyBudget.coerceAtLeast(0.0),
-        "updatedAt" to FieldValue.serverTimestamp()
-    )
+    private fun profileSharedFields(prefs: UserPrefs): Map<String, Any> {
+        val normalizedBudgets = cleanCurrencyBudgetsMap(prefs.monthlyBudgetsByCurrency)
+        return mapOf(
+            "displayName" to prefs.userName.trim().take(120),
+            "userCountryCode" to prefs.userCountryCode.trim().ifBlank { "BD" }.take(8),
+            "mainCurrencyCode" to prefs.mainCurrencyCode.trim().ifBlank { "BDT" }.take(8),
+            "secondaryCurrencyCode" to prefs.secondaryCurrencyCode.trim().take(8),
+            "monthlyBudget" to prefs.monthlyBudget.coerceAtLeast(0.0),
+            "monthlyBudgetsByCurrency" to normalizedBudgets,
+            "accountOrder" to prefs.accountOrder.filter { it >= 1L }.distinct().take(100),
+            "categoryOrderExpense" to prefs.categoryOrderExpense.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(100),
+            "categoryOrderIncome" to prefs.categoryOrderIncome.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(100),
+            "categoryOrderTransfer" to prefs.categoryOrderTransfer.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(100),
+            "categorySortMode" to prefs.categorySortMode.name,
+            "deletedCategoryIds" to prefs.deletedCategoryIds.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(100),
+            "homeSectionOrder" to prefs.homeSectionOrder.map { it.name }.distinct().take(20),
+            "hiddenHomeSections" to prefs.hiddenHomeSections.map { it.name }.distinct().take(20),
+            "homeLayoutStyle" to prefs.homeLayoutStyle.name,
+            "languageCode" to prefs.language.code.take(8),
+            "themeMode" to prefs.themeMode.name,
+            "colourTheme" to prefs.colourTheme.name.take(40),
+            "customThemeColorArgb" to (prefs.customThemeColorArgb or 0xFF000000L),
+            "enableSubcategories" to prefs.enableSubcategories,
+            "autoOpenKeypad" to prefs.autoOpenKeypad,
+            "defaultAccountId" to prefs.defaultAccountId.coerceAtLeast(0L),
+            "startOfWeek" to prefs.startOfWeek.name.take(20),
+            "hapticFeedbackEnabled" to prefs.hapticFeedbackEnabled,
+            "notifBudgetAlerts" to prefs.notifBudgetAlerts,
+            "notifCreditAlerts" to prefs.notifCreditAlerts,
+            "notifLoanReminders" to prefs.notifLoanReminders,
+            "notifDailyReminderEnabled" to prefs.notifDailyReminderEnabled,
+            "notifDailyReminderHour" to prefs.notifDailyReminderHour.coerceIn(0, 23),
+            "notifDailyReminderMinute" to prefs.notifDailyReminderMinute.coerceIn(0, 59),
+            "voiceAlertEnabled" to prefs.voiceAlertEnabled,
+            "voiceAlertHonorific" to prefs.voiceAlertHonorific.code.take(20),
+            "notifLoanDayBeforeEnabled" to prefs.notifLoanDayBeforeEnabled,
+            "notifLoanReminderHour" to prefs.notifLoanReminderHour.coerceIn(0, 23),
+            "notifLoanReminderMinute" to prefs.notifLoanReminderMinute.coerceIn(0, 59),
+            "notifHighSpendAlertEnabled" to prefs.notifHighSpendAlertEnabled,
+            "notifDailySpendLimit" to prefs.notifDailySpendLimit.coerceAtLeast(0.0)
+        )
+    }
 
-    fun accountCreateMap(uid: String, entity: AccountEntity): Map<String, Any> = mapOf(
+    fun profileCreateMap(uid: String, prefs: UserPrefs): Map<String, Any> = buildMap {
+        put("userId", uid)
+        putAll(profileSharedFields(prefs))
+        put("createdAt", FieldValue.serverTimestamp())
+        put("updatedAt", FieldValue.serverTimestamp())
+    }
+
+    fun profileUpdateMap(prefs: UserPrefs): Map<String, Any> = buildMap {
+        putAll(profileSharedFields(prefs))
+        put("updatedAt", FieldValue.serverTimestamp())
+    }
+
+    private fun managedCategorySharedFields(
+        item: ManagedCategoryItem,
+        resolvedSortOrder: Int
+    ): Map<String, Any> {
+        val subs = item.subcategories
+            .take(50)
+            .map { sub ->
+                mapOf<String, Any>(
+                    "key" to sub.key.trim().take(80),
+                    "en" to sub.en.trim().take(120),
+                    "bn" to sub.bn.trim().take(120)
+                )
+            }
+        return mapOf<String, Any?>(
+            "categoryId" to item.id.trim().ifBlank { "custom_cat" }.take(80),
+            "type" to item.type.name,
+            "en" to item.en.trim().take(120),
+            "bn" to item.bn.trim().take(120),
+            "colorArgb" to (item.accentColor.toArgb().toLong() and 0xFFFFFFFFL),
+            "iconKey" to item.iconKey.trim().ifBlank { "category" }.take(40),
+            "builtIn" to item.isBuiltIn,
+            "active" to item.isActive,
+            "legacyCategory" to item.legacyCategory?.name?.take(60),
+            "sortOrder" to resolvedSortOrder.coerceAtLeast(0),
+            "subcategories" to subs
+        ).filterValues { it != null }.mapValues { it.value!! }
+    }
+
+    fun managedCategoryCreateMap(
+        uid: String,
+        item: ManagedCategoryItem,
+        resolvedSortOrder: Int = item.sortOrder.takeIf { it in 0 until Int.MAX_VALUE } ?: 0
+    ): Map<String, Any> = buildMap {
+        put("userId", uid)
+        putAll(managedCategorySharedFields(item, resolvedSortOrder))
+        put("createdAt", FieldValue.serverTimestamp())
+        put("updatedAt", FieldValue.serverTimestamp())
+    }
+
+    fun managedCategoryUpdateMap(
+        item: ManagedCategoryItem,
+        resolvedSortOrder: Int = item.sortOrder.takeIf { it in 0 until Int.MAX_VALUE } ?: 0
+    ): Map<String, Any> = buildMap {
+        putAll(managedCategorySharedFields(item, resolvedSortOrder))
+        put("updatedAt", FieldValue.serverTimestamp())
+    }
+
+    fun accountCreateMap(
+        uid: String,
+        entity: AccountEntity,
+        sortOrder: Int = 0
+    ): Map<String, Any> = mapOf(
         "userId" to uid,
         "localId" to entity.id.coerceAtLeast(1L),
         "name" to entity.name.trim().ifBlank { "Wallet" }.take(120),
@@ -189,12 +360,16 @@ object FirestorePayloadMapper {
         "accountNumberLast4" to entity.accountNumberLast4.trim().takeLast(8),
         "colorArgb" to entity.colorArgb,
         "currencyCode" to entity.currencyCode.trim().ifBlank { "BDT" }.take(8),
+        "sortOrder" to sortOrder.coerceAtLeast(0),
         "localCreatedAtMillis" to entity.createdAt.coerceAtLeast(0L),
         "createdAt" to FieldValue.serverTimestamp(),
         "updatedAt" to FieldValue.serverTimestamp()
     )
 
-    fun accountUpdateMap(entity: AccountEntity): Map<String, Any> = mapOf(
+    fun accountUpdateMap(
+        entity: AccountEntity,
+        sortOrder: Int = 0
+    ): Map<String, Any> = mapOf(
         "localId" to entity.id.coerceAtLeast(1L),
         "name" to entity.name.trim().ifBlank { "Wallet" }.take(120),
         "type" to entity.type.name,
@@ -206,9 +381,27 @@ object FirestorePayloadMapper {
         "accountNumberLast4" to entity.accountNumberLast4.trim().takeLast(8),
         "colorArgb" to entity.colorArgb,
         "currencyCode" to entity.currencyCode.trim().ifBlank { "BDT" }.take(8),
+        "sortOrder" to sortOrder.coerceAtLeast(0),
         "localCreatedAtMillis" to entity.createdAt.coerceAtLeast(0L),
         "updatedAt" to FieldValue.serverTimestamp()
     )
+
+    private fun preserveMetadataTagsWithinLimit(rawNote: String, maxChars: Int = 500): String {
+        val trimmed = rawNote.trim()
+        if (trimmed.length <= maxChars) return trimmed
+        val catId = com.example.data.model.LoanCategoryCodec.parseAnyCategoryId(trimmed)
+        val subcatId = com.example.data.model.LoanCategoryCodec.parseSubcategoryId(trimmed)
+        if (catId == null && subcatId == null) return trimmed.take(maxChars)
+        val tagSuffix = com.example.data.model.LoanCategoryCodec.encodeCategoryAndSubcategoryTags(
+            userNote = "",
+            categoryId = catId,
+            subcategoryId = subcatId
+        )
+        if (tagSuffix.isBlank()) return trimmed.take(maxChars)
+        val allowedBody = (maxChars - tagSuffix.length - 1).coerceAtLeast(0)
+        val cleanBody = com.example.data.model.LoanCategoryCodec.stripTag(trimmed).take(allowedBody).trimEnd()
+        return if (cleanBody.isBlank()) tagSuffix.take(maxChars) else "$cleanBody $tagSuffix"
+    }
 
     fun transactionCreateMap(uid: String, entity: TransactionEntity): Map<String, Any> = mapOf<String, Any?>(
         "userId" to uid,
@@ -220,7 +413,7 @@ object FirestorePayloadMapper {
         "subcategory" to entity.subcategory.trim().take(80),
         "accountLocalId" to entity.accountId.coerceAtLeast(1L),
         "toAccountLocalId" to entity.toAccountId?.takeIf { it >= 1L },
-        "note" to entity.note.trim().take(500),
+        "note" to preserveMetadataTagsWithinLimit(entity.note, 500),
         "currencyCode" to entity.currencyCode.trim().ifBlank { "BDT" }.take(8),
         "timestampMillis" to entity.timestamp.coerceAtLeast(0L),
         "createdAt" to FieldValue.serverTimestamp(),
@@ -236,7 +429,7 @@ object FirestorePayloadMapper {
         "subcategory" to entity.subcategory.trim().take(80),
         "accountLocalId" to entity.accountId.coerceAtLeast(1L),
         "toAccountLocalId" to entity.toAccountId?.takeIf { it >= 1L },
-        "note" to entity.note.trim().take(500),
+        "note" to preserveMetadataTagsWithinLimit(entity.note, 500),
         "currencyCode" to entity.currencyCode.trim().ifBlank { "BDT" }.take(8),
         "timestampMillis" to entity.timestamp.coerceAtLeast(0L),
         "updatedAt" to FieldValue.serverTimestamp()
@@ -250,6 +443,7 @@ object FirestorePayloadMapper {
         "savedAmount" to entity.savedAmount.coerceAtLeast(0.0),
         "dueDateMillis" to entity.dueDateMillis?.takeIf { it >= 0L },
         "colorArgb" to entity.colorArgb,
+        "currencyCode" to AppCurrency.fromCode(entity.currencyCode).code.take(8),
         "localCreatedAtMillis" to entity.createdAt.coerceAtLeast(0L),
         "createdAt" to FieldValue.serverTimestamp(),
         "updatedAt" to FieldValue.serverTimestamp()
@@ -262,6 +456,7 @@ object FirestorePayloadMapper {
         "savedAmount" to entity.savedAmount.coerceAtLeast(0.0),
         "dueDateMillis" to entity.dueDateMillis?.takeIf { it >= 0L },
         "colorArgb" to entity.colorArgb,
+        "currencyCode" to AppCurrency.fromCode(entity.currencyCode).code.take(8),
         "localCreatedAtMillis" to entity.createdAt.coerceAtLeast(0L),
         "updatedAt" to FieldValue.serverTimestamp()
     ).filterValues { it != null }.mapValues { it.value!! }
@@ -296,22 +491,181 @@ object FirestorePayloadMapper {
 
     fun budgetCreateMap(uid: String, entity: CategoryBudgetEntity): Map<String, Any> = mapOf(
         "userId" to uid,
-        "categoryName" to entity.categoryName.trim().ifBlank { "OTHER" }.take(60),
-        "limitAmount" to entity.limitAmount.coerceAtLeast(0.01),
+        "categoryName" to entity.categoryName.trim().ifBlank { "OTHER" }.take(120),
+        "limitAmount" to entity.limitAmount.coerceAtLeast(0.0),
         "createdAt" to FieldValue.serverTimestamp(),
         "updatedAt" to FieldValue.serverTimestamp()
     )
 
     fun budgetUpdateMap(entity: CategoryBudgetEntity): Map<String, Any> = mapOf(
-        "categoryName" to entity.categoryName.trim().ifBlank { "OTHER" }.take(60),
-        "limitAmount" to entity.limitAmount.coerceAtLeast(0.01),
+        "categoryName" to entity.categoryName.trim().ifBlank { "OTHER" }.take(120),
+        "limitAmount" to entity.limitAmount.coerceAtLeast(0.0),
         "updatedAt" to FieldValue.serverTimestamp()
     )
+
+    // --- Pure Domain Hydrators (used on cloud restore and unit-tested directly) ---
+
+    fun toManagedCategoryItem(rec: FirestoreManagedCategoryRecord): ManagedCategoryItem? {
+        val id = rec.categoryId.trim().ifBlank { return null }
+        val type = runCatching { TransactionType.valueOf(rec.type) }.getOrDefault(TransactionType.EXPENSE)
+        val legacy = rec.legacyCategory?.takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { ExpenseCategory.valueOf(raw) }.getOrNull()
+        }
+        val subs = rec.subcategories.mapNotNull { map ->
+            val key = (map["key"] as? String)?.trim().orEmpty()
+            val en = (map["en"] as? String)?.trim().orEmpty()
+            val bn = (map["bn"] as? String)?.trim().orEmpty()
+            if (key.isBlank() && en.isBlank() && bn.isBlank()) null
+            else SubcategoryOption(
+                key = key.ifBlank { en.ifBlank { bn } },
+                en = en.ifBlank { bn.ifBlank { key } },
+                bn = bn.ifBlank { en.ifBlank { key } }
+            )
+        }
+        return ManagedCategoryItem(
+            id = id,
+            type = type,
+            en = rec.en.ifBlank { rec.bn.ifBlank { id } },
+            bn = rec.bn.ifBlank { rec.en.ifBlank { id } },
+            accentColor = Color(rec.colorArgb),
+            iconKey = rec.iconKey.ifBlank { "category" },
+            isBuiltIn = rec.builtIn,
+            isActive = rec.active,
+            legacyCategory = legacy,
+            subcategories = subs,
+            sortOrder = rec.sortOrder.coerceAtLeast(0)
+        )
+    }
+
+    fun extractCurrencyBudgets(raw: Map<String, Any>?): Map<String, Double> {
+        if (raw.isNullOrEmpty()) return emptyMap()
+        val out = linkedMapOf<String, Double>()
+        raw.forEach { (key, value) ->
+            val num = (value as? Number)?.toDouble() ?: (value as? String)?.toDoubleOrNull()
+            if (num != null && num.isFinite() && num >= 0.0) {
+                out[AppCurrency.fromCode(key).code] = num
+            }
+        }
+        return out
+    }
+
+    fun resolveRestoredAccountOrder(
+        cloudProfile: FirestoreUserProfile?,
+        cloudAccounts: List<FirestoreAccountRecord>
+    ): List<Long>? {
+        val fromProfile = cloudProfile?.accountOrder?.filter { it >= 1L }?.distinct().orEmpty()
+        if (fromProfile.isNotEmpty()) return fromProfile
+        val withSort = cloudAccounts.filter { it.sortOrder != null && it.localId >= 1L }
+        if (withSort.isNotEmpty()) {
+            return cloudAccounts
+                .sortedWith(compareBy<FirestoreAccountRecord> { it.sortOrder ?: Int.MAX_VALUE }.thenBy { it.localId })
+                .map { it.localId.coerceAtLeast(1L) }
+                .distinct()
+        }
+        return null
+    }
+
+    fun hasCloudProfileCustomizations(profile: FirestoreUserProfile?): Boolean {
+        if (profile == null) return false
+        return profile.monthlyBudget > 0.0 ||
+            extractCurrencyBudgets(profile.monthlyBudgetsByCurrency).isNotEmpty() ||
+            !profile.accountOrder.isNullOrEmpty() ||
+            !profile.categoryOrderExpense.isNullOrEmpty() ||
+            !profile.categoryOrderIncome.isNullOrEmpty() ||
+            !profile.categoryOrderTransfer.isNullOrEmpty() ||
+            !profile.deletedCategoryIds.isNullOrEmpty() ||
+            !profile.homeSectionOrder.isNullOrEmpty() ||
+            !profile.hiddenHomeSections.isNullOrEmpty() ||
+            profile.secondaryCurrencyCode.isNotBlank()
+    }
+
+    suspend fun hydrateCloudProfileIntoPrefs(
+        prefsRepo: UserPreferencesRepository,
+        cloudProfile: FirestoreUserProfile?,
+        cloudCategories: List<FirestoreManagedCategoryRecord>,
+        cloudAccounts: List<FirestoreAccountRecord>,
+        fallbackDisplayName: String
+    ) {
+        val restoredCategories = cloudCategories
+            .sortedBy { it.sortOrder }
+            .mapNotNull { toManagedCategoryItem(it) }
+        val resolvedAccountOrder = resolveRestoredAccountOrder(cloudProfile, cloudAccounts)
+        val currencyBudgets = extractCurrencyBudgets(cloudProfile?.monthlyBudgetsByCurrency)
+        val parsedSortMode = cloudProfile?.categorySortMode?.let {
+            runCatching { CategorySortMode.valueOf(it) }.getOrNull()
+        }
+        val parsedHomeOrder = cloudProfile?.homeSectionOrder?.mapNotNull {
+            runCatching { HomeSectionId.valueOf(it) }.getOrNull()
+        }?.takeIf { it.isNotEmpty() }
+        val parsedHiddenHome = cloudProfile?.hiddenHomeSections?.mapNotNull {
+            runCatching { HomeSectionId.valueOf(it) }.getOrNull()
+        }?.toSet()
+        val parsedHomeStyle = cloudProfile?.homeLayoutStyle?.let {
+            runCatching { HomeLayoutStyle.valueOf(it) }.getOrNull()
+        }
+        val parsedLanguage = cloudProfile?.languageCode?.takeIf { it.isNotBlank() }?.let {
+            AppLanguage.fromCode(it)
+        }
+        val parsedThemeMode = cloudProfile?.themeMode?.let {
+            runCatching { AppThemeMode.valueOf(it) }.getOrNull()
+        }
+        val parsedColourTheme = cloudProfile?.colourTheme?.let {
+            runCatching { AppColourTheme.valueOf(it) }.getOrNull()
+        }
+        val parsedStartOfWeek = cloudProfile?.startOfWeek?.let {
+            runCatching { StartOfWeek.valueOf(it) }.getOrNull()
+        }
+        val parsedHonorific = cloudProfile?.voiceAlertHonorific?.takeIf { it.isNotBlank() }?.let {
+            VoiceAlertHonorific.fromCode(it)
+        }
+
+        prefsRepo.applyCloudProfileCustomizations(
+            displayName = cloudProfile?.displayName?.ifBlank { fallbackDisplayName },
+            userCountryCode = cloudProfile?.userCountryCode?.takeIf { it.isNotBlank() },
+            mainCurrencyCode = cloudProfile?.mainCurrencyCode?.takeIf { it.isNotBlank() },
+            secondaryCurrencyCode = cloudProfile?.secondaryCurrencyCode,
+            monthlyBudget = cloudProfile?.monthlyBudget,
+            monthlyBudgetsByCurrency = currencyBudgets.takeIf { it.isNotEmpty() },
+            accountOrder = resolvedAccountOrder,
+            categoryOrderExpense = cloudProfile?.categoryOrderExpense,
+            categoryOrderIncome = cloudProfile?.categoryOrderIncome,
+            categoryOrderTransfer = cloudProfile?.categoryOrderTransfer,
+            categorySortMode = parsedSortMode,
+            managedCategoryOverrides = if (cloudCategories.isNotEmpty()) restoredCategories else null,
+            deletedCategoryIds = cloudProfile?.deletedCategoryIds?.toSet(),
+            homeSectionOrder = parsedHomeOrder,
+            hiddenHomeSections = parsedHiddenHome,
+            homeLayoutStyle = parsedHomeStyle,
+            language = parsedLanguage,
+            themeMode = parsedThemeMode,
+            colourTheme = parsedColourTheme,
+            customThemeColorArgb = cloudProfile?.customThemeColorArgb,
+            enableSubcategories = cloudProfile?.enableSubcategories,
+            autoOpenKeypad = cloudProfile?.autoOpenKeypad,
+            defaultAccountId = cloudProfile?.defaultAccountId,
+            startOfWeek = parsedStartOfWeek,
+            hapticFeedbackEnabled = cloudProfile?.hapticFeedbackEnabled,
+            notifBudgetAlerts = cloudProfile?.notifBudgetAlerts,
+            notifCreditAlerts = cloudProfile?.notifCreditAlerts,
+            notifLoanReminders = cloudProfile?.notifLoanReminders,
+            notifDailyReminderEnabled = cloudProfile?.notifDailyReminderEnabled,
+            notifDailyReminderHour = cloudProfile?.notifDailyReminderHour,
+            notifDailyReminderMinute = cloudProfile?.notifDailyReminderMinute,
+            voiceAlertEnabled = cloudProfile?.voiceAlertEnabled,
+            voiceAlertHonorific = parsedHonorific,
+            notifLoanDayBeforeEnabled = cloudProfile?.notifLoanDayBeforeEnabled,
+            notifLoanReminderHour = cloudProfile?.notifLoanReminderHour,
+            notifLoanReminderMinute = cloudProfile?.notifLoanReminderMinute,
+            notifHighSpendAlertEnabled = cloudProfile?.notifHighSpendAlertEnabled,
+            notifDailySpendLimit = cloudProfile?.notifDailySpendLimit
+        )
+    }
 }
 
 /**
  * Central Firebase Firestore data store connected to the app's accounts/cards, transactions
- * (including entries created via Voice Entry and Receipt Scan), goals, loans, budgets, and profile.
+ * (including entries created via Voice Entry and Receipt Scan), goals, loans, budgets,
+ * custom categories/sub-categories, ordering, and user profile customizations.
  *
  * - Strictly connects to the provisioned named database (`R.string.firestore_database_id`).
  * - Always operates asynchronously in the background so local Room storage stays instant and
@@ -395,9 +749,10 @@ class FirestoreFinanceRepository(context: Context) {
     }
 
     /**
-     * Pushes the complete current central Room data store (cards/accounts, transactions, goals,
-     * loans, category budgets, and profile preferences) to Firestore under `/users/{uid}/...`
-     * in a non-blocking background pass.
+     * Pushes the complete current central Room data store and all account-scoped customizations
+     * (cards/accounts + ordering, transactions, goals + currency, loans, category budgets,
+     * custom categories/sub-categories + ordering, multi-currency monthly budgets, and profile prefs)
+     * to Firestore under `/users/{uid}/...` in a non-blocking background pass.
      */
     suspend fun pushCentralStoreSnapshot(
         roomDb: AppDatabase,
@@ -409,7 +764,7 @@ class FirestoreFinanceRepository(context: Context) {
         val userPath = "users/$uid"
 
         try {
-            // 1. User profile & currency summary
+            // 1. User profile, multi-currency monthly budgets, ordering & customization preferences
             upsertPreservingCreatedAt(
                 docRef = userDoc,
                 createMap = FirestorePayloadMapper.profileCreateMap(uid, prefs),
@@ -417,19 +772,48 @@ class FirestoreFinanceRepository(context: Context) {
                 path = userPath
             )
 
-            // 2. Accounts / Cards
+            // 2. Custom & overridden categories/sub-categories with explicit sortOrder
+            val activeCategoryDocIds = mutableSetOf<String>()
+            prefs.managedCategoryOverrides.forEachIndexed { idx, cat ->
+                val orderList = prefs.categoryOrderFor(cat.type)
+                val resolvedOrder = orderList.indexOf(cat.id)
+                    .takeIf { it >= 0 }
+                    ?: cat.sortOrder.takeIf { it in 0 until Int.MAX_VALUE }
+                    ?: idx
+                val docId = FirestorePayloadMapper.categoryDocId(cat.id)
+                activeCategoryDocIds.add(docId)
+                upsertPreservingCreatedAt(
+                    docRef = userDoc.collection("categories").document(docId),
+                    createMap = FirestorePayloadMapper.managedCategoryCreateMap(uid, cat, resolvedOrder),
+                    updateMap = FirestorePayloadMapper.managedCategoryUpdateMap(cat, resolvedOrder),
+                    path = "$userPath/categories/$docId"
+                )
+            }
+            // Prune deleted categories from cloud so they never resurrect after reinstall
+            runCatching {
+                val existingCats = userDoc.collection("categories").get().awaitTask()
+                existingCats.documents.forEach { doc ->
+                    if (doc.id !in activeCategoryDocIds) {
+                        doc.reference.delete().awaitTask()
+                    }
+                }
+            }
+
+            // 3. Accounts / Cards (including explicit sortOrder)
             val accounts = roomDb.accountDao().getAllAccountsOnce()
-            accounts.forEach { acc ->
+            val orderIndexMap = prefs.accountOrder.withIndex().associate { (i, id) -> id to i }
+            accounts.forEachIndexed { fallbackIdx, acc ->
+                val resolvedAccOrder = orderIndexMap[acc.id] ?: (prefs.accountOrder.size + fallbackIdx)
                 val docId = FirestorePayloadMapper.accountDocId(acc.id)
                 upsertPreservingCreatedAt(
                     docRef = userDoc.collection("accounts").document(docId),
-                    createMap = FirestorePayloadMapper.accountCreateMap(uid, acc),
-                    updateMap = FirestorePayloadMapper.accountUpdateMap(acc),
+                    createMap = FirestorePayloadMapper.accountCreateMap(uid, acc, resolvedAccOrder),
+                    updateMap = FirestorePayloadMapper.accountUpdateMap(acc, resolvedAccOrder),
                     path = "$userPath/accounts/$docId"
                 )
             }
 
-            // 3. Transactions (including Voice Entry, Receipt Scan, manual entries & transfers)
+            // 4. Transactions (including Voice Entry, Receipt Scan, manual entries & transfers)
             val transactions = roomDb.transactionDao().getAllTransactionsOnce()
             transactions.forEach { tx ->
                 val docId = FirestorePayloadMapper.transactionDocId(tx.id)
@@ -441,7 +825,7 @@ class FirestoreFinanceRepository(context: Context) {
                 )
             }
 
-            // 4. Savings Goals
+            // 5. Savings Goals (including currencyCode)
             val goals = roomDb.savingsGoalDao().getAllGoalsOnce()
             goals.forEach { goal ->
                 val docId = FirestorePayloadMapper.goalDocId(goal.id)
@@ -453,7 +837,7 @@ class FirestoreFinanceRepository(context: Context) {
                 )
             }
 
-            // 5. Loans
+            // 6. Loans / Debts & Dues
             val loans = roomDb.loanDao().getAllLoansOnce()
             loans.forEach { loan ->
                 val docId = FirestorePayloadMapper.loanDocId(loan.id)
@@ -465,16 +849,26 @@ class FirestoreFinanceRepository(context: Context) {
                 )
             }
 
-            // 6. Category Budgets
+            // 7. Category Budgets (multi-currency & custom categories)
             val budgets = roomDb.categoryBudgetDao().getAllCategoryBudgetsOnce()
+            val activeBudgetDocIds = mutableSetOf<String>()
             budgets.forEach { budget ->
                 val docId = FirestorePayloadMapper.budgetDocId(budget.categoryName)
+                activeBudgetDocIds.add(docId)
                 upsertPreservingCreatedAt(
                     docRef = userDoc.collection("budgets").document(docId),
                     createMap = FirestorePayloadMapper.budgetCreateMap(uid, budget),
                     updateMap = FirestorePayloadMapper.budgetUpdateMap(budget),
                     path = "$userPath/budgets/$docId"
                 )
+            }
+            runCatching {
+                val existingBudgets = userDoc.collection("budgets").get().awaitTask()
+                existingBudgets.documents.forEach { doc ->
+                    if (doc.id !in activeBudgetDocIds) {
+                        doc.reference.delete().awaitTask()
+                    }
+                }
             }
 
             Result.success(Unit)
@@ -498,11 +892,14 @@ class FirestoreFinanceRepository(context: Context) {
     suspend fun deleteLoanDoc(localLoanId: Long): Result<Unit> =
         deleteSubcollectionDoc("loans", FirestorePayloadMapper.loanDocId(localLoanId))
 
+    suspend fun deleteCategoryDoc(categoryId: String): Result<Unit> =
+        deleteSubcollectionDoc("categories", FirestorePayloadMapper.categoryDocId(categoryId))
+
     suspend fun clearAllUserSubcollections(): Result<Unit> = withContext(Dispatchers.IO) {
         val uid = currentAuthenticatedUid() ?: return@withContext Result.success(Unit)
         val fs = getFirestoreOrNull() ?: return@withContext Result.success(Unit)
         val userDoc = fs.collection("users").document(uid)
-        val subcollections = listOf("accounts", "transactions", "goals", "loans", "budgets")
+        val subcollections = listOf("accounts", "transactions", "goals", "loans", "budgets", "categories")
         try {
             subcollections.forEach { sub ->
                 val snap = userDoc.collection(sub).get().awaitTask()
@@ -520,8 +917,10 @@ class FirestoreFinanceRepository(context: Context) {
     }
 
     /**
-     * Reconciles Firestore and the local Room central data store upon Google Sign-In:
-     * - If local Room DB is empty and Firestore has saved cards/entries, hydrates Room from Firestore.
+     * Reconciles Firestore and the local Room/DataStore central data store upon Google Sign-In:
+     * - If local Room DB is empty (e.g., after reinstall or account switch) and Firestore has saved
+     *   records or customizations, hydrates BOTH Room and DataStore (custom categories, sub-categories,
+     *   category/account ordering, multi-currency budgets, goals, loans, and preferences) from Firestore.
      * - Otherwise pushes the local central data store up to Firestore so cloud & device stay in sync.
      */
     suspend fun reconcileOnSignIn(
@@ -539,10 +938,12 @@ class FirestoreFinanceRepository(context: Context) {
             val localTransactions = roomDb.transactionDao().getAllTransactionsOnce()
             val localGoals = roomDb.savingsGoalDao().getAllGoalsOnce()
             val localLoans = roomDb.loanDao().getAllLoansOnce()
+            val localBudgets = roomDb.categoryBudgetDao().getAllCategoryBudgetsOnce()
             val localHasData = localAccounts.isNotEmpty() ||
                 localTransactions.isNotEmpty() ||
                 localGoals.isNotEmpty() ||
-                localLoans.isNotEmpty()
+                localLoans.isNotEmpty() ||
+                localBudgets.isNotEmpty()
 
             if (!localHasData) {
                 val cloudAccounts = userDoc.collection("accounts").get().awaitTask().documents.mapNotNull {
@@ -560,6 +961,9 @@ class FirestoreFinanceRepository(context: Context) {
                 val cloudBudgets = userDoc.collection("budgets").get().awaitTask().documents.mapNotNull {
                     it.toObject(FirestoreCategoryBudgetRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 }
+                val cloudCategories = userDoc.collection("categories").get().awaitTask().documents.mapNotNull {
+                    it.toObject(FirestoreManagedCategoryRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
                 val cloudProfile = userDoc.get().awaitTask().toObject(
                     FirestoreUserProfile::class.java,
                     DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
@@ -569,29 +973,33 @@ class FirestoreFinanceRepository(context: Context) {
                     cloudTransactions.isNotEmpty() ||
                     cloudGoals.isNotEmpty() ||
                     cloudLoans.isNotEmpty() ||
-                    cloudBudgets.isNotEmpty()
+                    cloudBudgets.isNotEmpty() ||
+                    cloudCategories.isNotEmpty() ||
+                    FirestorePayloadMapper.hasCloudProfileCustomizations(cloudProfile)
 
                 if (cloudHasData) {
                     roomDb.withTransaction {
                         if (cloudAccounts.isNotEmpty()) {
                             roomDb.accountDao().insertAccounts(
-                                cloudAccounts.map { rec ->
-                                    AccountEntity(
-                                        id = rec.localId.coerceAtLeast(1L),
-                                        name = rec.name,
-                                        type = runCatching { AccountType.valueOf(rec.type) }.getOrDefault(AccountType.CASH),
-                                        balance = rec.balance,
-                                        creditLimit = rec.creditLimit,
-                                        bankOrProvider = rec.bankOrProvider,
-                                        accountSubtype = rec.accountSubtype,
-                                        cardNetwork = rec.cardNetwork,
-                                        accountNumberLast4 = rec.accountNumberLast4,
-                                        colorArgb = rec.colorArgb,
-                                        currencyCode = rec.currencyCode.ifBlank { "BDT" },
-                                        createdAt = rec.localCreatedAtMillis.takeIf { it > 0L }
-                                            ?: System.currentTimeMillis()
-                                    )
-                                }
+                                cloudAccounts
+                                    .sortedWith(compareBy<FirestoreAccountRecord> { it.sortOrder ?: Int.MAX_VALUE }.thenBy { it.localId })
+                                    .map { rec ->
+                                        AccountEntity(
+                                            id = rec.localId.coerceAtLeast(1L),
+                                            name = rec.name,
+                                            type = runCatching { AccountType.valueOf(rec.type) }.getOrDefault(AccountType.CASH),
+                                            balance = rec.balance,
+                                            creditLimit = rec.creditLimit,
+                                            bankOrProvider = rec.bankOrProvider,
+                                            accountSubtype = rec.accountSubtype,
+                                            cardNetwork = rec.cardNetwork,
+                                            accountNumberLast4 = rec.accountNumberLast4,
+                                            colorArgb = rec.colorArgb,
+                                            currencyCode = rec.currencyCode.ifBlank { "BDT" },
+                                            createdAt = rec.localCreatedAtMillis.takeIf { it > 0L }
+                                                ?: System.currentTimeMillis()
+                                        )
+                                    }
                             )
                         }
                         if (cloudTransactions.isNotEmpty()) {
@@ -627,7 +1035,8 @@ class FirestoreFinanceRepository(context: Context) {
                                         dueDateMillis = rec.dueDateMillis,
                                         colorArgb = rec.colorArgb,
                                         createdAt = rec.localCreatedAtMillis.takeIf { it > 0L }
-                                            ?: System.currentTimeMillis()
+                                            ?: System.currentTimeMillis(),
+                                        currencyCode = AppCurrency.fromCode(rec.currencyCode).code
                                     )
                                 }
                             )
@@ -663,21 +1072,13 @@ class FirestoreFinanceRepository(context: Context) {
                         }
                     }
 
-                    if (cloudProfile != null) {
-                        if (cloudProfile.userCountryCode.isNotBlank()) {
-                            prefsRepo.setUserCountryCode(cloudProfile.userCountryCode)
-                        }
-                        if (cloudProfile.mainCurrencyCode.isNotBlank()) {
-                            prefsRepo.setMainCurrency(cloudProfile.mainCurrencyCode)
-                        }
-                        prefsRepo.setSecondaryCurrency(cloudProfile.secondaryCurrencyCode)
-                        if (cloudProfile.monthlyBudget > 0.0) {
-                            prefsRepo.updateProfileAndBudget(
-                                cloudProfile.displayName.ifBlank { currentPrefs.userName },
-                                cloudProfile.monthlyBudget
-                            )
-                        }
-                    }
+                    FirestorePayloadMapper.hydrateCloudProfileIntoPrefs(
+                        prefsRepo = prefsRepo,
+                        cloudProfile = cloudProfile,
+                        cloudCategories = cloudCategories,
+                        cloudAccounts = cloudAccounts,
+                        fallbackDisplayName = currentPrefs.userName
+                    )
                     return@withContext Result.success(true)
                 }
             }

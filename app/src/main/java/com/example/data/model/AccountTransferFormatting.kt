@@ -203,27 +203,43 @@ object AccountNameResolver {
         currencyCode: String = AppCurrency.BDT.code,
         language: AppLanguage = AppLanguage.EN
     ): String {
-        val provider = bankOrProvider.trim().takeUnless { isPlaceholder(it) }.orEmpty()
-        val subtype = accountSubtype.trim().takeUnless { isPlaceholder(it) }.orEmpty()
+        val rawProvider = bankOrProvider.trim().takeUnless { isPlaceholder(it) }.orEmpty()
+        val provider = if (rawProvider.isNotBlank()) resolveProviderText(type, rawProvider, language) else ""
+        val rawSubtype = accountSubtype.trim().takeUnless { isPlaceholder(it) }.orEmpty()
+        val subtype = if (rawSubtype.isNotBlank()) resolveSubtypeText(rawSubtype, language) else ""
         val network = cardNetwork.trim().takeUnless { isPlaceholder(it) }.orEmpty()
         val curLabel = currencyShortLabel(currencyCode)
 
         return when (type) {
             AccountType.CASH -> {
-                if (language.isBangla) {
-                    "নগদ টাকা ($curLabel)"
-                } else {
-                    "Cash ($curLabel)"
+                val cashWord = when (language) {
+                    AppLanguage.BN -> "নগদ টাকা"
+                    AppLanguage.HI -> "नकद"
+                    AppLanguage.AR -> "نقدي"
+                    else -> "Cash"
                 }
+                "$cashWord ($curLabel)"
             }
             AccountType.MFS -> {
                 val baseProvider = provider.ifBlank {
-                    if (language.isBangla) "মোবাইল ওয়ালেট" else "Mobile Wallet"
+                    when (language) {
+                        AppLanguage.BN -> "মোবাইল ওয়ালেট"
+                        AppLanguage.HI -> "मोबाइल वॉलेट"
+                        AppLanguage.AR -> "محفظة إلكترونية"
+                        else -> "Mobile Wallet"
+                    }
                 }
-                val suffix = if (language.isBangla) "ওয়ালেট" else "Wallet"
+                val suffix = when (language) {
+                    AppLanguage.BN -> "ওয়ালেট"
+                    AppLanguage.HI -> "वॉलेट"
+                    AppLanguage.AR -> "محفظة"
+                    else -> "Wallet"
+                }
                 if (baseProvider.contains("wallet", ignoreCase = true) ||
                     baseProvider.contains("ওয়ালেট") ||
-                    baseProvider.contains("ওয়ালেট")
+                    baseProvider.contains("ওয়ালেট") ||
+                    baseProvider.contains("वॉलेट") ||
+                    baseProvider.contains("محفظة")
                 ) {
                     baseProvider
                 } else {
@@ -232,19 +248,35 @@ object AccountNameResolver {
             }
             AccountType.CREDIT_CARD -> {
                 val baseProvider = provider.ifBlank {
-                    if (language.isBangla) "ব্যাংক" else "Bank"
+                    when (language) {
+                        AppLanguage.BN -> "ব্যাংক"
+                        AppLanguage.HI -> "बैंक"
+                        AppLanguage.AR -> "بنك"
+                        else -> "Bank"
+                    }
+                }
+                val creditWord = when (language) {
+                    AppLanguage.BN -> "ক্রেডিট কার্ড"
+                    AppLanguage.HI -> "क्रेडिट कार्ड"
+                    AppLanguage.AR -> "بطاقة ائتمان"
+                    else -> "Credit Card"
                 }
                 val suffix = when {
                     subtype.isNotBlank() && !baseProvider.contains(subtype, ignoreCase = true) -> subtype
                     network.isNotBlank() && !baseProvider.contains(network, ignoreCase = true) ->
-                        "$network ${if (language.isBangla) "ক্রেডিট কার্ড" else "Credit Card"}"
-                    else -> if (language.isBangla) "ক্রেডিট কার্ড" else "Credit Card"
+                        "$network $creditWord"
+                    else -> creditWord
                 }
                 "$baseProvider $suffix".trim()
             }
             AccountType.DEBIT_BANK -> {
                 val baseProvider = provider.ifBlank {
-                    if (language.isBangla) "ব্যাংক অ্যাকাউন্ট" else "Bank Account"
+                    when (language) {
+                        AppLanguage.BN -> "ব্যাংক অ্যাকাউন্ট"
+                        AppLanguage.HI -> "बैंक खाता"
+                        AppLanguage.AR -> "حساب بنكي"
+                        else -> "Bank Account"
+                    }
                 }
                 val suffix = when {
                     subtype.isNotBlank() && !baseProvider.contains(subtype, ignoreCase = true) -> subtype
@@ -256,13 +288,79 @@ object AccountNameResolver {
             AccountType.INVESTMENT -> {
                 if (provider.isNotBlank()) {
                     provider
-                } else if (language.isBangla) {
-                    "বিনিয়োগ / ব্যবসা ($curLabel)"
                 } else {
-                    "Business Investment ($curLabel)"
+                    val invWord = when (language) {
+                        AppLanguage.BN -> "বিনিয়োগ / ব্যবসা"
+                        AppLanguage.HI -> "व्यापार निवेश"
+                        AppLanguage.AR -> "استثمار تجاري"
+                        else -> "Business Investment"
+                    }
+                    "$invWord ($curLabel)"
                 }
             }
         }
+    }
+
+    /**
+     * Resolves an account's `bankOrProvider` (bank name, MFS wallet provider, or investment/custom
+     * business sector) into [language], falling back safely to the saved text for proper names.
+     */
+    fun resolveBankOrProvider(
+        account: AccountEntity,
+        language: AppLanguage = AppLanguage.EN
+    ): String {
+        val raw = account.bankOrProvider.trim()
+        if (raw.isBlank() || isPlaceholder(raw)) return ""
+        return resolveProviderText(account.type, raw, language)
+    }
+
+    /**
+     * Resolves an account's `accountSubtype` (e.g. Salary Account, Savings Account, Partnership note)
+     * into [language], falling back safely to the saved text when untranslatable.
+     */
+    fun resolveAccountSubtype(
+        account: AccountEntity,
+        language: AppLanguage = AppLanguage.EN
+    ): String {
+        val raw = account.accountSubtype.trim()
+        if (raw.isBlank() || isPlaceholder(raw)) return ""
+        return resolveSubtypeText(raw, language)
+    }
+
+    private fun resolveProviderText(
+        type: AccountType,
+        rawProvider: String,
+        language: AppLanguage
+    ): String {
+        val trimmed = rawProvider.trim()
+        if (trimmed.isBlank()) return ""
+
+        if (type == AccountType.INVESTMENT) {
+            return BusinessSectorCatalog.resolveSectorLabel(trimmed, language)
+        }
+
+        val norm = com.example.localization.CustomLabelLocalizationEngine.normalizeKey(trimmed)
+        if (type == AccountType.MFS) {
+            InternationalMfsCatalog.allProviders().firstOrNull { p ->
+                com.example.localization.CustomLabelLocalizationEngine.normalizeKey(p.en) == norm ||
+                    com.example.localization.CustomLabelLocalizationEngine.normalizeKey(p.bn) == norm
+            }?.let { return it.label(language) }
+        }
+
+        if (type == AccountType.DEBIT_BANK || type == AccountType.CREDIT_CARD) {
+            InternationalBankCatalog.all.firstOrNull { b ->
+                com.example.localization.CustomLabelLocalizationEngine.normalizeKey(b.en) == norm ||
+                    com.example.localization.CustomLabelLocalizationEngine.normalizeKey(b.bn) == norm
+            }?.let { return it.label(language) }
+        }
+
+        return com.example.localization.CustomLabelLocalizationEngine.resolveRawText(trimmed, language)
+    }
+
+    private fun resolveSubtypeText(rawSubtype: String, language: AppLanguage): String {
+        val trimmed = rawSubtype.trim()
+        if (trimmed.isBlank()) return ""
+        return com.example.localization.CustomLabelLocalizationEngine.resolveRawText(trimmed, language)
     }
 
     fun resolveAccountName(
@@ -270,17 +368,106 @@ object AccountNameResolver {
         language: AppLanguage = AppLanguage.EN
     ): String {
         val trimmed = account.name.trim()
-        if (trimmed.isNotBlank() && !isPlaceholder(trimmed)) {
+        if (trimmed.isBlank() || isPlaceholder(trimmed)) {
+            return defaultAccountName(
+                type = account.type,
+                bankOrProvider = account.bankOrProvider,
+                accountSubtype = account.accountSubtype,
+                cardNetwork = account.cardNetwork,
+                currencyCode = account.currencyCode,
+                language = language
+            )
+        }
+
+        // Preserve protected proper/brand wallet names (e.g., "Money Bag KW") untouched
+        if (com.example.localization.CustomLabelLocalizationEngine.isProtectedBrandLabel(trimmed)) {
             return trimmed
         }
-        return defaultAccountName(
-            type = account.type,
-            bankOrProvider = account.bankOrProvider,
-            accountSubtype = account.accountSubtype,
-            cardNetwork = account.cardNetwork,
-            currencyCode = account.currencyCode,
-            language = language
-        )
+
+        val norm = com.example.localization.CustomLabelLocalizationEngine.normalizeKey(trimmed)
+
+        // 1. If the stored name matches an auto-generated default name in EN/BN/HI/AR,
+        //    re-render it dynamically in the active app language.
+        val generatedCandidates = listOf(AppLanguage.EN, AppLanguage.BN, AppLanguage.HI, AppLanguage.AR)
+        if (generatedCandidates.any { candidateLang ->
+                com.example.localization.CustomLabelLocalizationEngine.normalizeKey(
+                    defaultAccountName(
+                        type = account.type,
+                        bankOrProvider = account.bankOrProvider,
+                        accountSubtype = account.accountSubtype,
+                        cardNetwork = account.cardNetwork,
+                        currencyCode = account.currencyCode,
+                        language = candidateLang
+                    )
+                ) == norm
+            }
+        ) {
+            return defaultAccountName(
+                type = account.type,
+                bankOrProvider = account.bankOrProvider,
+                accountSubtype = account.accountSubtype,
+                cardNetwork = account.cardNetwork,
+                currencyCode = account.currencyCode,
+                language = language
+            )
+        }
+
+        // 2. Built-in provider/sector exact name or "<KnownProvider> <TranslatableSuffix>"
+        if (account.type == AccountType.INVESTMENT) {
+            BusinessSectorCatalog.findMatchingSector(trimmed)?.let { return it.label(language) }
+        }
+        val rawProvider = account.bankOrProvider.trim()
+        if (rawProvider.isNotBlank()) {
+            val provEn = resolveProviderText(account.type, rawProvider, AppLanguage.EN)
+            val provBn = resolveProviderText(account.type, rawProvider, AppLanguage.BN)
+            val provTarget = resolveProviderText(account.type, rawProvider, language)
+            val provForms = listOf(rawProvider, provEn, provBn).filter { it.isNotBlank() }.distinct()
+            if (provForms.any {
+                    com.example.localization.CustomLabelLocalizationEngine.normalizeKey(it) == norm
+                }
+            ) {
+                return provTarget
+            }
+            for (form in provForms) {
+                if (trimmed.length > form.length + 1 &&
+                    trimmed.startsWith(form, ignoreCase = true) &&
+                    trimmed[form.length] == ' '
+                ) {
+                    val suffixRaw = trimmed.substring(form.length + 1).trim()
+                    if (isAccountTypeSuffix(suffixRaw)) {
+                        val resolvedSuffix = com.example.localization.CustomLabelLocalizationEngine
+                            .resolveRawText(suffixRaw, language)
+                        if (!resolvedSuffix.equals(suffixRaw, ignoreCase = true) ||
+                            !provTarget.equals(form, ignoreCase = true)
+                        ) {
+                            return "$provTarget $resolvedSuffix".trim()
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Unified dictionary & persistent online translation cache (with safe fallback to `trimmed`)
+        return com.example.localization.CustomLabelLocalizationEngine.resolveRawText(trimmed, language)
+    }
+
+    private val translatableAccountSuffixes = setOf(
+        "wallet", "ওয়ালেট", "ওয়ালেট", "वॉलेट", "محفظة",
+        "salary account", "স্যালারি অ্যাকাউন্ট", "স্যালারি একাউন্ট", "বেতন অ্যাকাউন্ট", "सैलरी अकाउंट", "حساب الراتب",
+        "savings account", "saving account", "সেভিংস অ্যাকাউন্ট", "সেভিংস একাউন্ট", "সঞ্চয় অ্যাকাউন্ট", "সঞ্চয় অ্যাকাউন্ট", "बचत खाता", "حساب التوفير",
+        "current account", "কারেন্ট অ্যাকাউন্ট", "কারেন্ট একাউন্ট", "চলতি হিসাব", "चालू खाता", "حساب جاري",
+        "personal account", "পার্সোনাল অ্যাকাউন্ট", "ব্যক্তিগত অ্যাকাউন্ট", "व्यक्तिगत खाता", "حساب شخصي",
+        "business account", "বিজনেস অ্যাকাউন্ট", "ব্যবসায়িক অ্যাকাউন্ট", "बिजनेस अकाउंट", "حساب تجاري",
+        "joint account", "জয়েন্ট অ্যাকাউন্ট", "জয়েন্ট অ্যাকাউন্ট", "संयुक्त खाता", "حساب مشترك",
+        "family account", "ফ্যামিলি অ্যাকাউন্ট", "पारिवारिक खाता", "حساب عائلي",
+        "credit card", "ক্রেডিট কার্ড", "क्रेडिट कार्ड", "بطاقة ائتمان",
+        "debit card", "ডেবিট কার্ড", "डेबिट कार्ड", "بطاقة خصم",
+        "prepaid card", "প্রিপেইড কার্ড", "प्रीपेड कार्ड", "بطاقة مسبقة الدفع",
+        "bank account", "ব্যাংক অ্যাকাউন্ট", "बैंक खाता", "حساب بنكي"
+    ).map { com.example.localization.CustomLabelLocalizationEngine.normalizeKey(it) }.toSet()
+
+    private fun isAccountTypeSuffix(suffix: String): Boolean {
+        return com.example.localization.CustomLabelLocalizationEngine.normalizeKey(suffix) in translatableAccountSuffixes
     }
 
     fun normalizeAccountForSave(
@@ -288,10 +475,19 @@ object AccountNameResolver {
         language: AppLanguage = AppLanguage.EN
     ): AccountEntity {
         val normalizedCurrency = AppCurrency.fromCode(account.currencyCode).code
-        val resolvedName = resolveAccountName(
-            account.copy(currencyCode = normalizedCurrency),
-            language = language
-        )
+        val trimmedName = account.name.trim()
+        val resolvedName = if (trimmedName.isNotBlank() && !isPlaceholder(trimmedName)) {
+            trimmedName
+        } else {
+            defaultAccountName(
+                type = account.type,
+                bankOrProvider = account.bankOrProvider,
+                accountSubtype = account.accountSubtype,
+                cardNetwork = account.cardNetwork,
+                currencyCode = normalizedCurrency,
+                language = language
+            )
+        }
         return account.copy(
             name = resolvedName,
             currencyCode = normalizedCurrency,
@@ -317,15 +513,25 @@ object AccountNameResolver {
             return baseName
         }
         val curLabel = currencyShortLabel(account.currencyCode)
-        val provider = account.bankOrProvider.trim()
+        val provider = resolveBankOrProvider(account, language)
             .takeUnless { isPlaceholder(it) || baseName.contains(it, ignoreCase = true) }
             .orEmpty()
+        val subtype = resolveAccountSubtype(account, language)
         val typeHint = when {
             provider.isNotBlank() -> provider
-            account.type == AccountType.CASH -> if (language.isBangla) "নগদ" else "Cash"
-            account.type == AccountType.INVESTMENT -> if (language.isBangla) "বিনিয়োগ" else "Investment"
-            account.accountSubtype.isNotBlank() && !baseName.contains(account.accountSubtype, ignoreCase = true) ->
-                account.accountSubtype.trim()
+            account.type == AccountType.CASH -> when (language) {
+                AppLanguage.BN -> "নগদ"
+                AppLanguage.HI -> "नकद"
+                AppLanguage.AR -> "نقدي"
+                else -> "Cash"
+            }
+            account.type == AccountType.INVESTMENT -> when (language) {
+                AppLanguage.BN -> "বিনিয়োগ"
+                AppLanguage.HI -> "निवेश"
+                AppLanguage.AR -> "استثمار"
+                else -> "Investment"
+            }
+            subtype.isNotBlank() && !baseName.contains(subtype, ignoreCase = true) -> subtype
             else -> ""
         }
         val tagParts = buildList {

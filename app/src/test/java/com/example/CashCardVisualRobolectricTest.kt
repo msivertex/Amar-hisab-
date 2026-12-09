@@ -52,8 +52,18 @@ class CashCardVisualRobolectricTest {
         }
 
         composeRule.onNodeWithTag("cash_wallet_visual_card_101").assertIsDisplayed()
-        composeRule.onNodeWithTag("cash_banknote_coin_graphic_101").assertIsDisplayed()
+        composeRule.onNodeWithTag("cash_wallet_emblem_101").assertIsDisplayed()
         composeRule.onNodeWithText("KWD").assertIsDisplayed()
+        composeRule.onNodeWithText("নগদ নোট ও কয়েন").assertIsDisplayed()
+        // Middle "নগদ" pill badge must be removed for a clean layout
+        assertEquals(
+            0,
+            composeRule.onAllNodesWithTag("cash_banknote_coin_graphic_101").fetchSemanticsNodes().size
+        )
+        assertEquals(
+            0,
+            composeRule.onAllNodesWithText(StringsProvider.bangla.dashboard.cardTypeCash).fetchSemanticsNodes().size
+        )
         // Must NOT have plastic bank-card elements (no contactless icon, no •••• digits)
         assertEquals(
             0,

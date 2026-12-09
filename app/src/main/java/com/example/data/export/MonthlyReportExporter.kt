@@ -75,7 +75,9 @@ data class MonthlyReportPayload(
     val marketSnapshot: MarketSnapshot = MarketSnapshot.defaultReference(),
     val periodType: ReportPeriodType = ReportPeriodType.MONTHLY,
     val verificationId: String = "",
-    val qrPayload: String = ""
+    val qrPayload: String = "",
+    val prefs: com.example.data.local.UserPrefs = com.example.data.local.UserPrefs(),
+    val loans: List<com.example.data.local.LoanEntity> = emptyList()
 )
 
 data class ExportSharePayload(
@@ -258,18 +260,13 @@ object MonthlyReportExporter {
             null
         }
 
-        val breakdown = monthTx
-            .filter { it.type == TransactionType.EXPENSE }
-            .groupBy { it.category }
-            .map { (cat, list) ->
-                val sum = list.sumOf { toMainCurrency(it) }
-                CategorySpend(
-                    category = cat,
-                    amount = sum,
-                    share = if (totalExpense > 0.0) (sum / totalExpense).toFloat() else 0f
-                )
-            }
-            .sortedByDescending { it.amount }
+        val breakdown = com.example.data.model.LoanCategoryCodec.aggregateCategorySpend(
+            transactions = monthTx.filter { it.type == TransactionType.EXPENSE },
+            prefs = state.prefs,
+            loans = state.loans,
+            totalBase = totalExpense,
+            amountSelector = { toMainCurrency(it) }
+        )
 
         val accountNames = state.accounts.associate { acc ->
             acc.id to AccountNameResolver.resolveAccountName(acc, lang)
@@ -308,7 +305,9 @@ object MonthlyReportExporter {
             perCurrencyTotals = perCurrencyTotals,
             marketSnapshot = marketSnapshot,
             periodType = periodType,
-            verificationId = verificationId
+            verificationId = verificationId,
+            prefs = state.prefs,
+            loans = state.loans
         )
 
         return draftPayload.copy(qrPayload = buildQrPayload(draftPayload))
@@ -346,7 +345,8 @@ object MonthlyReportExporter {
     fun buildTransactionVoucherQrPayload(
         tx: TransactionEntity,
         walletLabel: String,
-        language: AppLanguage
+        language: AppLanguage,
+        resolvedCategoryLabel: String? = null
     ): String {
         val copy = ReportLocalizedStrings.forLanguage(language)
         val locale = Locale.forLanguageTag(language.localeTag)
@@ -354,7 +354,11 @@ object MonthlyReportExporter {
         val formattedDate = if (language.isBangla) BdtFormatter.toBanglaDigits(dateStr) else dateStr
         val amountStr = BdtFormatter.formatCurrency(tx.amount, tx.currencyCode, language)
         val verifyId = "AH-TX-${tx.id}-${abs((tx.timestamp xor tx.amount.toBits()).toInt()) % 100_000}"
-        val catName = if (language.isBangla) tx.category.bn else tx.category.en
+        val catName = resolvedCategoryLabel?.takeIf { it.isNotBlank() }
+            ?: com.example.data.model.LoanCategoryCodec.resolveDisplayCategory(
+                tx = tx,
+                language = language
+            ).combinedLabel
         return buildString {
             appendLine("${copy.brandTitle} • ${copy.voucherQrTitle}")
             appendLine("${copy.colTitleCategory}: ${tx.title} ($catName)")
@@ -416,10 +420,12 @@ object MonthlyReportExporter {
             sb.appendLine("Category_Breakdown,None,0.00,0.0")
         } else {
             payload.categoryBreakdown.forEach { item ->
+                val bnLabel = item.label(AppLanguage.BN)
+                val enLabel = item.label(AppLanguage.EN)
                 val catLabel = if (payload.language.isBangla) {
-                    "${item.category.bn} (${item.category.en})"
+                    if (enLabel.equals(bnLabel, ignoreCase = true)) bnLabel else "$bnLabel ($enLabel)"
                 } else {
-                    item.category.en
+                    enLabel
                 }
                 val sharePct = String.format(Locale.US, "%.1f", item.share * 100f)
                 sb.appendLine(
@@ -455,16 +461,23 @@ object MonthlyReportExporter {
                 toWalletName = ""
                 displayTitle = tx.title
                 conversionDetails = ""
-                cleanNote = tx.note
+                cleanNote = com.example.data.model.LoanCategoryCodec.stripAllMetadataTags(tx.note)
             }
-            val catName = if (payload.language.isBangla) tx.category.bn else tx.category.en
+            val resolvedCat = com.example.data.model.LoanCategoryCodec.resolveDisplayCategory(
+                tx = tx,
+                prefs = payload.prefs,
+                language = payload.language,
+                loans = payload.loans
+            )
+            val catName = resolvedCat.categoryLabel
+            val csvSubcat = resolvedCat.subcategoryLabel
             sb.appendLine(
                 listOf(
                     csvEscape(dateStr),
                     csvEscape(displayTitle),
                     tx.type.name,
                     csvEscape(catName),
-                    csvEscape(tx.subcategory),
+                    csvEscape(csvSubcat),
                     csvEscape(walletName),
                     csvEscape(toWalletName),
                     txCurCode,
@@ -765,7 +778,7 @@ object MonthlyReportExporter {
                     if (y > PAGE_HEIGHT - 84f) {
                         y = startNextPage()
                     }
-                    val catLabel = if (isBn) catSpend.category.bn else catSpend.category.en
+                    val catLabel = catSpend.label(lang)
                     val pctInt = (catSpend.share * 100f).toInt()
                     val amountLabel = "${BdtFormatter.formatCurrency(catSpend.amount, payload.mainCurrencyCode, lang)}  ($pctInt%)"
 
@@ -829,7 +842,13 @@ object MonthlyReportExporter {
                 payload.transactions.forEachIndexed { idx, tx ->
                     val rawRowDate = rowDateFmt.format(Date(tx.timestamp))
                     val dateText = if (isBn) BdtFormatter.toBanglaDigits(rawRowDate) else rawRowDate
-                    val catText = if (isBn) tx.category.bn else tx.category.en
+                    val resolvedPdfCat = com.example.data.model.LoanCategoryCodec.resolveDisplayCategory(
+                        tx = tx,
+                        prefs = payload.prefs,
+                        language = payload.language,
+                        loans = payload.loans
+                    )
+                    val catText = resolvedPdfCat.combinedLabel
                     val isTransfer = tx.type == TransactionType.TRANSFER
                     val parsedTransfer = if (isTransfer) {
                         TransferNoteCodec.parse(tx, tx.toAccountId?.let { accountsById[it] }, payload.marketSnapshot)
@@ -948,7 +967,7 @@ object MonthlyReportExporter {
             } else {
                 payload.categoryBreakdown.take(10).forEach { item ->
                     val pct = (item.share * 100f).toInt()
-                    add("  - ${toPdfAscii(item.category.en)}: $mainCurLabel ${formatNumeric(item.amount)} ($pct%)")
+                    add("  - ${toPdfAscii(item.label(AppLanguage.EN))}: $mainCurLabel ${formatNumeric(item.amount)} ($pct%)")
                 }
             }
             add("----------------------------------------------------------------------")

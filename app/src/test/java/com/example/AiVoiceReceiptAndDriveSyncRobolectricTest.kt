@@ -1374,8 +1374,13 @@ class AiVoiceReceiptAndDriveSyncRobolectricTest {
             .performScrollTo()
             .assertIsDisplayed()
 
-        // 2. Switch to Kuwait via synchronized country chip -> dynamic heading updates & Kuwait major banks (ABK) appear
-        composeRule.onNodeWithTag("wizard_country_KW")
+        // 2. Switch to Kuwait via arrow-tab country selector -> dynamic heading updates & Kuwait major banks (ABK) appear
+        composeRule.onNodeWithTag("wizard_selected_country_card")
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("app_country_picker_search").performTextReplacement("Kuwait")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("app_country_option_KW")
             .performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("wizard_bank_section_heading")
@@ -1383,7 +1388,7 @@ class AiVoiceReceiptAndDriveSyncRobolectricTest {
             .assertIsDisplayed()
         composeRule.onNodeWithTag("wizard_bank_kw_abk").assertExists()
 
-        // 3. Choose Manual / Custom Bank -> enter unlisted private bank name + choose custom Card Color + balance -> save
+        // 3. Choose Manual / Custom Bank -> enter unlisted private bank name + choose custom Card Color via sheet + balance -> save
         composeRule.onNodeWithTag("wizard_bank_custom")
             .performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitForIdle()
@@ -1391,8 +1396,13 @@ class AiVoiceReceiptAndDriveSyncRobolectricTest {
             .performScrollTo()
             .assertIsDisplayed()
             .performTextReplacement("Al-Noor Private Bank")
+        composeRule.onNodeWithTag("wizard_card_color_selector_card")
+            .performScrollTo()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("wizard_card_color_3")
             .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("wizard_balance_input")
             .performScrollTo()
             .performTextReplacement("250.500")
@@ -1725,15 +1735,18 @@ class AiVoiceReceiptAndDriveSyncRobolectricTest {
         val incomeCategories = com.example.data.model.BuiltInCategoriesCatalog.defaultsFor(TransactionType.INCOME)
         val expenseCategories = com.example.data.model.BuiltInCategoriesCatalog.defaultsFor(TransactionType.EXPENSE)
 
-        // 1. Verify all 5 Income Categories
+        // 1. Verify all 8 Income Categories
         val expectedIncomeBn = listOf(
             "বেতন ও ভাতা",
             "বোনাস ও ইনসেনটিভ",
+            "ব্যবসায়িক লাভ / বিনিয়োগ রিটার্ন",
             "ব্যবসা ও সাইড ইনকাম",
             "রিফান্ড ও ক্যাশব্যাক",
+            "ধার গ্রহণ",
+            "পাওনা ফেরত",
             "অন্যান্য আয়"
         )
-        assertEquals(5, incomeCategories.size)
+        assertEquals(8, incomeCategories.size)
         expectedIncomeBn.forEach { expected ->
             assertTrue(
                 "Income catalog must include '$expected'",
@@ -1741,7 +1754,7 @@ class AiVoiceReceiptAndDriveSyncRobolectricTest {
             )
         }
 
-        // 2. Verify all 12 Expense Categories
+        // 2. Verify all 14 Expense Categories
         val expectedExpenseBn = listOf(
             "খাবার ও ডাইনিং",
             "বাজার ও গ্রোসারি",
@@ -1754,9 +1767,11 @@ class AiVoiceReceiptAndDriveSyncRobolectricTest {
             "সাবস্ক্রিপশন ও ডিজিটাল সেবা",
             "ভ্রমণ ও ছুটি",
             "দান ও উপহার",
+            "ধার প্রদান",
+            "ধার শোধ",
             "অন্যান্য খরচ"
         )
-        assertEquals(12, expenseCategories.size)
+        assertEquals(14, expenseCategories.size)
         expectedExpenseBn.forEach { expected ->
             assertTrue(
                 "Expense catalog must include '$expected'",

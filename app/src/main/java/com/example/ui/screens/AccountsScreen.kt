@@ -512,10 +512,11 @@ fun AccountsScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val resolvedProvider = AccountNameResolver.resolveBankOrProvider(account, language)
                     Text(
                         text = buildString {
-                            if (account.bankOrProvider.isNotBlank()) {
-                                append(account.bankOrProvider)
+                            if (resolvedProvider.isNotBlank()) {
+                                append(resolvedProvider)
                                 append(" • ")
                             }
                             append(BdtFormatter.formatBalance(account.balance, account.currencyCode, language))

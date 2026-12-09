@@ -599,7 +599,7 @@ class ReceiptReferenceAndTimestampRobolectricTest {
         // Retail/Dining badge is displayed and bank-transfer-only fields are NOT forced onto the form
         composeRule.onNodeWithTag("receipt_detected_doc_kind_badge")
             .performScrollTo()
-            .assertTextContains("রেস্টুরেন্ট / কেনাকাটা রসিদ", substring = true)
+            .assertTextContains("কেনাকাটা / ডাইনিং বিল", substring = true)
         composeRule.onNodeWithTag("receipt_destination_input").assertDoesNotExist()
         composeRule.onNodeWithTag("receipt_source_account_input").assertDoesNotExist()
 
@@ -689,7 +689,7 @@ class ReceiptReferenceAndTimestampRobolectricTest {
 
         composeRule.onNodeWithTag("receipt_detected_doc_kind_badge")
             .performScrollTo()
-            .assertTextContains("Sale / Income Invoice", substring = true)
+            .assertTextContains("Sale / Income Voucher", substring = true)
         composeRule.onNodeWithTag("receipt_destination_input").assertDoesNotExist()
         composeRule.onNodeWithTag("receipt_merchant_input")
             .performScrollTo()

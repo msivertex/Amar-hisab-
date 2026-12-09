@@ -54,7 +54,8 @@ class FinanceRepository(val db: AppDatabase) {
         subcategory: String = "",
         accountId: Long,
         note: String = "",
-        timestamp: Long = System.currentTimeMillis()
+        timestamp: Long = System.currentTimeMillis(),
+        managedCategoryId: String? = null
     ): Boolean {
         if (amount <= 0.0 || !amount.isFinite()) return false
         return db.withTransaction {
@@ -64,6 +65,20 @@ class FinanceRepository(val db: AppDatabase) {
             ) {
                 return@withTransaction false
             }
+            val resolvedLoanKind = com.example.data.model.LoanCategoryCodec.resolveKind(
+                type = type,
+                title = title,
+                subcategory = subcategory,
+                note = note,
+                managedCategoryId = managedCategoryId
+            )
+            val persistedNote = when {
+                resolvedLoanKind != null ->
+                    com.example.data.model.LoanCategoryCodec.encode(note, resolvedLoanKind.categoryId)
+                !managedCategoryId.isNullOrBlank() ->
+                    com.example.data.model.LoanCategoryCodec.encodeCategoryTag(note, managedCategoryId)
+                else -> note.trim()
+            }
             transactionDao.insertTransaction(
                 TransactionEntity(
                     title = title.trim(),
@@ -72,7 +87,7 @@ class FinanceRepository(val db: AppDatabase) {
                     category = category,
                     subcategory = subcategory.trim(),
                     accountId = accountId,
-                    note = note.trim(),
+                    note = persistedNote,
                     timestamp = timestamp,
                     currencyCode = account.currencyCode
                 )
@@ -89,6 +104,24 @@ class FinanceRepository(val db: AppDatabase) {
                 else -> AccountBalanceGuard.clampNonNegative(account.balance)
             }
             accountDao.updateAccount(account.copy(balance = updatedBalance))
+
+            // Automatically create an open "পাওনা" (Receivable) on Give Loan ("ধার প্রদান")
+            // or open "দেনা" (Payable) on Take Loan ("ধার গ্রহণ").
+            // Never auto-delete or auto-settle on Loan Received ("পাওনা ফেরত") or Loan Repaid ("ধার শোধ").
+            if (resolvedLoanKind != null && resolvedLoanKind.createsOpenLoanRecord) {
+                val autoLoan = com.example.data.model.LoanCategoryCodec.buildAutoLoanEntity(
+                    kind = resolvedLoanKind,
+                    title = title,
+                    amount = amount,
+                    subcategory = subcategory,
+                    note = persistedNote,
+                    account = account,
+                    timestamp = timestamp
+                )
+                if (autoLoan != null) {
+                    loanDao.insertLoan(autoLoan)
+                }
+            }
             true
         }
     }
@@ -217,7 +250,8 @@ class FinanceRepository(val db: AppDatabase) {
         subcategory: String = "",
         accountId: Long,
         note: String = "",
-        timestamp: Long = System.currentTimeMillis()
+        timestamp: Long = System.currentTimeMillis(),
+        managedCategoryId: String? = null
     ): Boolean {
         if (amount <= 0.0 || !amount.isFinite() || type == TransactionType.TRANSFER) return false
         return db.withTransaction {
@@ -280,6 +314,21 @@ class FinanceRepository(val db: AppDatabase) {
             }
             workingAccounts[targetAcc.id] = targetAcc.copy(balance = updatedBalance)
 
+            val resolvedLoanKind = com.example.data.model.LoanCategoryCodec.resolveKind(
+                type = type,
+                title = title,
+                subcategory = subcategory,
+                note = note,
+                managedCategoryId = managedCategoryId
+            )
+            val persistedNote = when {
+                resolvedLoanKind != null ->
+                    com.example.data.model.LoanCategoryCodec.encode(note, resolvedLoanKind.categoryId)
+                !managedCategoryId.isNullOrBlank() ->
+                    com.example.data.model.LoanCategoryCodec.encodeCategoryTag(note, managedCategoryId)
+                else -> note.trim()
+            }
+
             // 3. Commit updated accounts and transaction row atomically
             workingAccounts.values.forEach { accountDao.updateAccount(it) }
             transactionDao.updateTransaction(
@@ -291,7 +340,7 @@ class FinanceRepository(val db: AppDatabase) {
                     subcategory = subcategory.trim(),
                     accountId = accountId,
                     toAccountId = null,
-                    note = note.trim(),
+                    note = persistedNote,
                     timestamp = timestamp,
                     currencyCode = targetAcc.currencyCode
                 )
@@ -599,6 +648,24 @@ class FinanceRepository(val db: AppDatabase) {
         } else {
             com.example.data.model.CategoryBudgetKeyCodec.encode(category, currencyCode)
         }
+        categoryBudgetDao.upsertCategoryBudget(
+            CategoryBudgetEntity(
+                categoryName = key,
+                limitAmount = limitAmount.coerceAtLeast(0.0)
+            )
+        )
+    }
+
+    suspend fun upsertManagedCategoryBudget(
+        managedCategory: com.example.data.model.ManagedCategoryItem,
+        limitAmount: Double,
+        currencyCode: String
+    ) {
+        if (!limitAmount.isFinite() || limitAmount < 0.0) return
+        val key = com.example.data.model.CategoryBudgetKeyCodec.encodeManaged(
+            managedCategoryId = managedCategory.id,
+            currencyCode = currencyCode
+        )
         categoryBudgetDao.upsertCategoryBudget(
             CategoryBudgetEntity(
                 categoryName = key,
