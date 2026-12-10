@@ -20,7 +20,7 @@ object CalculatorEngine {
 
         return try {
             val tokens = tokenize(clean) ?: return null
-            val result = parseExpression(tokens)
+            val result = parseExpression(tokens) ?: return null
             if (result.isNaN() || result.isInfinite()) null else result
         } catch (_: Exception) {
             null
@@ -35,7 +35,7 @@ object CalculatorEngine {
         if (clean.isEmpty() || !clean.contains("/")) return false
         val tokens = tokenize(clean) ?: return false
         return try {
-            val res = parseExpression(tokens)
+            val res = parseExpression(tokens) ?: return false
             res.isNaN() || res.isInfinite()
         } catch (_: Exception) {
             false
@@ -64,14 +64,16 @@ object CalculatorEngine {
         if (expression.isBlank()) return false
         for (i in expression.indices) {
             val c = expression[i]
-            if (c == '%' || c == '+' || c == '×' || c == '÷' || c == '*' || c == '/') return true
+            if (c == '%' || c == '+' || c == '×' || c == '÷' || c == '*' || c == '/' || c == '(' || c == ')') {
+                return true
+            }
             if (c == '-' && i > 0) return true
         }
         return false
     }
 
     /**
-     * Formats an expression cleanly for display above the main amount (e.g., "250 + 75 × 2").
+     * Formats an expression cleanly for display above the main amount (e.g., "(250 + 75) × 2").
      */
     fun formatExpressionDisplay(expression: String): String {
         if (expression.isBlank()) return ""
@@ -82,7 +84,8 @@ object CalculatorEngine {
         val sb = StringBuilder(normalized.length + 8)
         for (i in normalized.indices) {
             val ch = normalized[i]
-            val isBinaryMinus = ch == '-' && i > 0 && normalized[i - 1] !in displayOperators
+            val prev = if (i > 0) normalized[i - 1] else null
+            val isBinaryMinus = ch == '-' && prev != null && prev !in displayOperators && prev != '('
             when {
                 ch == '+' || ch == '×' || ch == '÷' || isBinaryMinus -> {
                     if (sb.isNotEmpty() && sb.last() != ' ') sb.append(' ')
@@ -97,7 +100,7 @@ object CalculatorEngine {
 
     /**
      * Handles smart financial keypad input with duplicate-decimal guards,
-     * currency decimal-place limits, operator replacement, and % formatting.
+     * currency decimal-place limits, smart parentheses "()", operator replacement, and % formatting.
      */
     fun applyKeypadInput(
         currentExpression: String,
@@ -113,6 +116,27 @@ object CalculatorEngine {
                 val res = evaluate(currentExpression) ?: return currentExpression
                 formatResult(res, decimalsAllowed)
             }
+            "()" -> {
+                val openDepth = currentExpression.count { it == '(' } - currentExpression.count { it == ')' }
+                if (currentExpression.isEmpty()) {
+                    return "("
+                }
+                val trimmed = if (currentExpression.endsWith('.')) currentExpression.trimEnd('.') else currentExpression
+                if (trimmed.isEmpty()) return "("
+                val last = trimmed.last()
+                when {
+                    last in displayOperators || last == '(' -> {
+                        if (trimmed.length < maxLength) "$trimmed(" else trimmed
+                    }
+                    openDepth > 0 && (last.isDigit() || last == '%' || last == ')') -> {
+                        if (trimmed.length < maxLength) "$trimmed)" else trimmed
+                    }
+                    last.isDigit() || last == '%' || last == ')' -> {
+                        if (trimmed.length + 2 <= maxLength) "$trimmed×(" else trimmed
+                    }
+                    else -> trimmed
+                }
+            }
             "+", "-", "×", "÷" -> {
                 if (currentExpression.isEmpty()) {
                     ""
@@ -120,19 +144,29 @@ object CalculatorEngine {
                     val trimmed = currentExpression.trimEnd('.')
                     if (trimmed.isEmpty()) return ""
                     val last = trimmed.last()
-                    if (last in displayOperators) {
-                        trimmed.dropLast(1) + key
-                    } else if (trimmed.length < maxLength) {
-                        trimmed + key
-                    } else {
-                        trimmed
+                    when {
+                        last == '(' -> {
+                            // Allow unary minus right after '(' (e.g., "(-5+10)")
+                            if (key == "-" && trimmed.length < maxLength) "$trimmed-" else trimmed
+                        }
+                        last == '-' && trimmed.length >= 2 && trimmed[trimmed.lastIndex - 1] == '(' -> {
+                            // Keep unary minus right after '(' from being replaced with '+', '×', or '÷'
+                            trimmed
+                        }
+                        last in displayOperators -> {
+                            trimmed.dropLast(1) + key
+                        }
+                        trimmed.length < maxLength -> {
+                            trimmed + key
+                        }
+                        else -> trimmed
                     }
                 }
             }
             "%" -> {
                 if (currentExpression.isEmpty()) return ""
                 val last = currentExpression.last()
-                if (last.isDigit() && currentExpression.length < maxLength) {
+                if ((last.isDigit() || last == ')') && currentExpression.length < maxLength) {
                     "$currentExpression%"
                 } else {
                     currentExpression
@@ -141,6 +175,9 @@ object CalculatorEngine {
             "." -> {
                 if (decimalsAllowed == 0) return currentExpression
                 if (currentExpression.endsWith("%")) return currentExpression
+                if (currentExpression.endsWith(")")) {
+                    return if (currentExpression.length + 3 <= maxLength) "$currentExpression×0." else currentExpression
+                }
                 val lastSegment = currentNumberSegment(currentExpression)
                 if (lastSegment.contains(".")) {
                     currentExpression
@@ -161,8 +198,8 @@ object CalculatorEngine {
                 if (key.length != 1 || !key[0].isDigit()) return currentExpression
                 val digit = key[0]
                 if (currentExpression.length >= maxLength) return currentExpression
-                // If user types a digit immediately after '%', insert multiplication cleanly
-                val base = if (currentExpression.endsWith("%")) {
+                // If user types a digit immediately after '%' or ')', insert multiplication cleanly
+                val base = if (currentExpression.endsWith("%") || currentExpression.endsWith(")")) {
                     if (currentExpression.length + 2 > maxLength) return currentExpression
                     "$currentExpression×"
                 } else {
@@ -184,8 +221,8 @@ object CalculatorEngine {
     }
 
     private fun currentNumberSegment(expression: String): String {
-        val lastOpIndex = expression.indexOfLast { it in displayOperators }
-        return if (lastOpIndex == -1) expression else expression.substring(lastOpIndex + 1)
+        val lastBoundaryIndex = expression.indexOfLast { it in displayOperators || it == '(' || it == ')' }
+        return if (lastBoundaryIndex == -1) expression else expression.substring(lastBoundaryIndex + 1)
     }
 
     private fun tokenize(input: String): List<String>? {
@@ -195,6 +232,9 @@ object CalculatorEngine {
             val c = input[i]
             when {
                 c.isDigit() || c == '.' -> {
+                    if (tokens.isNotEmpty() && (tokens.last() == ")" || tokens.last().endsWith("%"))) {
+                        tokens.add("*")
+                    }
                     val sb = StringBuilder()
                     var dotSeen = false
                     while (i < input.length && (input[i].isDigit() || input[i] == '.')) {
@@ -213,9 +253,37 @@ object CalculatorEngine {
                     tokens.add(sb.toString())
                     continue
                 }
+                c == '(' -> {
+                    // Implicit multiplication if '(' follows a number, '%', or ')'
+                    if (tokens.isNotEmpty()) {
+                        val prev = tokens.last()
+                        if (prev == ")" || prev == "%" || (prev !in binaryOperators && prev != "(")) {
+                            tokens.add("*")
+                        }
+                    }
+                    tokens.add("(")
+                }
+                c == ')' -> {
+                    tokens.add(")")
+                }
+                c == '%' -> {
+                    // Standalone '%' directly after ')'
+                    if (tokens.isNotEmpty() && tokens.last() == ")") {
+                        tokens.add("%")
+                    } else {
+                        return null
+                    }
+                }
                 c == '+' || c == '-' || c == '*' || c == '/' -> {
-                    // Handle leading unary minus
-                    if (c == '-' && (tokens.isEmpty() || tokens.last() in binaryOperators)) {
+                    // Handle leading unary minus or unary minus right after '('
+                    val isUnaryContext = tokens.isEmpty() || tokens.last() in binaryOperators || tokens.last() == "("
+                    if (c == '-' && isUnaryContext) {
+                        if (i + 1 < input.length && input[i + 1] == '(') {
+                            tokens.add("-1")
+                            tokens.add("*")
+                            i++
+                            continue
+                        }
                         val sb = StringBuilder("-")
                         var dotSeen = false
                         i++
@@ -227,7 +295,11 @@ object CalculatorEngine {
                             sb.append(input[i])
                             i++
                         }
-                        if (sb.length == 1 || sb.toString() == "-.") return null
+                        if (sb.length == 1 || sb.toString() == "-.") {
+                            // Trailing unary minus while still typing inside '(' e.g. "(-"
+                            if (i == input.length) return tokens
+                            return null
+                        }
                         if (i < input.length && input[i] == '%') {
                             sb.append('%')
                             i++
@@ -244,15 +316,52 @@ object CalculatorEngine {
         return tokens
     }
 
-    private fun parseExpression(tokens: List<String>): Double {
-        if (tokens.isEmpty()) return 0.0
-        // Trim trailing operator cleanly during live entry or premature '='
-        val effective = if (tokens.last() in binaryOperators) {
-            tokens.dropLast(1)
-        } else {
-            tokens
+    private fun parseExpression(tokens: List<String>): Double? {
+        if (tokens.isEmpty()) return null
+        val working = tokens.toMutableList()
+
+        // Strip trailing incomplete open parentheses / binary operators during live typing
+        while (working.isNotEmpty() && (working.last() == "(" || working.last() in binaryOperators)) {
+            working.removeAt(working.lastIndex)
         }
-        if (effective.isEmpty()) return 0.0
+        if (working.isEmpty()) return null
+
+        // Auto-close any unclosed '(' so live preview stays smooth while user types inside parentheses
+        var openBalance = working.count { it == "(" } - working.count { it == ")" }
+        if (openBalance < 0) return null
+        while (openBalance > 0) {
+            working.add(")")
+            openBalance--
+        }
+
+        // Iteratively resolve innermost parenthesized sub-expressions
+        while (working.contains("(")) {
+            val openIdx = working.lastIndexOf("(")
+            val closeIdx = (openIdx + 1 until working.size).firstOrNull { working[it] == ")" } ?: return null
+            val innerSlice = working.subList(openIdx + 1, closeIdx).toList()
+            val innerVal = evaluateFlatTokens(innerSlice) ?: return null
+            if (innerVal.isNaN() || innerVal.isInfinite()) return Double.NaN
+
+            val hasTrailingPercent = closeIdx + 1 < working.size && working[closeIdx + 1] == "%"
+            val replacementToken = if (hasTrailingPercent) "${innerVal}%" else innerVal.toString()
+            val removeEnd = if (hasTrailingPercent) closeIdx + 1 else closeIdx
+            for (k in removeEnd downTo openIdx) {
+                working.removeAt(k)
+            }
+            working.add(openIdx, replacementToken)
+        }
+
+        if (working.contains(")")) return null
+        return evaluateFlatTokens(working)
+    }
+
+    private fun evaluateFlatTokens(tokens: List<String>): Double? {
+        if (tokens.isEmpty()) return null
+        val effective = tokens.toMutableList()
+        while (effective.isNotEmpty() && effective.last() in binaryOperators) {
+            effective.removeAt(effective.lastIndex)
+        }
+        if (effective.isEmpty()) return null
 
         // Pass 1: * and / (higher precedence). Preserve % on standalone additive terms for Pass 2.
         val pass1 = mutableListOf<String>()

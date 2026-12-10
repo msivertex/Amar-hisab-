@@ -90,8 +90,10 @@ import com.example.localization.AppLanguage
 import com.example.localization.AppStrings
 import com.example.localization.BdtFormatter
 import com.example.ui.components.CrystalCard
+import com.example.ui.components.CurrencyStyledText
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalCrystalColors
+import com.example.ui.theme.NumericDisplayFontFamily
 import com.example.ui.theme.SkyCyanPrimary
 import com.example.ui.theme.ThemeContrastEngine
 import com.example.ui.viewmodel.MainUiState
@@ -491,30 +493,47 @@ fun PlanScreen(
                                             size = 20.dp
                                         )
                                     }
-                                    Column {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
                                         Text(
                                             text = cat.label(lang),
                                             style = MaterialTheme.typography.titleSmall,
-                                            maxLines = 1,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        Text(
+                                        CurrencyStyledText(
                                             text = if (limit > 0.0) {
                                                 "${BdtFormatter.formatCurrency(spent, selectedBudgetCurrency, lang)} / ${BdtFormatter.formatCurrency(limit, selectedBudgetCurrency, lang)}"
                                             } else {
                                                 "${strings.spentLabel}: ${BdtFormatter.formatCurrency(spent, selectedBudgetCurrency, lang)}"
                                             },
-                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                                            language = lang,
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontFamily = NumericDisplayFontFamily,
+                                                fontFeatureSettings = "tnum"
+                                            ),
                                             color = crystal.mutedText,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.testTag("plan_category_budget_amount_$tagKey")
                                         )
                                     }
                                 }
+                                Spacer(modifier = Modifier.width(6.dp))
                                 TextButton(
                                     onClick = triggerCategoryBudgetAction,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                                     modifier = Modifier.testTag("plan_category_set_limit_$tagKey")
                                 ) {
-                                    Text(strings.setCategoryBudget)
+                                    Text(
+                                        text = strings.setCategoryBudget,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                 }
                             }
                             if (limit > 0.0) {
@@ -658,8 +677,9 @@ fun PlanScreen(
                                                 accentColor = MaterialTheme.colorScheme.primary
                                             )
                                         }
-                                        Text(
+                                        CurrencyStyledText(
                                             text = "${BdtFormatter.formatCurrency(goal.savedAmount, goalCurCode, lang)} / ${BdtFormatter.formatCurrency(goal.targetAmount, goalCurCode, lang)} (${BdtFormatter.formatPercent(pct, lang)})",
+                                            language = lang,
                                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
                                             color = crystal.mutedText,
                                             modifier = Modifier.testTag("plan_goal_progress_${goal.id}")

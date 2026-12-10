@@ -516,16 +516,18 @@ fun InvestmentBusinessVisualCard(
                             },
                             maxLines = 1
                         )
-                        Text(
+                        CurrencyStyledText(
                             text = (if (earnedProfit > 0.0) "+" else "") +
                                 BdtFormatter.formatBalance(earnedProfit, account.currencyCode, language),
+                            language = language,
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontFamily = JetBrainsMonoFamily,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 11.5.sp
                             ),
                             color = if (earnedProfit > 0.0) profitEmerald else Color.White.copy(alpha = 0.90f),
-                            maxLines = 1
+                            maxLines = 1,
+                            enforceLtrPairOrder = true
                         )
                     }
                 }
@@ -711,16 +713,18 @@ fun InvestmentBusinessCompactCard(
                             color = if (earnedProfit > 0.0) profitEmerald else Color.White.copy(alpha = 0.72f),
                             maxLines = 1
                         )
-                        Text(
+                        CurrencyStyledText(
                             text = (if (earnedProfit > 0.0) "+" else "") +
                                 BdtFormatter.formatBalance(earnedProfit, account.currencyCode, language),
+                            language = language,
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontFamily = JetBrainsMonoFamily,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 10.5.sp
                             ),
                             color = if (earnedProfit > 0.0) profitEmerald else Color.White.copy(alpha = 0.90f),
-                            maxLines = 1
+                            maxLines = 1,
+                            enforceLtrPairOrder = true
                         )
                     }
                 }

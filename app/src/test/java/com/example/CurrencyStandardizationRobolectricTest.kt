@@ -354,4 +354,124 @@ class CurrencyStandardizationRobolectricTest {
         verifyStackedPair("insights_trend_peak_primary", "insights_trend_peak_secondary", "BDT ")
         verifyStackedPair("insights_donut_primary_amount", "insights_donut_secondary_amount", "BDT ")
     }
+
+    @Test
+    fun currencyCodeVsAmountTypographyScalingKeepsEnglishBaselineAndStepsUpNonEnglishDigits() {
+        val baseSp = 16f
+
+        // 1. English ("en") stays at exact 1.0x baseline for both ISO currency code and numeric digits
+        assertEquals(1.0f, com.example.ui.components.CurrencyAmountTypography.numericScaleFor(AppLanguage.EN), 0.0001f)
+        val enPair = com.example.ui.components.CurrencyAmountTypography.buildCurrencyPairAnnotatedString(
+            prefix = "",
+            currencyCode = "BDT",
+            numericPart = "50,000",
+            includeIsoCode = true,
+            codeSp = baseSp,
+            language = AppLanguage.EN
+        )
+        assertEquals("BDT 50,000", enPair.text)
+        val enCodeSpan = enPair.spanStyles.first { enPair.text.substring(it.start, it.end) == "BDT" }
+        val enNumSpan = enPair.spanStyles.first { enPair.text.substring(it.start, it.end) == "50,000" }
+        assertEquals(baseSp, enCodeSpan.item.fontSize.value, 0.01f)
+        assertEquals(baseSp, enNumSpan.item.fontSize.value, 0.01f)
+
+        // 2. Non-English languages (BN, HI, AR, UR) keep currency code at baseline (1.0x)
+        //    and step up numeric amount by +1 level (1.10x..1.15x) with balanced line-height
+        val nonEnglishLangs = listOf(AppLanguage.BN, AppLanguage.HI, AppLanguage.AR, AppLanguage.UR)
+        for (lang in nonEnglishLangs) {
+            val scale = com.example.ui.components.CurrencyAmountTypography.numericScaleFor(lang)
+            assertTrue("Expected non-English scale in 1.10..1.15 for $lang, got $scale", scale in 1.10f..1.15f)
+
+            val formatted = BdtFormatter.formatCurrency(244.0, "KWD", lang)
+            val styled = com.example.ui.components.CurrencyAmountTypography.styleFormattedCurrencyText(
+                rawText = formatted,
+                baseFontSize = androidx.compose.ui.unit.TextUnit(baseSp, androidx.compose.ui.unit.TextUnitType.Sp),
+                language = lang
+            )
+            assertEquals(formatted, styled.text)
+            val codeSpan = styled.spanStyles.first { styled.text.substring(it.start, it.end) == "KWD" }
+            val numPart = formatted.substringAfter("KWD ")
+            val numSpan = styled.spanStyles.first { styled.text.substring(it.start, it.end) == numPart }
+            assertEquals("ISO code must remain baseline for $lang", baseSp, codeSpan.item.fontSize.value, 0.01f)
+            assertEquals("Numeric amount must scale up +1 level for $lang", baseSp * scale, numSpan.item.fontSize.value, 0.01f)
+
+            val balanced = com.example.ui.components.CurrencyAmountTypography.balancedStyle(
+                style = com.example.ui.theme.NumericSummaryPrimaryStyle,
+                language = lang,
+                baseFontSize = androidx.compose.ui.unit.TextUnit(baseSp, androidx.compose.ui.unit.TextUnitType.Sp),
+                enforceLtrPairOrder = true
+            )
+            assertEquals(false, balanced.platformStyle?.paragraphStyle?.includeFontPadding)
+            assertEquals(
+                androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center,
+                balanced.lineHeightStyle?.alignment
+            )
+            assertTrue(
+                "Balanced lineHeight must exceed scaled numeric size for $lang",
+                balanced.lineHeight.value > baseSp * scale
+            )
+            assertEquals(androidx.compose.ui.text.style.TextDirection.Ltr, balanced.textDirection)
+            if (lang.isRtl) {
+                assertEquals(androidx.compose.ui.text.style.TextAlign.Right, balanced.textAlign)
+            } else {
+                assertEquals(androidx.compose.ui.text.style.TextAlign.Left, balanced.textAlign)
+            }
+        }
+
+        // 3. Compound budget string preserves plain text while scaling all embedded amounts in BN
+        val bnBudget = "খরচ: BDT ১২,৫০০ / BDT ৫০,০০০"
+        val styledBudget = com.example.ui.components.CurrencyAmountTypography.styleFormattedCurrencyText(
+            rawText = bnBudget,
+            baseFontSize = androidx.compose.ui.unit.TextUnit(14f, androidx.compose.ui.unit.TextUnitType.Sp),
+            language = AppLanguage.BN
+        )
+        assertEquals(bnBudget, styledBudget.text)
+        val bdtSpans = styledBudget.spanStyles.filter { styledBudget.text.substring(it.start, it.end) == "BDT" }
+        assertEquals(2, bdtSpans.size)
+        bdtSpans.forEach { assertEquals(14f, it.item.fontSize.value, 0.01f) }
+        val scaledNumSpans = styledBudget.spanStyles.filter {
+            val s = styledBudget.text.substring(it.start, it.end)
+            s == "১২,৫০০" || s == "৫০,০০০"
+        }
+        assertEquals(2, scaledNumSpans.size)
+        scaledNumSpans.forEach {
+            assertEquals(14f * com.example.ui.components.CurrencyAmountTypography.NON_ENGLISH_AMOUNT_SCALE, it.item.fontSize.value, 0.01f)
+        }
+    }
+
+    @Test
+    fun currencyAmountTextRendersCleanlyWithoutOverflowInBanglaAndRtlArabic() {
+        composeRule.setContent {
+            AmarHisabTheme(darkTheme = false, isBangla = false, isRtl = true) {
+                androidx.compose.foundation.layout.Column {
+                    com.example.ui.components.CurrencyAmountText(
+                        amount = 50000.0,
+                        currencyCode = "BDT",
+                        language = AppLanguage.BN,
+                        style = com.example.ui.theme.NumericSummaryPrimaryStyle,
+                        isBalance = true,
+                        modifier = androidx.compose.ui.Modifier.testTag("rtl_check_bn")
+                    )
+                    com.example.ui.components.CurrencyAmountText(
+                        amount = 244.0,
+                        currencyCode = "KWD",
+                        language = AppLanguage.AR,
+                        style = com.example.ui.theme.NumericSummaryPrimaryStyle,
+                        isBalance = true,
+                        modifier = androidx.compose.ui.Modifier.testTag("rtl_check_ar")
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        listOf("rtl_check_bn", "rtl_check_ar").forEach { tag ->
+            val node = composeRule.onNodeWithTag(tag)
+            node.assertIsDisplayed()
+            val layouts = mutableListOf<TextLayoutResult>()
+            node.fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+            assertTrue(layouts.isNotEmpty())
+            assertFalse("Expected zero visual overflow for $tag", layouts.first().hasVisualOverflow)
+        }
+    }
 }

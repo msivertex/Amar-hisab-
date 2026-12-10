@@ -9,6 +9,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Calculate
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -57,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -87,6 +90,7 @@ import com.example.data.model.TransferNoteCodec
 import com.example.localization.AppLanguage
 import com.example.localization.AppStrings
 import com.example.localization.BdtFormatter
+import com.example.ui.components.CurrencyStyledText
 import com.example.ui.components.UnifiedCategoryPickerSection
 import com.example.ui.components.WalletSelectionPillGroup
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -640,7 +644,8 @@ fun SmartTransactionModal(
             }
             "=" -> {
                 if (expression.isNotEmpty() && !CalculatorEngine.isDivisionByZero(expression)) {
-                    val formattedExpr = if (CalculatorEngine.hasOperator(expression)) {
+                    val hasOp = CalculatorEngine.hasOperator(expression)
+                    val formattedExpr = if (hasOp) {
                         "${CalculatorEngine.formatExpressionDisplay(expression)} ="
                     } else {
                         ""
@@ -648,6 +653,9 @@ fun SmartTransactionModal(
                     CalculatorEngine.evaluate(expression)?.let { valRes ->
                         expression = CalculatorEngine.formatResult(valRes, currencyMaxDecimals)
                         lastResolvedExpression = formattedExpr
+                        if (!hasOp && valRes > 0.0) {
+                            keypadVisible = false
+                        }
                     }
                 }
             }
@@ -689,8 +697,8 @@ fun SmartTransactionModal(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(horizontal = 18.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
                 text = if (isEditMode) {
@@ -768,7 +776,7 @@ fun SmartTransactionModal(
             }
 
             Surface(
-                color = if (crystal.isDark) Color(0xFF101929) else MaterialTheme.colorScheme.primary.copy(alpha = 0.07f),
+                color = if (crystal.isDark) Color(0xFF101929) else MaterialTheme.colorScheme.primary.copy(alpha = 0.06f),
                 shape = RoundedCornerShape(20.dp),
                 border = BorderStroke(
                     width = 1.dp,
@@ -778,240 +786,331 @@ fun SmartTransactionModal(
                         crystal.glassBorder
                     }
                 ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("calc_amount_card")
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-                    // Concise Header: "পরিমাণ (BDT)" + Currency Flag/Code Badge (no redundant helper sentences)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .pointerInput(keypadVisible) {
+                                detectTapGestures {
+                                    if (!keypadVisible) {
+                                        triggerHaptic()
+                                        keypadVisible = true
+                                    }
+                                }
+                            }
+                            .testTag("calc_amount_card")
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                    ) {
+                        // Concise Header: "পরিমাণ (BDT)" + Currency Flag/Code Badge + Collapse Chevron ("⌄")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Calculate,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = amountHeaderTitle,
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = crystal.mutedText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("calc_amount_header_title")
+                                )
+                            }
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primary.copy(
+                                        alpha = if (crystal.isDark) 0.18f else 0.12f
+                                    ),
+                                    border = BorderStroke(
+                                        width = 0.8.dp,
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
+                                    ),
+                                    modifier = Modifier.testTag("calc_currency_badge")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Text(
+                                            text = activeCurrency.flag,
+                                            fontSize = 13.sp
+                                        )
+                                        Text(
+                                            text = activeCurrency.code,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = JetBrainsMonoFamily,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+
+                                if (keypadVisible) {
+                                    Surface(
+                                        onClick = {
+                                            triggerHaptic()
+                                            keypadVisible = false
+                                        },
+                                        shape = CircleShape,
+                                        color = if (crystal.isDark) {
+                                            Color(0xFF1B273C)
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceContainerHigh
+                                        },
+                                        border = BorderStroke(
+                                            width = 0.9.dp,
+                                            color = if (crystal.isDark) {
+                                                crystal.glassBorder
+                                            } else {
+                                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
+                                            }
+                                        ),
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .testTag("calc_keypad_collapse_button")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Filled.KeyboardArrowDown,
+                                                contentDescription = strings.hideKeypadBtn,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        // Live Calculation Expression Preview Line directly above the main amount
+                        if (liveExpressionLine.isNotEmpty() || isDivisionByZero) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (isDivisionByZero) {
+                                    Text(
+                                        text = if (language == AppLanguage.BN) {
+                                            "০ দিয়ে ভাগ করা যাবে না"
+                                        } else {
+                                            "Cannot divide by 0"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = crystal.liabilityRed,
+                                        modifier = Modifier.testTag("calc_div_zero_error")
+                                    )
+                                } else {
+                                    Spacer(modifier = Modifier.size(1.dp))
+                                }
+                                if (liveExpressionLine.isNotEmpty()) {
+                                    Text(
+                                        text = liveExpressionLine,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontFamily = JetBrainsMonoFamily,
+                                            fontWeight = FontWeight.Medium,
+                                            letterSpacing = 0.4.sp
+                                        ),
+                                        color = if (CalculatorEngine.hasOperator(expression)) {
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.92f)
+                                        } else {
+                                            crystal.mutedText
+                                        },
+                                        textAlign = TextAlign.End,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f, fill = false)
+                                            .testTag("calc_expression_preview")
+                                    )
+                                }
+                            }
+                        }
+
+                        CurrencyStyledText(
+                            text = BdtFormatter.formatCurrency(evaluatedAmount, activeCurrencyCode, language),
+                            language = language,
+                            style = MaterialTheme.typography.headlineLarge.copy(
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 32.sp
+                            ),
+                            color = when (mode) {
+                                TransactionType.EXPENSE -> crystal.liabilityRed
+                                TransactionType.INCOME -> crystal.assetGreen
+                                TransactionType.TRANSFER -> MaterialTheme.colorScheme.primary
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            enforceLtrPairOrder = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("calc_display_amount")
+                        )
+
+                        if (mode == TransactionType.TRANSFER && activeAccount != null && destAccount != null) {
+                            val routePreview = AccountNameResolver.formatTransferRouteTitle(
+                                fromAccount = activeAccount,
+                                toAccount = destAccount,
+                                allAccounts = accounts,
+                                language = language
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = routePreview,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                modifier = Modifier.testTag("transfer_route_preview")
+                            )
+                            if (activeAccount.type == AccountType.INVESTMENT || destAccount.type == AccountType.INVESTMENT) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                val investmentTransferHint = when {
+                                    destAccount.type == AccountType.INVESTMENT -> if (language == AppLanguage.BN) {
+                                        "মূলধন বিনিয়োগ • দৈনিক খরচ হিসেবে গণ্য হবে না"
+                                    } else {
+                                        "Capital Allocation • Not counted as a daily expense"
+                                    }
+                                    else -> if (language == AppLanguage.BN) {
+                                        "মূলধন ফেরত • বিনিয়োগকৃত মূলধন কমে ওয়ালেটে যোগ হবে"
+                                    } else {
+                                        "Capital Return • Reduces invested capital & credits wallet"
+                                    }
+                                }
+                                Text(
+                                    text = investmentTransferHint,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = crystal.assetGreen,
+                                    modifier = Modifier.testTag("transfer_investment_rule_hint")
+                                )
+                            }
+                            if (transferBreakdown != null && (isCrossCurrencyTransfer || transferBreakdown.hasAdjustment)) {
+                                val srcLabel = AccountNameResolver.currencyShortLabel(activeAccount.currencyCode)
+                                val dstCur = AppCurrency.fromCode(destAccount.currencyCode)
+                                val rateFormatted = BdtFormatter.formatCurrency(effectiveTransferRate, dstCur.code, language)
+                                val oneDigit = if (language == AppLanguage.BN) "১" else "1"
+                                val adjBadge = TransferNoteCodec.formatAdjustmentBadge(
+                                    adjustmentPercent = transferBreakdown.adjustmentPercent,
+                                    fixedAdjustmentAmount = transferBreakdown.fixedAdjustmentAmount,
+                                    destCurrencyCode = dstCur.code,
+                                    language = language
+                                )
+                                val adjSuffix = if (adjBadge.isNotBlank()) " ($adjBadge)" else ""
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = when {
+                                        evaluatedAmount > 0.0 && isCrossCurrencyTransfer ->
+                                            "${BdtFormatter.formatCurrency(evaluatedAmount, activeAccount.currencyCode, language)} → ${BdtFormatter.formatCurrency(transferBreakdown.finalCreditedAmount, dstCur.code, language)} • $oneDigit $srcLabel = $rateFormatted$adjSuffix"
+                                        evaluatedAmount > 0.0 ->
+                                            "${BdtFormatter.formatCurrency(evaluatedAmount, activeAccount.currencyCode, language)} → ${BdtFormatter.formatCurrency(transferBreakdown.finalCreditedAmount, dstCur.code, language)}$adjSuffix"
+                                        else ->
+                                            "$oneDigit $srcLabel = $rateFormatted$adjSuffix"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = crystal.assetGreen,
+                                    modifier = Modifier.testTag("transfer_conversion_preview")
+                                )
+                            }
+                        }
+                    }
+
+                    if (keypadVisible) {
+                        HorizontalDivider(
+                            thickness = 0.8.dp,
+                            color = crystal.glassBorder.copy(alpha = if (crystal.isDark) 0.72f else 0.55f)
+                        )
+                        SmartCalculatorKeypad(
+                            decimalEnabled = currencyMaxDecimals > 0,
+                            language = language,
+                            onKeyPress = ::onKeypadPress
+                        )
+                    }
+                }
+            }
+
+            if (!keypadVisible) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedTextField(
+                        value = expression,
+                        onValueChange = { raw ->
+                            lastResolvedExpression = ""
+                            expression = raw
+                                .replace("*", "×")
+                                .replace("/", "÷")
+                                .filter { c -> c.isDigit() || c == '.' || c in listOf('+', '-', '×', '÷', '%', '(', ')') }
+                                .take(32)
+                        },
+                        label = { Text(if (language.isBangla) "পরিমাণ" else "Amount") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("calc_manual_amount_input")
+                    )
+                    Surface(
+                        onClick = {
+                            triggerHaptic()
+                            keypadVisible = true
+                        },
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = if (crystal.isDark) 0.16f else 0.10f),
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = if (crystal.isDark) 0.34f else 0.24f)
+                        ),
+                        modifier = Modifier
+                            .align(Alignment.End)
+                            .testTag("calc_keypad_toggle_button")
                     ) {
                         Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                            modifier = Modifier.weight(1f)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Calculate,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = amountHeaderTitle,
+                                text = strings.showKeypadBtn,
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                color = crystal.mutedText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.testTag("calc_amount_header_title")
-                            )
-                        }
-
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primary.copy(
-                                alpha = if (crystal.isDark) 0.18f else 0.12f
-                            ),
-                            border = BorderStroke(
-                                width = 0.8.dp,
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
-                            ),
-                            modifier = Modifier.testTag("calc_currency_badge")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Text(
-                                    text = activeCurrency.flag,
-                                    fontSize = 13.sp
-                                )
-                                Text(
-                                    text = activeCurrency.code,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = JetBrainsMonoFamily,
-                                        fontWeight = FontWeight.Bold
-                                    ),
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    // Live Calculation Expression Preview Line directly above the main amount
-                    if (liveExpressionLine.isNotEmpty() || isDivisionByZero) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 2.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (isDivisionByZero) {
-                                Text(
-                                    text = if (language == AppLanguage.BN) {
-                                        "০ দিয়ে ভাগ করা যাবে না"
-                                    } else {
-                                        "Cannot divide by 0"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = crystal.liabilityRed,
-                                    modifier = Modifier.testTag("calc_div_zero_error")
-                                )
-                            } else {
-                                Spacer(modifier = Modifier.size(1.dp))
-                            }
-                            if (liveExpressionLine.isNotEmpty()) {
-                                Text(
-                                    text = liveExpressionLine,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontFamily = JetBrainsMonoFamily,
-                                        fontWeight = FontWeight.Medium,
-                                        letterSpacing = 0.4.sp
-                                    ),
-                                    color = if (CalculatorEngine.hasOperator(expression)) {
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.92f)
-                                    } else {
-                                        crystal.mutedText
-                                    },
-                                    textAlign = TextAlign.End,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .weight(1f, fill = false)
-                                        .testTag("calc_expression_preview")
-                                )
-                            }
-                        }
-                    }
-
-                    Text(
-                        text = BdtFormatter.formatCurrency(evaluatedAmount, activeCurrencyCode, language),
-                        style = MaterialTheme.typography.headlineLarge.copy(
-                            fontFamily = JetBrainsMonoFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 32.sp
-                        ),
-                        color = when (mode) {
-                            TransactionType.EXPENSE -> crystal.liabilityRed
-                            TransactionType.INCOME -> crystal.assetGreen
-                            TransactionType.TRANSFER -> MaterialTheme.colorScheme.primary
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("calc_display_amount")
-                    )
-
-                    if (mode == TransactionType.TRANSFER && activeAccount != null && destAccount != null) {
-                        val routePreview = AccountNameResolver.formatTransferRouteTitle(
-                            fromAccount = activeAccount,
-                            toAccount = destAccount,
-                            allAccounts = accounts,
-                            language = language
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = routePreview,
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 2,
-                            modifier = Modifier.testTag("transfer_route_preview")
-                        )
-                        if (activeAccount.type == AccountType.INVESTMENT || destAccount.type == AccountType.INVESTMENT) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            val investmentTransferHint = when {
-                                destAccount.type == AccountType.INVESTMENT -> if (language == AppLanguage.BN) {
-                                    "মূলধন বিনিয়োগ • দৈনিক খরচ হিসেবে গণ্য হবে না"
-                                } else {
-                                    "Capital Allocation • Not counted as a daily expense"
-                                }
-                                else -> if (language == AppLanguage.BN) {
-                                    "মূলধন ফেরত • বিনিয়োগকৃত মূলধন কমে ওয়ালেটে যোগ হবে"
-                                } else {
-                                    "Capital Return • Reduces invested capital & credits wallet"
-                                }
-                            }
-                            Text(
-                                text = investmentTransferHint,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = crystal.assetGreen,
-                                modifier = Modifier.testTag("transfer_investment_rule_hint")
-                            )
-                        }
-                        if (transferBreakdown != null && (isCrossCurrencyTransfer || transferBreakdown.hasAdjustment)) {
-                            val srcLabel = AccountNameResolver.currencyShortLabel(activeAccount.currencyCode)
-                            val dstCur = AppCurrency.fromCode(destAccount.currencyCode)
-                            val rateFormatted = BdtFormatter.formatCurrency(effectiveTransferRate, dstCur.code, language)
-                            val oneDigit = if (language == AppLanguage.BN) "১" else "1"
-                            val adjBadge = TransferNoteCodec.formatAdjustmentBadge(
-                                adjustmentPercent = transferBreakdown.adjustmentPercent,
-                                fixedAdjustmentAmount = transferBreakdown.fixedAdjustmentAmount,
-                                destCurrencyCode = dstCur.code,
-                                language = language
-                            )
-                            val adjSuffix = if (adjBadge.isNotBlank()) " ($adjBadge)" else ""
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = when {
-                                    evaluatedAmount > 0.0 && isCrossCurrencyTransfer ->
-                                        "${BdtFormatter.formatCurrency(evaluatedAmount, activeAccount.currencyCode, language)} → ${BdtFormatter.formatCurrency(transferBreakdown.finalCreditedAmount, dstCur.code, language)} • $oneDigit $srcLabel = $rateFormatted$adjSuffix"
-                                    evaluatedAmount > 0.0 ->
-                                        "${BdtFormatter.formatCurrency(evaluatedAmount, activeAccount.currencyCode, language)} → ${BdtFormatter.formatCurrency(transferBreakdown.finalCreditedAmount, dstCur.code, language)}$adjSuffix"
-                                    else ->
-                                        "$oneDigit $srcLabel = $rateFormatted$adjSuffix"
-                                },
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = crystal.assetGreen,
-                                modifier = Modifier.testTag("transfer_conversion_preview")
+                                color = MaterialTheme.colorScheme.primary
                             )
                         }
                     }
                 }
-            }
-
-            if (keypadVisible) {
-                SmartCalculatorKeypad(
-                    decimalEnabled = currencyMaxDecimals > 0,
-                    language = language,
-                    onKeyPress = ::onKeypadPress
-                )
-            } else {
-                OutlinedTextField(
-                    value = expression,
-                    onValueChange = { raw ->
-                        lastResolvedExpression = ""
-                        expression = raw
-                            .replace("*", "×")
-                            .replace("/", "÷")
-                            .filter { c -> c.isDigit() || c == '.' || c in listOf('+', '-', '×', '÷', '%') }
-                            .take(32)
-                    },
-                    label = { Text(if (language.isBangla) "পরিমাণ" else "Amount") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("calc_manual_amount_input")
-                )
-            }
-            androidx.compose.material3.TextButton(
-                onClick = { keypadVisible = !keypadVisible },
-                modifier = Modifier
-                    .align(Alignment.End)
-                    .testTag("calc_keypad_toggle_button")
-            ) {
-                Text(if (keypadVisible) strings.hideKeypadBtn else strings.showKeypadBtn)
             }
 
             // Account / Wallet Selectors
@@ -2002,24 +2101,35 @@ private fun SmartCalculatorKeypad(
     language: AppLanguage,
     onKeyPress: (String) -> Unit
 ) {
+    val crystal = LocalCrystalColors.current
     val rows = remember {
         listOf(
-            listOf("C", "⌫", "%", "÷"),
+            listOf("C", "()", "%", "÷"),
             listOf("7", "8", "9", "×"),
             listOf("4", "5", "6", "-"),
             listOf("1", "2", "3", "+"),
-            listOf("00", "0", ".", "=")
+            listOf(".", "0", "⌫", "=")
         )
+    }
+
+    val integratedTrayBg = if (crystal.isDark) {
+        Color(0xFF0D1524)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.78f)
     }
 
     Column(
         verticalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier.testTag("smart_calculator_keypad")
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(integratedTrayBg)
+            .padding(horizontal = 10.dp, vertical = 10.dp)
+            .testTag("smart_calculator_keypad")
     ) {
         rows.forEach { row ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 row.forEach { key ->
                     CalculatorKeyButton(
@@ -2056,29 +2166,28 @@ private fun CalculatorKeyButton(
     )
 
     val isEquals = key == "="
-    val isOperator = key in setOf("+", "-", "×", "÷", "%")
+    val isOperator = key in setOf("+", "-", "×", "÷", "%", "()")
     val isClear = key == "C"
     val isBackspace = key == "⌫"
 
     val bgColor = when {
         isEquals -> MaterialTheme.colorScheme.primary
-        isOperator -> MaterialTheme.colorScheme.primary.copy(alpha = if (crystal.isDark) 0.18f else 0.12f)
-        isClear -> crystal.liabilityRedBg
-        isBackspace -> if (crystal.isDark) Color(0xFF1F2739) else MaterialTheme.colorScheme.surfaceVariant
-        else -> if (crystal.isDark) Color(0xFF161F31) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+        isClear -> if (crystal.isDark) crystal.liabilityRedBg else crystal.liabilityRed.copy(alpha = 0.12f)
+        isOperator -> MaterialTheme.colorScheme.primary.copy(alpha = if (crystal.isDark) 0.18f else 0.11f)
+        isBackspace -> if (crystal.isDark) Color(0xFF1F2B40) else MaterialTheme.colorScheme.surfaceContainerHigh
+        else -> if (crystal.isDark) Color(0xFF182336) else MaterialTheme.colorScheme.surfaceContainerLow
     }
     val borderColor = when {
         isEquals -> MaterialTheme.colorScheme.primary
+        isClear -> crystal.liabilityRed.copy(alpha = if (crystal.isDark) 0.38f else 0.28f)
         isOperator -> MaterialTheme.colorScheme.primary.copy(alpha = if (crystal.isDark) 0.34f else 0.24f)
-        isClear -> crystal.liabilityRed.copy(alpha = 0.32f)
-        else -> crystal.glassBorder
+        else -> if (crystal.isDark) crystal.glassBorder else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
     }
     val contentColor = when {
         !enabled -> crystal.mutedText.copy(alpha = 0.38f)
         isEquals -> MaterialTheme.colorScheme.onPrimary
-        isOperator -> MaterialTheme.colorScheme.primary
         isClear -> crystal.liabilityRed
-        isBackspace -> MaterialTheme.colorScheme.onSurface
+        isOperator -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.onSurface
     }
 
@@ -2086,7 +2195,7 @@ private fun CalculatorKeyButton(
         onClick = onClick,
         enabled = enabled,
         interactionSource = interactionSource,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(15.dp),
         color = bgColor,
         border = BorderStroke(1.dp, borderColor),
         shadowElevation = if (isEquals) 4.dp else 0.dp,
@@ -2101,7 +2210,7 @@ private fun CalculatorKeyButton(
                     imageVector = Icons.AutoMirrored.Filled.Backspace,
                     contentDescription = if (language == AppLanguage.BN) "মুছুন" else "Backspace",
                     tint = contentColor,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(21.dp)
                 )
             } else {
                 Text(
@@ -2110,10 +2219,11 @@ private fun CalculatorKeyButton(
                         fontFamily = JetBrainsMonoFamily,
                         fontWeight = if (isEquals || isOperator || isClear) FontWeight.Bold else FontWeight.SemiBold,
                         fontSize = when {
-                            isEquals -> 22.sp
-                            isOperator -> 20.sp
-                            key == "00" -> 16.sp
-                            else -> 19.sp
+                            isEquals -> 24.sp
+                            key == "()" -> 18.sp
+                            isOperator -> 21.sp
+                            isClear -> 19.sp
+                            else -> 20.sp
                         }
                     ),
                     color = contentColor

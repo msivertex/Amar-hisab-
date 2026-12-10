@@ -1404,7 +1404,7 @@ object StringsProvider {
         greetingNight = "Good Night,",
 
         totalBalance = "Total Balance",
-        liquidAssetsHint = "Liquid cash, MFS & bank",
+        liquidAssetsHint = "Cash, Bank, MFS",
         spentThisMonth = "Spent This Month",
         dailyAverageLabel = "Daily avg",
         myWallets = "My Wallets",
@@ -2042,7 +2042,7 @@ object StringsProvider {
         greetingNight = "শুভ রাত্রি,",
 
         totalBalance = "মোট ব্যালেন্স",
-        liquidAssetsHint = "নগদ, এমএফএস ও ব্যাংক",
+        liquidAssetsHint = "নগদ, ব্যাংক, এমএফএস",
         spentThisMonth = "এই মাসের খরচ",
         dailyAverageLabel = "দৈনিক গড়",
         myWallets = "আমার ওয়ালেটসমূহ",

@@ -68,6 +68,7 @@ import com.example.data.model.TransferNoteCodec
 import com.example.localization.AppStrings
 import com.example.localization.BdtFormatter
 import com.example.ui.components.CrystalCard
+import com.example.ui.components.CurrencyStyledText
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalCrystalColors
 import com.example.ui.viewmodel.MainUiState
@@ -414,13 +415,15 @@ fun ActivityScreen(
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
                                     text = group.displayHeader,
                                     style = MaterialTheme.typography.labelLarge,
                                     color = crystal.mutedText,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
                                 FlowRow(
@@ -434,8 +437,9 @@ fun ActivityScreen(
                                             shape = CircleShape,
                                             modifier = Modifier.testTag("activity_delta_pill_${group.dateKey}_$curCode")
                                         ) {
-                                            Text(
+                                            CurrencyStyledText(
                                                 text = "${strings.dailyNetDelta} ${BdtFormatter.formatBalance(clampedDelta, curCode, lang)}",
+                                                language = lang,
                                                 style = MaterialTheme.typography.labelSmall.copy(
                                                     fontFamily = JetBrainsMonoFamily,
                                                     fontWeight = FontWeight.Bold
@@ -451,13 +455,15 @@ fun ActivityScreen(
                                             shape = CircleShape,
                                             modifier = Modifier.testTag("activity_transfer_pill_${group.dateKey}_$curCode")
                                         ) {
-                                            Text(
+                                            CurrencyStyledText(
                                                 text = "⇄ ${BdtFormatter.formatCurrency(transferAmt, curCode, lang)}",
+                                                language = lang,
                                                 style = MaterialTheme.typography.labelSmall.copy(
                                                     fontFamily = JetBrainsMonoFamily,
                                                     fontWeight = FontWeight.Bold
                                                 ),
                                                 color = MaterialTheme.colorScheme.primary,
+                                                enforceLtrPairOrder = true,
                                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                             )
                                         }
@@ -467,8 +473,9 @@ fun ActivityScreen(
                                             color = crystal.assetGreenBg,
                                             shape = CircleShape
                                         ) {
-                                            Text(
+                                            CurrencyStyledText(
                                                 text = "${strings.dailyNetDelta} ${BdtFormatter.formatCurrency(0.0, mainCurCode, lang)}",
+                                                language = lang,
                                                 style = MaterialTheme.typography.labelSmall.copy(
                                                     fontFamily = JetBrainsMonoFamily,
                                                     fontWeight = FontWeight.Bold

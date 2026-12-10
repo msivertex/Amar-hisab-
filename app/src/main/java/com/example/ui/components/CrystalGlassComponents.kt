@@ -861,8 +861,8 @@ fun FloatingCrystalBottomBar(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     NavTabItem(
@@ -871,6 +871,7 @@ fun FloatingCrystalBottomBar(
                         selectedIcon = Icons.Filled.Home,
                         unselectedIcon = Icons.Outlined.Home,
                         testTag = "nav_tab_home",
+                        modifier = Modifier.weight(1f),
                         onClick = {
                             haptics.trigger(HapticStyle.LIGHT_TAP)
                             onSelectTab(AppTab.HOME)
@@ -882,6 +883,7 @@ fun FloatingCrystalBottomBar(
                         selectedIcon = Icons.Filled.ReceiptLong,
                         unselectedIcon = Icons.Outlined.ReceiptLong,
                         testTag = "nav_tab_activity",
+                        modifier = Modifier.weight(1f),
                         onClick = {
                             haptics.trigger(HapticStyle.LIGHT_TAP)
                             onSelectTab(AppTab.ACTIVITY)
@@ -893,6 +895,7 @@ fun FloatingCrystalBottomBar(
                         selectedIcon = Icons.Filled.EventNote,
                         unselectedIcon = Icons.Outlined.EventNote,
                         testTag = "nav_tab_plan",
+                        modifier = Modifier.weight(1f),
                         onClick = {
                             haptics.trigger(HapticStyle.LIGHT_TAP)
                             onSelectTab(AppTab.PLAN)
@@ -904,6 +907,7 @@ fun FloatingCrystalBottomBar(
                         selectedIcon = Icons.Filled.Analytics,
                         unselectedIcon = Icons.Outlined.Analytics,
                         testTag = "nav_tab_insights",
+                        modifier = Modifier.weight(1f),
                         onClick = {
                             haptics.trigger(HapticStyle.LIGHT_TAP)
                             onSelectTab(AppTab.INSIGHTS)
@@ -1081,6 +1085,7 @@ private fun NavTabItem(
     selectedIcon: ImageVector,
     unselectedIcon: ImageVector,
     testTag: String,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val crystal = LocalCrystalColors.current
@@ -1094,7 +1099,7 @@ private fun NavTabItem(
         minRatio = 4.5
     )
     val pillWidth by animateDpAsState(
-        targetValue = if (selected) 56.dp else 0.dp,
+        targetValue = if (selected) 52.dp else 0.dp,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "navPillWidth"
     )
@@ -1104,19 +1109,19 @@ private fun NavTabItem(
     )
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 4.dp)
+            .padding(horizontal = 2.dp, vertical = 4.dp)
             .testTag(testTag),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
         Box(
             modifier = Modifier
-                .width(if (selected) pillWidth else 40.dp)
-                .height(30.dp)
+                .width(if (selected) pillWidth else 38.dp)
+                .height(29.dp)
                 .clip(RoundedCornerShape(15.dp))
                 .background(
                     if (selected) selectedAccent.copy(alpha = if (crystal.isDark) 0.20f else 0.14f)
@@ -1128,18 +1133,22 @@ private fun NavTabItem(
                 imageVector = if (selected) selectedIcon else unselectedIcon,
                 contentDescription = label,
                 tint = contentColor,
-                modifier = Modifier.size(22.dp)
+                modifier = Modifier.size(21.dp)
             )
         }
         Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
             ),
             color = contentColor,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
         )
     }
 }

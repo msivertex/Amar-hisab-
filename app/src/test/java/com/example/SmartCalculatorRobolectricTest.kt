@@ -34,11 +34,35 @@ class SmartCalculatorRobolectricTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun calculatorEngineSupportsPrecedencePercentagesDecimalsAndExpressionFormatting() {
+    fun calculatorEngineSupportsPrecedenceParenthesesPercentagesDecimalsAndExpressionFormatting() {
         // Operator precedence
         assertEquals(400.0, CalculatorEngine.evaluate("250+75×2")!!, 0.0001)
         assertEquals(690.0, CalculatorEngine.evaluate("450+120×2")!!, 0.0001)
         assertEquals(150.5, CalculatorEngine.evaluate("301÷2")!!, 0.0001)
+
+        // Parentheses grouping, nested parentheses, live auto-close & implicit multiplication
+        assertEquals(650.0, CalculatorEngine.evaluate("(250+75)×2")!!, 0.0001)
+        assertEquals(65.0, CalculatorEngine.evaluate("((10+20)×2)+5")!!, 0.0001)
+        assertEquals(325.0, CalculatorEngine.evaluate("(250+75")!!, 0.0001)
+        assertEquals(14.0, CalculatorEngine.evaluate("(-5+12)×2")!!, 0.0001)
+        assertEquals(900.0, CalculatorEngine.evaluate("1000-(5+5)%")!!, 0.0001)
+
+        // Smart "()" keypad input flow
+        var parenExpr = ""
+        listOf("()", "2", "5", "0", "+", "7", "5", "()", "×", "2").forEach { key ->
+            parenExpr = CalculatorEngine.applyKeypadInput(parenExpr, key, maxDecimals = 2)
+        }
+        assertEquals("(250+75)×2", parenExpr)
+        assertEquals("(250 + 75) × 2", CalculatorEngine.formatExpressionDisplay(parenExpr))
+        assertEquals(650.0, CalculatorEngine.evaluate(parenExpr)!!, 0.0001)
+
+        // Implicit multiplication when tapping "()" after a digit
+        var implicitExpr = ""
+        listOf("2", "()", "3", "+", "4", "()").forEach { key ->
+            implicitExpr = CalculatorEngine.applyKeypadInput(implicitExpr, key, maxDecimals = 2)
+        }
+        assertEquals("2×(3+4)", implicitExpr)
+        assertEquals(14.0, CalculatorEngine.evaluate(implicitExpr)!!, 0.0001)
 
         // Financial percentage semantics
         assertEquals(900.0, CalculatorEngine.evaluate("1000-10%")!!, 0.0001)
@@ -46,9 +70,11 @@ class SmartCalculatorRobolectricTest {
         assertEquals(30.0, CalculatorEngine.evaluate("200×15%")!!, 0.0001)
         assertEquals(0.5, CalculatorEngine.evaluate("50%")!!, 0.0001)
 
-        // Division by zero detection
+        // Division by zero detection (including inside parentheses)
         assertTrue(CalculatorEngine.isDivisionByZero("50÷0"))
+        assertTrue(CalculatorEngine.isDivisionByZero("50÷(5-5)"))
         assertNull(CalculatorEngine.evaluate("50÷0"))
+        assertNull(CalculatorEngine.evaluate("50÷(5-5)"))
         assertFalse(CalculatorEngine.isDivisionByZero("50÷2"))
 
         // Readable expression display
@@ -79,7 +105,7 @@ class SmartCalculatorRobolectricTest {
     }
 
     @Test
-    fun smartTransactionAmountBoxRemovesRedundantHelperTextAndCalculatesPrecedenceAndPercentage() {
+    fun smartTransactionFloating5x4KeypadSupportsParenthesesCollapseChevronAndEqualsKey() {
         val accounts = listOf(
             AccountEntity(
                 id = 1L,
@@ -121,30 +147,48 @@ class SmartCalculatorRobolectricTest {
         composeRule.onNodeWithText("ক্যালকুলেটর দিয়ে হিসাব করুন").assertDoesNotExist()
         composeRule.onNodeWithText("BDT ক্যালকুলেটর দিয়ে হিসাব করুন").assertDoesNotExist()
 
-        // 2. Enter 250 + 75 × 2 -> verify live expression preview & precedence result (400)
-        listOf("2", "5", "0", "+", "7", "5", "×", "2").forEach { k ->
+        // 2. Integrated 5x4 keypad inside Amount card: NO drag handle bar, NO text-heavy hide label or "✓ Done"
+        composeRule.onNodeWithTag("smart_calculator_keypad").assertIsDisplayed()
+        composeRule.onNodeWithTag("calc_keypad_drag_handle").assertDoesNotExist()
+        composeRule.onNodeWithTag("calc_keypad_collapse_button").assertIsDisplayed()
+        composeRule.onNodeWithText("কিপ্যাড বন্ধ করুন").assertDoesNotExist()
+        composeRule.onNodeWithText("✓ Done").assertDoesNotExist()
+
+        // Verify all 20 keys in exact 5x4 grid exist
+        listOf(
+            "C", "()", "%", "÷",
+            "7", "8", "9", "×",
+            "4", "5", "6", "-",
+            "1", "2", "3", "+",
+            ".", "0", "⌫", "="
+        ).forEach { key ->
+            composeRule.onNodeWithTag("calc_key_$key").assertIsDisplayed()
+        }
+
+        // 3. Enter (250 + 75) × 2 -> verify live expression preview & "=" resolution (650)
+        listOf("()", "2", "5", "0", "+", "7", "5", "()", "×", "2").forEach { k ->
             composeRule.onNodeWithTag("calc_key_$k").performClick()
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("calc_expression_preview").assertIsDisplayed()
-        composeRule.onNodeWithText("250 + 75 × 2").assertIsDisplayed()
+        composeRule.onNodeWithText("(250 + 75) × 2").assertIsDisplayed()
 
         // Tap "=" to resolve cleanly
         composeRule.onNodeWithTag("calc_key_=").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("250 + 75 × 2 =").assertIsDisplayed()
+        composeRule.onNodeWithText("(250 + 75) × 2 =").assertIsDisplayed()
 
-        // Toggle keypad off and back on via "কিপ্যাড বন্ধ করুন"
-        composeRule.onNodeWithTag("calc_keypad_toggle_button").performScrollTo().performClick()
+        // 4. Collapse keypad via compact top-right circular chevron button and reopen
+        composeRule.onNodeWithTag("calc_keypad_collapse_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("calc_manual_amount_input").assertIsDisplayed()
         composeRule.onNodeWithTag("calc_keypad_toggle_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("smart_calculator_keypad").assertIsDisplayed()
 
-        // Clear and enter 1000 - 10% (= 900) and save directly without tapping "="
+        // 5. Clear and enter 1000 - 10% (= 900) and save directly without tapping "="
         composeRule.onNodeWithTag("calc_key_C").performScrollTo().performClick()
-        listOf("1", "0", "00", "-", "1", "0", "%").forEach { k ->
+        listOf("1", "0", "0", "0", "-", "1", "0", "%").forEach { k ->
             composeRule.onNodeWithTag("calc_key_$k").performClick()
         }
         composeRule.waitForIdle()
@@ -218,5 +262,75 @@ class SmartCalculatorRobolectricTest {
         composeRule.waitForIdle()
 
         assertEquals(1.255, savedAmount, 0.0001)
+    }
+
+    @Test
+    fun transferFlowUsesFloating5x4KeypadInLightThemeAndReopensFromAmountCard() {
+        val accounts = listOf(
+            AccountEntity(
+                id = 10L,
+                name = "Money Bag",
+                bankOrProvider = "Cash",
+                type = AccountType.CASH,
+                balance = 3000.0,
+                colorArgb = 0xFF10B981L,
+                currencyCode = "BDT"
+            ),
+            AccountEntity(
+                id = 11L,
+                name = "bKash",
+                bankOrProvider = "bKash",
+                type = AccountType.MFS,
+                balance = 500.0,
+                colorArgb = 0xFFE2136EL,
+                currencyCode = "BDT"
+            )
+        )
+        var transferredAmount = 0.0
+
+        composeRule.setContent {
+            AmarHisabTheme(darkTheme = false, isBangla = true) {
+                SmartTransactionModal(
+                    accounts = accounts,
+                    initialMode = TransactionType.TRANSFER,
+                    defaultAccountId = 10L,
+                    autoOpenKeypad = true,
+                    enableSubcategories = false,
+                    hapticEnabled = false,
+                    language = AppLanguage.BN,
+                    strings = StringsProvider.bangla,
+                    defaultCurrencyCode = "BDT",
+                    onDismiss = {},
+                    onSaveExpenseOrIncome = { _, _, _, _, _, _, _, _ -> },
+                    onExecuteTransfer = { _, _, amount, _, _ -> transferredAmount = amount }
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("smart_calculator_keypad").assertIsDisplayed()
+        composeRule.onNodeWithTag("calc_keypad_collapse_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("calc_key_()").assertIsDisplayed()
+        composeRule.onNodeWithTag("calc_key_=").assertIsDisplayed()
+
+        // Enter 450 and tap "=" on a plain number to confirm & collapse cleanly
+        listOf("4", "5", "0", "=").forEach { k ->
+            composeRule.onNodeWithTag("calc_key_$k").performClick()
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("calc_manual_amount_input").assertIsDisplayed()
+
+        // Tapping the amount card reopens the floating calculator keypad
+        composeRule.onNodeWithTag("calc_amount_card").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("smart_calculator_keypad").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("tx_save_button")
+            .performScrollTo()
+            .assertIsEnabled()
+            .performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(450.0, transferredAmount, 0.001)
     }
 }

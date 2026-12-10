@@ -103,6 +103,7 @@ import com.example.localization.BdtFormatter
 import com.example.ui.components.AccountVisualCard
 import com.example.ui.components.CrystalCard
 import com.example.ui.components.CurrencyAmountText
+import com.example.ui.components.CurrencyStyledText
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalCrystalColors
 
@@ -995,10 +996,12 @@ fun NetWorthHeaderCard(
                         color = crystal.mutedText
                     )
                 }
-                Text(
+                CurrencyStyledText(
                     text = BdtFormatter.formatBalance(netWorth.totalAssets, mainCur.code, language),
+                    language = language,
                     style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFamily),
-                    color = crystal.assetGreen
+                    color = crystal.assetGreen,
+                    enforceLtrPairOrder = true
                 )
             }
 
@@ -1019,10 +1022,12 @@ fun NetWorthHeaderCard(
                         color = crystal.mutedText
                     )
                 }
-                Text(
+                CurrencyStyledText(
                     text = BdtFormatter.formatBalance(netWorth.totalLiabilities, mainCur.code, language),
+                    language = language,
                     style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFamily),
-                    color = crystal.liabilityRed
+                    color = crystal.liabilityRed,
+                    enforceLtrPairOrder = true
                 )
             }
         }
@@ -1065,13 +1070,15 @@ fun NetWorthHeaderCard(
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         investedByCurrency.forEach { (cur, ownAmount) ->
-                            Text(
+                            CurrencyStyledText(
                                 text = BdtFormatter.formatBalance(ownAmount, cur.code, language),
+                                language = language,
                                 style = MaterialTheme.typography.labelLarge.copy(
                                     fontFamily = JetBrainsMonoFamily,
                                     fontWeight = FontWeight.Bold
                                 ),
                                 color = if (cur == AppCurrency.KWD) crystal.kwdNumericInk else MaterialTheme.colorScheme.primary,
+                                enforceLtrPairOrder = true,
                                 modifier = Modifier.testTag("accounts_invested_capital_${cur.code}")
                             )
                         }
@@ -1094,13 +1101,15 @@ fun NetWorthHeaderCard(
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(1.dp, crystal.glassBorder)
                     ) {
-                        Text(
+                        CurrencyStyledText(
                             text = "${cur.flag} ${BdtFormatter.formatCurrency(totalInCur, cur.code, language)}",
+                            language = language,
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontFamily = JetBrainsMonoFamily,
                                 fontWeight = FontWeight.SemiBold
                             ),
                             color = MaterialTheme.colorScheme.onSurface,
+                            enforceLtrPairOrder = true,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                         )
                     }

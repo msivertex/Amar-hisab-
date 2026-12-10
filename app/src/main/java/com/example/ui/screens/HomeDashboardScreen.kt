@@ -92,9 +92,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -127,6 +129,7 @@ import com.example.ui.components.CashWalletCompactCard
 import com.example.ui.components.CategoryIconBadge
 import com.example.ui.components.CrystalCard
 import com.example.ui.components.CurrencyAmountText
+import com.example.ui.components.CurrencyStyledText
 import com.example.ui.components.InvestmentBusinessCompactCard
 import com.example.ui.components.UserProfileAvatar
 import com.example.ui.components.resolveAccountCardGradient
@@ -468,7 +471,7 @@ fun HomeDashboardScreen(
                                                     fontWeight = FontWeight.Normal
                                                 ),
                                                 color = crystal.mutedText,
-                                                maxLines = 1,
+                                                maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
@@ -1386,13 +1389,19 @@ private fun CleanCurrencyBadge(
                 fontFamily = NumericDisplayFontFamily,
                 fontWeight = FontWeight.Bold,
                 fontSize = if (compact) 10.sp else 11.sp,
-                letterSpacing = 0.5.sp
+                lineHeight = if (compact) 13.sp else 14.sp,
+                letterSpacing = 0.5.sp,
+                platformStyle = PlatformTextStyle(includeFontPadding = false),
+                lineHeightStyle = LineHeightStyle(
+                    alignment = LineHeightStyle.Alignment.Center,
+                    trim = LineHeightStyle.Trim.None
+                )
             ),
             color = badgeTextColor,
             maxLines = 1,
             modifier = Modifier.padding(
                 horizontal = if (compact) 6.dp else 8.dp,
-                vertical = if (compact) 2.dp else 4.dp
+                vertical = if (compact) 3.dp else 4.dp
             )
         )
     }
@@ -1405,7 +1414,7 @@ private fun HeroBalanceSummaryCard(
     incomeThisMonth: Double,
     spentThisMonth: Double,
     monthlyBudget: Double,
-    netWorth: Double,
+    @Suppress("UNUSED_PARAMETER") netWorth: Double,
     dailyAverage: Double,
     language: AppLanguage,
     strings: AppStrings,
@@ -1502,84 +1511,59 @@ private fun HeroBalanceSummaryCard(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(
-                                Brush.linearGradient(
-                                    colors = listOf(
-                                        primaryColor.copy(alpha = if (crystal.isDark) 0.28f else 0.18f),
-                                        secondaryColor.copy(alpha = if (crystal.isDark) 0.22f else 0.14f)
-                                    )
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    primaryColor.copy(alpha = if (crystal.isDark) 0.28f else 0.18f),
+                                    secondaryColor.copy(alpha = if (crystal.isDark) 0.22f else 0.14f)
                                 )
                             )
-                            .border(
-                                width = 0.8.dp,
-                                color = primaryColor.copy(alpha = 0.35f),
-                                shape = RoundedCornerShape(11.dp)
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.AccountBalanceWallet,
-                            contentDescription = null,
-                            tint = primaryColor,
-                            modifier = Modifier.size(19.dp)
                         )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = strings.totalBalance,
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Normal),
-                            color = crystal.mutedText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = strings.liquidAssetsHint,
-                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Normal),
-                            color = crystal.mutedText.copy(alpha = 0.82f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                        .border(
+                            width = 0.8.dp,
+                            color = primaryColor.copy(alpha = 0.35f),
+                            shape = RoundedCornerShape(12.dp)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.AccountBalanceWallet,
+                        contentDescription = null,
+                        tint = primaryColor,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
-
-                Surface(
-                    color = primaryColor.copy(alpha = if (crystal.isDark) 0.22f else 0.13f),
-                    shape = CircleShape,
-                    border = BorderStroke(0.9.dp, primaryColor.copy(alpha = 0.38f))
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
-                        text = buildAnnotatedString {
-                            withStyle(SpanStyle(fontWeight = FontWeight.Normal)) {
-                                append("${strings.netWorth}: ")
-                            }
-                            withStyle(
-                                SpanStyle(
-                                    fontFamily = NumericDisplayFontFamily,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontFeatureSettings = "tnum",
-                                    letterSpacing = (-0.15).sp
-                                )
-                            ) {
-                                append(BdtFormatter.formatBalance(netWorth, mainCurrencyCode, language))
-                            }
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = primaryColor,
+                        text = strings.totalBalance,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (crystal.isDark) 0.94f else 0.88f),
                         maxLines = 1,
                         softWrap = false,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("hero_balance_title")
+                    )
+                    Text(
+                        text = strings.liquidAssetsHint,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontWeight = FontWeight.Normal
+                        ),
+                        color = crystal.mutedText.copy(alpha = 0.88f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("hero_balance_subtitle")
                     )
                 }
             }
@@ -1835,10 +1819,13 @@ private fun HeroBalanceSummaryCard(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
+                        CurrencyStyledText(
                             text = "${strings.monthlyBudget}: ${BdtFormatter.formatCurrency(monthlyBudget, mainCurrencyCode, language)}",
+                            language = language,
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
                             color = crystal.mutedText,
+                            amountFontFamily = NumericDisplayFontFamily,
+                            amountFontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
@@ -1880,29 +1867,16 @@ private fun HeroBalanceSummaryCard(
             }
 
             Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = buildAnnotatedString {
-                    withStyle(
-                        SpanStyle(
-                            color = crystal.mutedText,
-                            fontWeight = FontWeight.Normal
-                        )
-                    ) {
-                        append("${strings.dailyAverageLabel}: ")
-                    }
-                    withStyle(
-                        SpanStyle(
-                            fontFamily = NumericDisplayFontFamily,
-                            fontWeight = FontWeight.Medium,
-                            fontFeatureSettings = "tnum",
-                            letterSpacing = (-0.15).sp,
-                            color = crystal.mutedText.copy(alpha = 0.92f)
-                        )
-                    ) {
-                        append(BdtFormatter.formatBalance(dailyAverage, mainCurrencyCode, language))
-                    }
-                },
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+            CurrencyStyledText(
+                text = "${strings.dailyAverageLabel}: ${BdtFormatter.formatBalance(dailyAverage, mainCurrencyCode, language)}",
+                language = language,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Normal
+                ),
+                color = crystal.mutedText,
+                amountFontFamily = NumericDisplayFontFamily,
+                amountFontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.testTag("hero_daily_avg_text")
@@ -2765,29 +2739,64 @@ private fun CurrencyBudgetBreakdownContent(
 
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.Top
     ) {
-        Text(
-            text = "${strings.spentLabel}: ${BdtFormatter.formatCurrency(summary.spentThisMonth, summary.currencyCode, language)}",
-            style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily),
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .weight(1f)
-                .testTag("home_budget_spent_${summary.currencyCode}")
-        )
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(
-            text = "${strings.budgetLabel}: ${BdtFormatter.formatCurrency(summary.monthlyBudget, summary.currencyCode, language)}",
-            style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily),
-            color = crystal.mutedText,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.End,
-            modifier = Modifier.testTag("home_budget_target_${summary.currencyCode}")
-        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = strings.spentLabel,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
+                color = crystal.mutedText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            CurrencyStyledText(
+                text = BdtFormatter.formatCurrency(summary.spentThisMonth, summary.currencyCode, language),
+                language = language,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontFamily = NumericDisplayFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                enforceLtrPairOrder = true,
+                modifier = Modifier.testTag("home_budget_spent_${summary.currencyCode}")
+            )
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = strings.budgetLabel,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
+                color = crystal.mutedText,
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            CurrencyStyledText(
+                text = BdtFormatter.formatCurrency(summary.monthlyBudget, summary.currencyCode, language),
+                language = language,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontFamily = NumericDisplayFontFamily,
+                    fontWeight = FontWeight.Medium,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = crystal.mutedText,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.End,
+                enforceLtrPairOrder = true,
+                modifier = Modifier.testTag("home_budget_target_${summary.currencyCode}")
+            )
+        }
     }
 
     Spacer(modifier = Modifier.height(8.dp))
@@ -2836,10 +2845,13 @@ private fun CurrencyBudgetBreakdownContent(
         summary.remaining >= 0.0 -> crystal.assetGreen
         else -> crystal.liabilityRed
     }
-    Text(
+    CurrencyStyledText(
         text = statusText,
+        language = language,
         style = MaterialTheme.typography.bodySmall,
         color = statusColor,
+        amountFontFamily = NumericDisplayFontFamily,
+        amountFontWeight = FontWeight.SemiBold,
         modifier = Modifier.testTag("home_budget_status_${summary.currencyCode}")
     )
 
@@ -2895,15 +2907,23 @@ private fun CurrencyBudgetBreakdownContent(
                             text = item.label(language),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
+                    Spacer(modifier = Modifier.width(10.dp))
+                    CurrencyStyledText(
                         text = BdtFormatter.formatCurrency(item.amount, summary.currencyCode, language),
-                        style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFamily),
-                        color = MaterialTheme.colorScheme.onSurface
+                        language = language,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontFamily = NumericDisplayFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        softWrap = false,
+                        enforceLtrPairOrder = true
                     )
                 }
             }
@@ -3009,18 +3029,28 @@ private fun SpendingStreakCard(
             val ratio = singleSummary.todayVsAvgRatio
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = strings.todaySpendVsAvg,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = crystal.mutedText
+                    style = MaterialTheme.typography.bodySmall,
+                    color = crystal.mutedText,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
-                Text(
+                CurrencyStyledText(
                     text = "${BdtFormatter.formatCurrency(singleSummary.todaySpend, singleSummary.currencyCode, language)} / ${BdtFormatter.formatCurrency(singleSummary.dailyAverageSpend, singleSummary.currencyCode, language)}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                    language = language,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontFamily = NumericDisplayFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum"
+                    ),
                     color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.End,
+                    maxLines = 2,
                     modifier = Modifier.testTag("home_streak_amounts_${singleSummary.currencyCode}")
                 )
             }
@@ -3089,9 +3119,9 @@ private fun SpendingStreakCard(
                                     )
                                     Text(
                                         text = strings.todaySpendVsAvg,
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = MaterialTheme.typography.bodySmall,
                                         color = crystal.mutedText,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
@@ -3104,8 +3134,9 @@ private fun SpendingStreakCard(
                                     Text(
                                         text = dayText,
                                         style = MaterialTheme.typography.labelSmall.copy(
-                                            fontFamily = JetBrainsMonoFamily,
-                                            fontWeight = FontWeight.Bold
+                                            fontFamily = NumericDisplayFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFeatureSettings = "tnum"
                                         ),
                                         color = crystal.warningAmber,
                                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
@@ -3115,14 +3146,16 @@ private fun SpendingStreakCard(
 
                             Spacer(modifier = Modifier.height(6.dp))
 
-                            Text(
+                            CurrencyStyledText(
                                 text = "${BdtFormatter.formatCurrency(summary.todaySpend, summary.currencyCode, language)} / ${BdtFormatter.formatCurrency(summary.dailyAverageSpend, summary.currencyCode, language)}",
+                                language = language,
                                 style = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontFamily = NumericDisplayFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFeatureSettings = "tnum"
                                 ),
                                 color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.testTag("home_streak_amounts_${summary.currencyCode}")
                             )
@@ -3315,7 +3348,7 @@ fun TransactionRowItem(
                     text = subPrefix,
                     style = MaterialTheme.typography.bodySmall,
                     color = crystal.mutedText,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }

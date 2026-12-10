@@ -35,7 +35,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -48,8 +50,10 @@ import com.example.localization.AppStrings
 import com.example.localization.BdtFormatter
 import com.example.ui.components.CrystalCard
 import com.example.ui.components.CurrencyAmountText
+import com.example.ui.components.CurrencyStyledText
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalCrystalColors
+import com.example.ui.theme.NumericDisplayFontFamily
 
 /**
  * Dynamic Multi-Currency Net Worth, Assets & Liabilities header card for the Planning & Dues tab.
@@ -204,6 +208,7 @@ fun PlanMultiCurrencyNetWorthCard(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Row(
+                                    modifier = Modifier.weight(1f),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
@@ -213,23 +218,27 @@ fun PlanMultiCurrencyNetWorthCard(
                                     )
                                     Text(
                                         text = cur.currencyName(language),
-                                        style = MaterialTheme.typography.labelMedium,
+                                        style = MaterialTheme.typography.bodySmall,
                                         color = crystal.mutedText,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text(
+                                CurrencyStyledText(
                                     text = BdtFormatter.formatCurrency(item.netWorth, cur.code, language),
+                                    language = language,
                                     style = MaterialTheme.typography.titleMedium.copy(
-                                        fontFamily = JetBrainsMonoFamily,
-                                        fontWeight = FontWeight.Bold
+                                        fontFamily = NumericDisplayFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = "tnum"
                                     ),
                                     color = if (item.netWorth < -0.0005) crystal.liabilityRed else MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
+                                    softWrap = false,
                                     overflow = TextOverflow.Ellipsis,
                                     textAlign = TextAlign.End,
+                                    enforceLtrPairOrder = true,
                                     modifier = Modifier.testTag("plan_net_worth_value_${item.currencyCode}")
                                 )
                             }
@@ -317,25 +326,28 @@ private fun AssetsLiabilitiesPairRow(
             modifier = Modifier.weight(1f)
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Text(
                     text = strings.assetsLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                     color = crystal.assetGreen,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
+                CurrencyStyledText(
                     text = BdtFormatter.formatCurrency(assets, currencyCode, language),
+                    language = language,
                     style = MaterialTheme.typography.labelLarge.copy(
-                        fontFamily = JetBrainsMonoFamily,
-                        fontWeight = FontWeight.Bold
+                        fontFamily = NumericDisplayFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontFeatureSettings = "tnum"
                     ),
                     color = crystal.assetGreen,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
+                    enforceLtrPairOrder = true,
                     modifier = Modifier.testTag("plan_net_worth_assets_$currencyCode")
                 )
             }
@@ -350,25 +362,28 @@ private fun AssetsLiabilitiesPairRow(
             modifier = Modifier.weight(1f)
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Text(
                     text = strings.liabilitiesLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                     color = crystal.liabilityRed,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
+                CurrencyStyledText(
                     text = BdtFormatter.formatCurrency(liabilities, currencyCode, language),
+                    language = language,
                     style = MaterialTheme.typography.labelLarge.copy(
-                        fontFamily = JetBrainsMonoFamily,
-                        fontWeight = FontWeight.Bold
+                        fontFamily = NumericDisplayFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontFeatureSettings = "tnum"
                     ),
                     color = crystal.liabilityRed,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
+                    enforceLtrPairOrder = true,
                     modifier = Modifier.testTag("plan_net_worth_liabilities_$currencyCode")
                 )
             }
@@ -427,8 +442,9 @@ fun PlanMultiCurrencyMonthlyBudgetCard(
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
+                    CurrencyStyledText(
                         text = BdtFormatter.formatCurrency(single.monthlyBudget, single.currencyCode, language),
+                        language = language,
                         style = MaterialTheme.typography.headlineSmall.copy(
                             fontFamily = JetBrainsMonoFamily,
                             fontWeight = FontWeight.Bold
@@ -436,6 +452,7 @@ fun PlanMultiCurrencyMonthlyBudgetCard(
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        enforceLtrPairOrder = true,
                         modifier = Modifier.testTag("plan_budget_target_${single.currencyCode}")
                     )
                     Row(
@@ -443,11 +460,15 @@ fun PlanMultiCurrencyMonthlyBudgetCard(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
+                        CurrencyStyledText(
                             text = "${strings.spentLabel}: ${BdtFormatter.formatCurrency(single.spentThisMonth, single.currencyCode, language)}",
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                            language = language,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = NumericDisplayFontFamily,
+                                fontFeatureSettings = "tnum"
+                            ),
                             color = crystal.mutedText,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .weight(1f, fill = false)
@@ -458,8 +479,9 @@ fun PlanMultiCurrencyMonthlyBudgetCard(
                             Text(
                                 text = BdtFormatter.formatPercent(singlePct, language),
                                 style = MaterialTheme.typography.labelMedium.copy(
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontWeight = FontWeight.Bold
+                                    fontFamily = NumericDisplayFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum"
                                 ),
                                 color = if (singlePct >= 100) crystal.liabilityRed else MaterialTheme.colorScheme.primary
                             )
@@ -591,13 +613,15 @@ fun PlanMultiCurrencyMonthlyBudgetCard(
                                     currencyCode = summary.currencyCode,
                                     accentColor = accent
                                 )
-                                Text(
+                                CurrencyStyledText(
                                     text = BdtFormatter.formatCurrency(summary.monthlyBudget, summary.currencyCode, language),
+                                    language = language,
                                     style = MaterialTheme.typography.titleMedium.copy(
                                         fontFamily = JetBrainsMonoFamily,
                                         fontWeight = FontWeight.Bold
                                     ),
                                     color = MaterialTheme.colorScheme.onSurface,
+                                    enforceLtrPairOrder = true,
                                     modifier = Modifier.testTag("plan_budget_target_${summary.currencyCode}")
                                 )
                             }
@@ -607,17 +631,27 @@ fun PlanMultiCurrencyMonthlyBudgetCard(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
+                                CurrencyStyledText(
                                     text = "${strings.spentLabel}: ${BdtFormatter.formatCurrency(summary.spentThisMonth, summary.currencyCode, language)}",
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                                    language = language,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = NumericDisplayFontFamily,
+                                        fontFeatureSettings = "tnum"
+                                    ),
                                     color = crystal.mutedText,
-                                    modifier = Modifier.testTag("plan_budget_spent_${summary.currencyCode}")
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("plan_budget_spent_${summary.currencyCode}")
                                 )
+                                Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text = BdtFormatter.formatPercent(pct, language),
                                     style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = JetBrainsMonoFamily,
-                                        fontWeight = FontWeight.Bold
+                                        fontFamily = NumericDisplayFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = "tnum"
                                     ),
                                     color = when {
                                         !summary.hasBudget -> crystal.mutedText
@@ -672,10 +706,16 @@ internal fun PlanCurrencyCodePill(
             text = currencyCode,
             style = MaterialTheme.typography.labelSmall.copy(
                 fontFamily = JetBrainsMonoFamily,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                lineHeight = 14.sp,
+                platformStyle = PlatformTextStyle(includeFontPadding = false),
+                lineHeightStyle = LineHeightStyle(
+                    alignment = LineHeightStyle.Alignment.Center,
+                    trim = LineHeightStyle.Trim.None
+                )
             ),
             color = accentColor,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
         )
     }
 }

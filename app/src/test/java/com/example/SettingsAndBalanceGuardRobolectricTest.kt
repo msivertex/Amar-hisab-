@@ -343,17 +343,17 @@ class SettingsAndBalanceGuardRobolectricTest {
         composeRule.waitForIdle()
 
         // Enter amount 25 (greater than available KWD 10.000) -> error shown & save disabled
-        composeRule.onNodeWithTag("calc_key_2").performClick()
-        composeRule.onNodeWithTag("calc_key_5").performClick()
+        composeRule.onNodeWithTag("calc_key_2").performScrollTo().performClick()
+        composeRule.onNodeWithTag("calc_key_5").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("tx_insufficient_balance_error").assertExists()
         composeRule.onNodeWithTag("tx_save_button").assertIsNotEnabled()
         assertFalse(submitted)
 
         // Clear and enter 10 (within available balance 10.000) -> error disappears & save enabled
-        composeRule.onNodeWithTag("calc_key_C").performClick()
-        composeRule.onNodeWithTag("calc_key_1").performClick()
-        composeRule.onNodeWithTag("calc_key_0").performClick()
+        composeRule.onNodeWithTag("calc_key_C").performScrollTo().performClick()
+        composeRule.onNodeWithTag("calc_key_1").performScrollTo().performClick()
+        composeRule.onNodeWithTag("calc_key_0").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("tx_insufficient_balance_error").assertDoesNotExist()
         composeRule.onNodeWithTag("tx_save_button").assertIsEnabled()

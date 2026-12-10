@@ -71,6 +71,7 @@ import com.example.localization.AppLanguage
 import com.example.localization.AppStrings
 import com.example.localization.BdtFormatter
 import com.example.ui.components.CategoryIconBadge
+import com.example.ui.components.CurrencyStyledText
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalCrystalColors
 import java.text.SimpleDateFormat
@@ -316,13 +317,15 @@ fun TransactionVoucherDetailSheet(
                         }
                     }
 
-                    Text(
+                    CurrencyStyledText(
                         text = signedAmount,
+                        language = language,
                         style = MaterialTheme.typography.headlineMedium.copy(
                             fontFamily = JetBrainsMonoFamily,
                             fontWeight = FontWeight.Bold
                         ),
                         color = accentColor,
+                        enforceLtrPairOrder = true,
                         modifier = Modifier.testTag("voucher_primary_amount")
                     )
 

@@ -163,7 +163,7 @@ private fun buildDarkCrystalColors(tokens: DerivedSeedPalette): CrystalColors {
         warningAmber = Color(0xFFFBBF24),
         warningAmberBg = Color(0xFF2E2009),
         navBarBackground = navTint,
-        mutedText = Color(0xFFCBD5E1),
+        mutedText = Color(0xFFB4C2D4),
         numericInk = CrispDarkNumericInk,
         bdtNumericInk = CrispDarkNumericInk,
         kwdNumericInk = KwdDarkBlueDark

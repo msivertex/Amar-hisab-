@@ -71,6 +71,7 @@ import com.example.localization.AppStrings
 import com.example.localization.BdtFormatter
 import com.example.ui.components.AppCurrencyPickerSheet
 import com.example.ui.components.CrystalCard
+import com.example.ui.components.CurrencyStyledText
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalCrystalColors
 import java.text.SimpleDateFormat
@@ -285,15 +286,17 @@ fun LoansMultiCurrencySummaryCard(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Text(
+                            CurrencyStyledText(
                                 text = formatLoanCurrencyAmount(summary.totalPayableRemaining, cur.code, language),
+                                language = language,
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontFamily = JetBrainsMonoFamily,
                                     fontWeight = FontWeight.ExtraBold
                                 ),
                                 color = crystal.liabilityRed,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                enforceLtrPairOrder = true
                             )
                         }
                     }
@@ -322,15 +325,17 @@ fun LoansMultiCurrencySummaryCard(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Text(
+                            CurrencyStyledText(
                                 text = formatLoanCurrencyAmount(summary.totalReceivableRemaining, cur.code, language),
+                                language = language,
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontFamily = JetBrainsMonoFamily,
                                     fontWeight = FontWeight.ExtraBold
                                 ),
                                 color = crystal.assetGreen,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                enforceLtrPairOrder = true
                             )
                         }
                     }
