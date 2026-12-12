@@ -810,23 +810,13 @@ fun DetailedProfileSubPage(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            Brush.linearGradient(
-                                                listOf(provider.brandColor, provider.secondaryColor)
-                                            )
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = provider.en.take(1).uppercase(),
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                        color = Color.White
-                                    )
-                                }
+                                com.example.ui.components.MfsProviderEmblemBadge(
+                                    providerName = "${provider.en} ${provider.bn}",
+                                    brandColor = provider.brandColor,
+                                    secondaryColor = provider.secondaryColor,
+                                    size = 36.dp,
+                                    shape = RoundedCornerShape(11.dp)
+                                )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = provider.directoryLabel(lang),

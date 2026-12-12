@@ -478,7 +478,7 @@ fun SmartTransactionModal(
         )
     }
     val investmentAccounts = remember(accounts) {
-        accounts.filter { it.type == AccountType.INVESTMENT }
+        accounts.filter { it.type.isInvestmentOrBusiness }
     }
     val liquidAccounts = remember(accounts) {
         accounts.filter { it.type.isLiquid }
@@ -495,7 +495,7 @@ fun SmartTransactionModal(
     LaunchedEffect(isInvestmentReturnSelected, accounts) {
         if (isInvestmentReturnSelected) {
             val currentAcc = accounts.firstOrNull { it.id == selectedAccountId }
-            if (currentAcc?.type == AccountType.INVESTMENT && liquidAccounts.isNotEmpty()) {
+            if (currentAcc?.type?.isInvestmentOrBusiness == true && liquidAccounts.isNotEmpty()) {
                 selectedAccountId = liquidAccounts.first().id
             }
             if (selectedSourceInvestmentId == 0L && investmentAccounts.isNotEmpty()) {
@@ -987,10 +987,10 @@ fun SmartTransactionModal(
                                 maxLines = 2,
                                 modifier = Modifier.testTag("transfer_route_preview")
                             )
-                            if (activeAccount.type == AccountType.INVESTMENT || destAccount.type == AccountType.INVESTMENT) {
+                            if (activeAccount.type.isInvestmentOrBusiness || destAccount.type.isInvestmentOrBusiness) {
                                 Spacer(modifier = Modifier.height(4.dp))
                                 val investmentTransferHint = when {
-                                    destAccount.type == AccountType.INVESTMENT -> if (language == AppLanguage.BN) {
+                                    destAccount.type.isInvestmentOrBusiness -> if (language == AppLanguage.BN) {
                                         "মূলধন বিনিয়োগ • দৈনিক খরচ হিসেবে গণ্য হবে না"
                                     } else {
                                         "Capital Allocation • Not counted as a daily expense"
@@ -1590,7 +1590,7 @@ fun SmartTransactionModal(
                     }
                 )
 
-                if (mode == TransactionType.EXPENSE && activeAccount?.type == AccountType.INVESTMENT) {
+                if (mode == TransactionType.EXPENSE && activeAccount?.type?.isInvestmentOrBusiness == true) {
                     Surface(
                         color = crystal.warningAmberBg,
                         shape = RoundedCornerShape(12.dp),
@@ -1954,6 +1954,15 @@ fun SmartTransactionModal(
             val isOutgoingMode = mode == TransactionType.EXPENSE || mode == TransactionType.TRANSFER
             val isInsufficientBalance = isOutgoingMode &&
                 AccountBalanceGuard.isInsufficientForDeduction(effectiveAccountForGuard, evaluatedAmount)
+            val creditLimitWarningText = if (isOutgoingMode && !isInsufficientBalance && evaluatedAmount > 0.0) {
+                AccountBalanceGuard.creditLimitWarningMessage(
+                    account = effectiveAccountForGuard,
+                    projectedOutgoingAmount = evaluatedAmount,
+                    language = language
+                )
+            } else {
+                null
+            }
 
             if (isInsufficientBalance && effectiveAccountForGuard != null) {
                 Surface(
@@ -1968,6 +1977,22 @@ fun SmartTransactionModal(
                         text = AccountBalanceGuard.insufficientBalanceMessage(effectiveAccountForGuard, evaluatedAmount, language),
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                         color = crystal.liabilityRed,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    )
+                }
+            } else if (!creditLimitWarningText.isNullOrBlank()) {
+                Surface(
+                    color = crystal.warningAmberBg,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, crystal.warningAmber.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .testTag("tx_credit_limit_warning")
+                ) {
+                    Text(
+                        text = creditLimitWarningText,
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = crystal.warningAmber,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                     )
                 }

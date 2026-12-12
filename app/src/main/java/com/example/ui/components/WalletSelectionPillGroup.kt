@@ -62,7 +62,7 @@ fun WalletSelectionPillGroup(
     ) {
         accounts.forEach { acc ->
             val isSelected = selectedAccountId == acc.id
-            val walletName = AccountNameResolver.formatTransferEndpoint(acc, allAccounts, language)
+            val walletName = AccountNameResolver.formatWalletSelectorChipLabel(acc, allAccounts, language)
             val accentColor = resolveWalletChipAccentColor(
                 rawArgb = acc.colorArgb,
                 isDark = crystal.isDark,
@@ -129,9 +129,12 @@ fun WalletSelectionPillGroup(
 private fun resolveWalletChipIcon(type: AccountType): ImageVector = when (type) {
     AccountType.CASH -> Icons.Filled.AccountBalanceWallet
     AccountType.DEBIT_BANK -> Icons.Filled.AccountBalance
-    AccountType.MFS -> Icons.Filled.PhoneAndroid
     AccountType.CREDIT_CARD -> Icons.Filled.CreditCard
+    AccountType.PREPAID_CARD -> Icons.Filled.CreditCard
+    AccountType.MFS -> Icons.Filled.PhoneAndroid
+    AccountType.DIGITAL_WALLET -> Icons.Filled.AccountBalanceWallet
     AccountType.INVESTMENT -> Icons.AutoMirrored.Filled.TrendingUp
+    AccountType.BUSINESS -> Icons.AutoMirrored.Filled.TrendingUp
 }
 
 private fun resolveWalletChipAccentColor(

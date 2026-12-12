@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,6 +30,14 @@ import com.example.localization.AppLanguage
 import com.example.localization.BdtFormatter
 import com.example.ui.theme.LocalCrystalColors
 import kotlin.math.abs
+
+/**
+ * Global balance & card-number privacy flag toggled via the Eye icon next to Total Balance.
+ * When `true`, all visible monetary balances and masked card/wallet numbers render as privacy dots.
+ */
+val LocalBalancesHidden = compositionLocalOf { false }
+
+const val MASKED_BALANCE_TEXT = "••••••"
 
 /**
  * Currency display policy helper.
@@ -248,6 +257,17 @@ object CurrencyAmountTypography {
             }
         }
     }
+
+    /**
+     * Masks every `CODE AMOUNT` monetary pair inside an arbitrary formatted string when
+     * global privacy mode is active while preserving surrounding labels.
+     */
+    fun maskFormattedCurrencyPairs(rawText: String): String {
+        if (rawText.isEmpty()) return ""
+        val matches = currencyPairRegex.findAll(rawText).toList()
+        if (matches.isEmpty()) return MASKED_BALANCE_TEXT
+        return currencyPairRegex.replace(rawText, MASKED_BALANCE_TEXT)
+    }
 }
 
 /**
@@ -277,9 +297,11 @@ fun CurrencyAmountText(
     bdtFontScale: Float = 0.85f,
     minFontSize: TextUnit = 10.5.sp,
     textAlign: TextAlign = TextAlign.Unspecified,
+    respectPrivacyMode: Boolean = true,
     @Suppress("UNUSED_PARAMETER") arabicSymbolSupportedOverride: Boolean? = null
 ) {
     val crystal = LocalCrystalColors.current
+    val isPrivacyHidden = respectPrivacyMode && LocalBalancesHidden.current
     val currency = remember(currencyCode) { AppCurrency.fromCode(currencyCode) }
     val isBdt = currency.code.equals("BDT", ignoreCase = true)
     val isKwd = currency.code.equals("KWD", ignoreCase = true)
@@ -295,15 +317,12 @@ fun CurrencyAmountText(
 
     val resolvedColor = colorOverride ?: crystal.amountColorForCurrency(currency.code)
     val baseSp = if (style.fontSize.isSpecified) style.fontSize.value else 16f
-    val initialSp = when {
-        isBdt -> (baseSp * bdtFontScale).coerceAtLeast(minFontSize.value)
-        else -> baseSp.coerceAtLeast(minFontSize.value)
-    }
+    // Apply uniform scale across ALL currencies (BDT, KWD, USD, etc.) so every currency renders
+    // with the exact same calm, balanced font size as BDT without enlarging shorter decimals.
+    val initialSp = (baseSp * bdtFontScale).coerceAtLeast(minFontSize.value)
     val tightLetterSpacing = when {
-        isBdt -> (-0.55).sp
-        isKwd -> (-0.35).sp
         style.letterSpacing.isSpecified -> style.letterSpacing
-        else -> (-0.25).sp
+        else -> (-0.35).sp
     }
     val codeLetterSpacing = if (language != AppLanguage.EN) (-0.2).sp else tightLetterSpacing
 
@@ -341,6 +360,19 @@ fun CurrencyAmountText(
         textAlign = textAlign
     )
 
+    if (isPrivacyHidden) {
+        Text(
+            text = MASKED_BALANCE_TEXT,
+            style = fittedStyle.copy(letterSpacing = 1.5.sp),
+            color = resolvedColor,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Clip,
+            modifier = modifier
+        )
+        return
+    }
+
     Text(
         text = annotatedText,
         style = fittedStyle,
@@ -376,17 +408,26 @@ fun CurrencyStyledText(
     textAlign: TextAlign = TextAlign.Unspecified,
     amountFontFamily: FontFamily? = null,
     amountFontWeight: FontWeight? = null,
-    enforceLtrPairOrder: Boolean = false
+    enforceLtrPairOrder: Boolean = false,
+    respectPrivacyMode: Boolean = true
 ) {
+    val isPrivacyHidden = respectPrivacyMode && LocalBalancesHidden.current
+    val effectiveText = remember(text, isPrivacyHidden) {
+        if (isPrivacyHidden) CurrencyAmountTypography.maskFormattedCurrencyPairs(text) else text
+    }
     val baseFontSize = if (style.fontSize.isSpecified) style.fontSize else 14.sp
-    val styledText = remember(text, baseFontSize, language, amountFontFamily, amountFontWeight) {
-        CurrencyAmountTypography.styleFormattedCurrencyText(
-            rawText = text,
-            baseFontSize = baseFontSize,
-            language = language,
-            amountFontFamily = amountFontFamily,
-            amountFontWeight = amountFontWeight
-        )
+    val styledText = remember(effectiveText, baseFontSize, language, amountFontFamily, amountFontWeight, isPrivacyHidden) {
+        if (isPrivacyHidden) {
+            AnnotatedString(effectiveText)
+        } else {
+            CurrencyAmountTypography.styleFormattedCurrencyText(
+                rawText = effectiveText,
+                baseFontSize = baseFontSize,
+                language = language,
+                amountFontFamily = amountFontFamily,
+                amountFontWeight = amountFontWeight
+            )
+        }
     }
     val resolvedStyle = CurrencyAmountTypography.balancedStyle(
         style = style,

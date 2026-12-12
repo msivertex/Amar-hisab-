@@ -358,25 +358,66 @@ object AmarHisabNotificationManager {
             }
         }
 
-        // 2. Credit Card Utilization Alert (> 30%)
+        // 2. Credit Card Utilization & Limit Enforcement Alert (> 30% / >= 80% / 100% / Over Limit)
         if (prefs.notifCreditAlerts) {
             accounts.filter { it.type == AccountType.CREDIT_CARD && it.creditLimit > 0.0 }.forEach { cc ->
                 val util = cc.utilizationPercent
-                if (util > 30) {
-                    val dedupKey = "${KEY_DEDUP_PREFIX}cc_${cc.id}_$dayKey"
+                if (cc.isOverCreditLimit || cc.isAtCreditLimit || util > 30) {
+                    val tierKey = when {
+                        cc.isOverCreditLimit -> "over"
+                        cc.isAtCreditLimit -> "reached"
+                        cc.isApproachingCreditLimit -> "near"
+                        else -> "util"
+                    }
+                    val dedupKey = "${KEY_DEDUP_PREFIX}cc_${cc.id}_${tierKey}_$dayKey"
                     if (!store.getBoolean(dedupKey, false)) {
                         store.edit().putBoolean(dedupKey, true).apply()
                         val utilLabel = if (isBn) BdtFormatter.toBanglaDigits("$util%") else "$util%"
                         val balStr = BdtFormatter.formatCurrency(cc.balance, cc.currencyCode, prefs.language)
-                        val title = if (isBn) {
-                            "${cc.name} কার্ড ব্যবহার $utilLabel"
-                        } else {
-                            "${cc.name} Card Utilization at $utilLabel"
+                        val limitStr = BdtFormatter.formatCurrency(cc.creditLimit, cc.currencyCode, prefs.language)
+                        val title = when {
+                            cc.isOverCreditLimit -> if (isBn) {
+                                "${cc.name} ক্রেডিট লিমিট অতিক্রম করেছে"
+                            } else {
+                                "${cc.name} Credit Limit Exceeded"
+                            }
+                            cc.isAtCreditLimit -> if (isBn) {
+                                "${cc.name} ক্রেডিট লিমিট পূর্ণ হয়েছে ($utilLabel)"
+                            } else {
+                                "${cc.name} Credit Limit Reached ($utilLabel)"
+                            }
+                            cc.isApproachingCreditLimit -> if (isBn) {
+                                "${cc.name} ক্রেডিট লিমিটের কাছাকাছি ($utilLabel)"
+                            } else {
+                                "${cc.name} Approaching Credit Limit ($utilLabel)"
+                            }
+                            else -> if (isBn) {
+                                "${cc.name} কার্ড ব্যবহার $utilLabel"
+                            } else {
+                                "${cc.name} Card Utilization at $utilLabel"
+                            }
                         }
-                        val body = if (isBn) {
-                            "বর্তমান বকেয়া $balStr। নিরাপদ সীমার জন্য ৩০%-এর নিচে রাখুন।"
-                        } else {
-                            "Current balance $balStr. Keep utilization below 30% for healthy credit."
+                        val body = when {
+                            cc.isOverCreditLimit -> if (isBn) {
+                                "বর্তমান বকেয়া $balStr (লিমিট $limitStr)। নতুন খরচ সীমিত — দ্রুত পরিশোধ করুন।"
+                            } else {
+                                "Outstanding due $balStr exceeds limit $limitStr. New charges are restricted."
+                            }
+                            cc.isAtCreditLimit -> if (isBn) {
+                                "বর্তমান বকেয়া $balStr — লিমিট $limitStr সম্পূর্ণ ব্যবহৃত হয়েছে।"
+                            } else {
+                                "Outstanding due $balStr has reached your $limitStr credit limit."
+                            }
+                            cc.isApproachingCreditLimit -> if (isBn) {
+                                "বর্তমান বকেয়া $balStr (লিমিট $limitStr)। লিমিটের কাছাকাছি পৌঁছেছে।"
+                            } else {
+                                "Outstanding due $balStr is nearing your $limitStr credit limit."
+                            }
+                            else -> if (isBn) {
+                                "বর্তমান বকেয়া $balStr। নিরাপদ সীমার জন্য ৩০%-এর নিচে রাখুন।"
+                            } else {
+                                "Current balance $balStr. Keep utilization below 30% for healthy credit."
+                            }
                         }
                         postSystemNotification(
                             context = context,
@@ -388,7 +429,7 @@ object AmarHisabNotificationManager {
                             avatarUrl = prefs.effectiveAvatarUrl
                         )
                         newlyTriggered += NotificationLogItem(
-                            id = "threshold_cc_${cc.id}_$dayKey",
+                            id = "threshold_cc_${cc.id}_${tierKey}_$dayKey",
                             title = title,
                             body = body,
                             category = NotificationCategory.HIGH_SPEND_CARD,

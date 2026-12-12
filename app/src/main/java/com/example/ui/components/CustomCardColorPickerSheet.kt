@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -348,13 +349,21 @@ fun CustomCardColorPickerSheet(
                 }
             }
 
-            AccountVisualCard(
-                account = livePreviewAccount,
-                language = language,
-                strings = strings,
-                compact = true,
-                modifier = Modifier.testTag("custom_color_live_card_preview")
-            )
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                AccountVisualCard(
+                    account = livePreviewAccount,
+                    language = language,
+                    strings = strings,
+                    compact = true,
+                    modifier = Modifier
+                        .widthIn(max = StandardCardMetrics.MAX_COMPACT_CARD_WIDTH)
+                        .fillMaxWidth()
+                        .testTag("custom_color_live_card_preview")
+                )
+            }
 
             // Compact Mode Toggle: 2D Spectrum vs RGB Fine-Tune Sliders
             Row(

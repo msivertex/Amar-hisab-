@@ -40,24 +40,121 @@ enum class AuthMode {
 }
 
 enum class AccountType {
+    CASH,
     DEBIT_BANK,
     CREDIT_CARD,
+    PREPAID_CARD,
     MFS,
-    CASH,
-    INVESTMENT;
+    DIGITAL_WALLET,
+    INVESTMENT,
+    BUSINESS;
 
     val isLiquid: Boolean
-        get() = this == DEBIT_BANK || this == MFS || this == CASH
+        get() = this == CASH ||
+            this == DEBIT_BANK ||
+            this == PREPAID_CARD ||
+            this == MFS ||
+            this == DIGITAL_WALLET
 
     val isAsset: Boolean
         get() = this != CREDIT_CARD
+
+    val isBankOrCard: Boolean
+        get() = this == DEBIT_BANK || this == CREDIT_CARD || this == PREPAID_CARD
+
+    val isWallet: Boolean
+        get() = this == MFS || this == DIGITAL_WALLET
+
+    val isInvestmentOrBusiness: Boolean
+        get() = this == INVESTMENT || this == BUSINESS
+
+    val countsAsCard: Boolean
+        get() = this == DEBIT_BANK ||
+            this == CREDIT_CARD ||
+            this == PREPAID_CARD ||
+            this == MFS ||
+            this == DIGITAL_WALLET
 }
 
-enum class BankSubtype(val en: String, val bn: String) {
-    SALARY("Salary Account", "স্যালারি অ্যাকাউন্ট"),
-    SAVINGS("Savings Account", "সেভিংস অ্যাকাউন্ট");
+enum class BankSubtype(
+    val en: String,
+    val bn: String,
+    val hi: String = en,
+    val ar: String = en
+) {
+    SALARY(
+        en = "Salary Account",
+        bn = "স্যালারি অ্যাকাউন্ট",
+        hi = "सैलरी अकाउंट",
+        ar = "حساب راتب"
+    ),
+    SAVINGS(
+        en = "Savings Account",
+        bn = "সেভিংস অ্যাকাউন্ট",
+        hi = "सेविंग्स अकाउंट",
+        ar = "حساب توفير"
+    ),
+    CURRENT(
+        en = "Current Account",
+        bn = "কারেন্ট অ্যাকাউন্ট",
+        hi = "करंट अकाउंट",
+        ar = "حساب جاري"
+    ),
+    DPS(
+        en = "DPS / Recurring Deposit",
+        bn = "ডিপিএস / সঞ্চয়ী",
+        hi = "डीपीएस / आवर्ती जमा",
+        ar = "وديعة متكررة"
+    ),
+    FDR(
+        en = "FDR / Fixed Deposit",
+        bn = "এফডিআর / স্থায়ী আমানত",
+        hi = "एफडीआर / सावधि जमा",
+        ar = "وديعة ثابتة"
+    ),
+    ISLAMIC(
+        en = "Islamic / Mudarabah",
+        bn = "ইসলামিক / মুদারাবাহ",
+        hi = "इस्लामिक / मुदारबा",
+        ar = "حساب إسلامي / وكالة"
+    ),
+    FOREIGN_CURRENCY(
+        en = "Foreign Currency",
+        bn = "বৈদেশিক মুদ্রা অ্যাকাউন্ট",
+        hi = "विदेशी मुद्रा अकाउंट",
+        ar = "حساب عملة أجنبية"
+    );
 
-    fun label(lang: AppLanguage): String = if (lang.isBangla) bn else en
+    fun label(lang: AppLanguage): String = when (lang) {
+        AppLanguage.BN -> bn
+        AppLanguage.HI -> hi
+        AppLanguage.AR -> ar
+        else -> en
+    }
+
+    companion object {
+        fun fromStored(raw: String?): BankSubtype? {
+            val cleaned = raw?.trim().orEmpty()
+            if (cleaned.isBlank()) return null
+            val lower = cleaned.lowercase(java.util.Locale.ROOT)
+            return entries.firstOrNull { subtype ->
+                subtype.name.equals(cleaned, ignoreCase = true) ||
+                    subtype.en.equals(cleaned, ignoreCase = true) ||
+                    subtype.bn.equals(cleaned, ignoreCase = true) ||
+                    subtype.hi.equals(cleaned, ignoreCase = true) ||
+                    subtype.ar.equals(cleaned, ignoreCase = true)
+            } ?: when {
+                lower.contains("salary") || lower.contains("স্যালারি") || lower.contains("বেতন") -> SALARY
+                lower.contains("saving") || lower.contains("সেভিংস") -> SAVINGS
+                lower.contains("current") || lower.contains("checking") || lower.contains("কারেন্ট") -> CURRENT
+                lower.contains("dps") || lower.contains("recurring") || lower.contains("ডিপিএস") || lower.contains("সঞ্চয়ী") -> DPS
+                lower.contains("fdr") || lower.contains("fixed deposit") || lower.contains("এফডিআর") || lower.contains("স্থায়ী") -> FDR
+                lower.contains("islamic") || lower.contains("mudarabah") || lower.contains("wakala") || lower.contains("ইসলামিক") || lower.contains("মুদারাবাহ") -> ISLAMIC
+                lower.contains("foreign") || lower.contains("forex") || lower.contains("rfcd") || lower.contains("বৈদেশিক") -> FOREIGN_CURRENCY
+                else -> null
+            }
+        }
+    }
 }
 
 enum class CardNetwork(val label: String) {

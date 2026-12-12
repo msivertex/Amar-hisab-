@@ -98,7 +98,8 @@ data class UserPrefs(
     val driveLastLocalModifiedAtMillis: Long = 0L,
     val driveFolderLinked: Boolean = false,
     val lastLocalOwnerEmail: String = "",
-    val customLabelTranslationsJson: String = ""
+    val customLabelTranslationsJson: String = "",
+    val hideBalances: Boolean = false
 ) {
     val userCountry: AppCountry
         get() = AppCountry.fromCode(userCountryCode)
@@ -227,6 +228,7 @@ class UserPreferencesRepository(private val context: Context) {
         val DRIVE_FOLDER_LINKED = booleanPreferencesKey("drive_folder_linked")
         val LAST_LOCAL_OWNER_EMAIL = stringPreferencesKey("last_local_owner_email")
         val CUSTOM_LABEL_TRANSLATIONS_JSON = stringPreferencesKey("custom_label_translations_json")
+        val HIDE_BALANCES = booleanPreferencesKey("hide_balances")
     }
 
     val userPrefs: Flow<UserPrefs> = context.dataStore.data.map { prefs ->
@@ -364,7 +366,8 @@ class UserPreferencesRepository(private val context: Context) {
             driveLastLocalModifiedAtMillis = prefs[Keys.DRIVE_LAST_LOCAL_MODIFIED_AT] ?: 0L,
             driveFolderLinked = prefs[Keys.DRIVE_FOLDER_LINKED] ?: false,
             lastLocalOwnerEmail = prefs[Keys.LAST_LOCAL_OWNER_EMAIL] ?: "",
-            customLabelTranslationsJson = prefs[Keys.CUSTOM_LABEL_TRANSLATIONS_JSON] ?: ""
+            customLabelTranslationsJson = prefs[Keys.CUSTOM_LABEL_TRANSLATIONS_JSON] ?: "",
+            hideBalances = prefs[Keys.HIDE_BALANCES] ?: false
         ).also { resolved ->
             StartupThemeCache.syncFromPrefs(context, resolved)
             if (resolved.customLabelTranslationsJson.isNotBlank()) {
@@ -382,6 +385,12 @@ class UserPreferencesRepository(private val context: Context) {
             } else {
                 prefs[Keys.CUSTOM_LABEL_TRANSLATIONS_JSON] = json
             }
+        }
+    }
+
+    suspend fun setHideBalances(hidden: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.HIDE_BALANCES] = hidden
         }
     }
 

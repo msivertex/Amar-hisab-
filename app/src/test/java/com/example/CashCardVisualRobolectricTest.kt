@@ -53,8 +53,12 @@ class CashCardVisualRobolectricTest {
 
         composeRule.onNodeWithTag("cash_wallet_visual_card_101").assertIsDisplayed()
         composeRule.onNodeWithTag("cash_wallet_emblem_101").assertIsDisplayed()
-        composeRule.onNodeWithText("KWD").assertIsDisplayed()
-        composeRule.onNodeWithText("নগদ নোট ও কয়েন").assertIsDisplayed()
+        composeRule.onNodeWithTag("card_currency_flag_pill").assertIsDisplayed()
+        composeRule.onNodeWithText("নগদ দিনার").assertIsDisplayed()
+        assertEquals(
+            0,
+            composeRule.onAllNodesWithText("নগদ নোট ও কয়েন").fetchSemanticsNodes().size
+        )
         // Middle "নগদ" pill badge must be removed for a clean layout
         assertEquals(
             0,
@@ -73,6 +77,70 @@ class CashCardVisualRobolectricTest {
             0,
             composeRule.onAllNodesWithText("••••", substring = true).fetchSemanticsNodes().size
         )
+    }
+
+    @Test
+    fun moneyBagCardPreservesCustomTitleAndShowsCurrencyAwareCashSubtitleInBnAndEn() {
+        val bdtBag = AccountEntity(
+            id = 301L,
+            name = "Money Bag",
+            bankOrProvider = "Physical Cash",
+            type = AccountType.CASH,
+            balance = 8500.0,
+            currencyCode = "BDT",
+            colorArgb = 0xFF10B981
+        )
+        val kwdBag = bdtBag.copy(id = 302L, currencyCode = "KWD")
+        val inrBag = bdtBag.copy(id = 303L, currencyCode = "INR")
+
+        composeRule.setContent {
+            AmarHisabTheme(darkTheme = true) {
+                Column {
+                    AccountVisualCard(
+                        account = bdtBag,
+                        language = AppLanguage.BN,
+                        strings = StringsProvider.bangla
+                    )
+                    AccountVisualCard(
+                        account = kwdBag,
+                        language = AppLanguage.BN,
+                        strings = StringsProvider.bangla
+                    )
+                    AccountVisualCard(
+                        account = inrBag,
+                        language = AppLanguage.BN,
+                        strings = StringsProvider.bangla
+                    )
+                    AccountVisualCard(
+                        account = bdtBag.copy(id = 304L),
+                        language = AppLanguage.EN,
+                        strings = StringsProvider.english
+                    )
+                    AccountVisualCard(
+                        account = kwdBag.copy(id = 305L),
+                        language = AppLanguage.EN,
+                        strings = StringsProvider.english
+                    )
+                    AccountVisualCard(
+                        account = inrBag.copy(id = 306L),
+                        language = AppLanguage.EN,
+                        strings = StringsProvider.english
+                    )
+                }
+            }
+        }
+
+        // Custom top title "Money Bag" remains intact on all cards
+        assertEquals(6, composeRule.onAllNodesWithText("Money Bag").fetchSemanticsNodes().size)
+        // Clean Bengali & English currency-aware cash subtitles replace "নগদ নোট ও কয়েন"
+        composeRule.onNodeWithText("নগদ টাকা").assertIsDisplayed()
+        composeRule.onNodeWithText("নগদ দিনার").assertIsDisplayed()
+        composeRule.onNodeWithText("নগদ রুপি").assertIsDisplayed()
+        composeRule.onNodeWithText("Cash Taka").assertIsDisplayed()
+        composeRule.onNodeWithText("Cash Dinar").assertIsDisplayed()
+        composeRule.onNodeWithText("Cash Rupee").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithText("নগদ নোট ও কয়েন").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithText("Banknotes & Coins").fetchSemanticsNodes().size)
     }
 
     @Test
@@ -124,9 +192,9 @@ class CashCardVisualRobolectricTest {
             0,
             composeRule.onAllNodesWithTag("cash_wallet_visual_card_203").fetchSemanticsNodes().size
         )
-        // Bank & MFS cards preserve their original contactless icon and masked digits
+        // Bank card preserves its original contactless icon and both cards preserve masked digits
         assertTrue(
-            composeRule.onAllNodesWithContentDescription("Contactless Payment").fetchSemanticsNodes().size >= 2
+            composeRule.onAllNodesWithContentDescription("Contactless Payment").fetchSemanticsNodes().isNotEmpty()
         )
         assertTrue(
             composeRule.onAllNodesWithText("4821", substring = true).fetchSemanticsNodes().isNotEmpty()

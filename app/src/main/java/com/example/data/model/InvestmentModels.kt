@@ -97,11 +97,93 @@ object BusinessSectorCatalog {
         )
     )
 
+    val investmentPresets: List<BusinessSectorPreset> = listOf(
+        BusinessSectorPreset(
+            id = "dps_fdr",
+            en = "DPS / FDR",
+            bn = "ডিপিএস / এফডিআর",
+            accentColor = Color(0xFF0EA5E9),
+            shortBadgeEn = "DPS / FDR",
+            shortBadgeBn = "ডিপিএস / এফডিআর",
+            hi = "डीपीएस / एफडीआर",
+            ar = "ودائع ادخارية",
+            shortBadgeHi = "डीपीएस / एफडीआर",
+            shortBadgeAr = "ودائع"
+        ),
+        BusinessSectorPreset(
+            id = "sanchaypatra_bonds",
+            en = "Sanchaypatra / Bonds",
+            bn = "সঞ্চয়পত্র / বন্ড",
+            accentColor = Color(0xFF10B981),
+            shortBadgeEn = "BONDS",
+            shortBadgeBn = "সঞ্চয়পত্র",
+            hi = "बॉन्ड / बचत प्रमाणपत्र",
+            ar = "سندات ادخار",
+            shortBadgeHi = "बॉन्ड",
+            shortBadgeAr = "سندات"
+        ),
+        BusinessSectorPreset(
+            id = "stocks_shares",
+            en = "Stocks / Shares",
+            bn = "শেয়ার বাজার",
+            accentColor = Color(0xFF8B5CF6),
+            shortBadgeEn = "STOCKS",
+            shortBadgeBn = "শেয়ার বাজার",
+            hi = "शेयर बाजार",
+            ar = "الأسهم",
+            shortBadgeHi = "शेयर",
+            shortBadgeAr = "أسهم"
+        ),
+        BusinessSectorPreset(
+            id = "gold_bullion",
+            en = "Gold & Bullion",
+            bn = "স্বর্ণ বিনিয়োগ",
+            accentColor = Color(0xFFF59E0B),
+            shortBadgeEn = "GOLD",
+            shortBadgeBn = "স্বর্ণ",
+            hi = "सोना निवेश",
+            ar = "الذهب",
+            shortBadgeHi = "सोना",
+            shortBadgeAr = "ذهب"
+        ),
+        BusinessSectorPreset(
+            id = "mutual_fund",
+            en = "Mutual Fund",
+            bn = "মিউচুয়াল ফান্ড",
+            accentColor = Color(0xFF6366F1),
+            shortBadgeEn = "MUTUAL FUND",
+            shortBadgeBn = "মিউচুয়াল ফান্ড",
+            hi = "म्यूचुअल फंड",
+            ar = "صندوق استثماري",
+            shortBadgeHi = "फंड",
+            shortBadgeAr = "صندوق"
+        ),
+        BusinessSectorPreset(
+            id = "inv_real_estate",
+            en = "Real Estate",
+            bn = "রিয়েল এস্টেট",
+            accentColor = Color(0xFF14B8A6),
+            shortBadgeEn = "REAL ESTATE",
+            shortBadgeBn = "রিয়েল এস্টেট",
+            hi = "रियल एस्टेट",
+            ar = "العقارات",
+            shortBadgeHi = "रियल एस्टेट",
+            shortBadgeAr = "العقارات"
+        )
+    )
+
+    fun presetsFor(type: AccountType): List<BusinessSectorPreset> =
+        if (type == AccountType.BUSINESS) {
+            presets
+        } else {
+            investmentPresets.filterNot { it.id == "inv_real_estate" } + presets
+        }
+
     fun findMatchingSector(rawSector: String): BusinessSectorPreset? {
         val cleaned = rawSector.trim()
         if (cleaned.isBlank()) return null
         val norm = com.example.localization.CustomLabelLocalizationEngine.normalizeKey(cleaned)
-        return presets.firstOrNull { preset ->
+        return (presets + investmentPresets).firstOrNull { preset ->
             preset.id.equals(cleaned, ignoreCase = true) ||
                 com.example.localization.CustomLabelLocalizationEngine.normalizeKey(preset.en) == norm ||
                 com.example.localization.CustomLabelLocalizationEngine.normalizeKey(preset.bn) == norm ||
@@ -204,7 +286,7 @@ object InvestmentMetricsCalculator {
         if (tx.type != TransactionType.TRANSFER) return false
         val fromAcc = accountsById[tx.accountId]
         val toAcc = tx.toAccountId?.let { accountsById[it] }
-        return fromAcc?.type == AccountType.INVESTMENT || toAcc?.type == AccountType.INVESTMENT
+        return fromAcc?.type?.isInvestmentOrBusiness == true || toAcc?.type?.isInvestmentOrBusiness == true
     }
 
     private fun resolveTargetInvestmentAccount(
@@ -235,7 +317,7 @@ object InvestmentMetricsCalculator {
         transactions: List<TransactionEntity>,
         marketSnapshot: MarketSnapshot
     ): Map<Long, Double> {
-        val investmentAccounts = accounts.filter { it.type == AccountType.INVESTMENT }
+        val investmentAccounts = accounts.filter { it.type.isInvestmentOrBusiness }
         if (investmentAccounts.isEmpty()) return emptyMap()
         val invById = investmentAccounts.associateBy { it.id }
         val totals = mutableMapOf<Long, Double>()
@@ -264,7 +346,7 @@ object InvestmentMetricsCalculator {
         transactions: List<TransactionEntity>,
         marketSnapshot: MarketSnapshot
     ): Map<String, Double> {
-        val investmentAccounts = accounts.filter { it.type == AccountType.INVESTMENT }
+        val investmentAccounts = accounts.filter { it.type.isInvestmentOrBusiness }
         val invById = investmentAccounts.associateBy { it.id }
         val singleInvestmentCurrency = investmentAccounts
             .map { AppCurrency.fromCode(it.currencyCode).code }
@@ -292,7 +374,7 @@ object InvestmentMetricsCalculator {
 
     fun investedBalancesByCurrency(accounts: List<AccountEntity>): Map<String, Double> {
         return accounts
-            .filter { it.type == AccountType.INVESTMENT }
+            .filter { it.type.isInvestmentOrBusiness }
             .groupBy { AppCurrency.fromCode(it.currencyCode).code }
             .mapValues { (_, list) -> list.sumOf { it.balance.coerceAtLeast(0.0) } }
     }
@@ -303,7 +385,7 @@ object InvestmentMetricsCalculator {
         marketSnapshot: MarketSnapshot
     ): Double {
         return accounts
-            .filter { it.type == AccountType.INVESTMENT }
+            .filter { it.type.isInvestmentOrBusiness }
             .sumOf { acc ->
                 marketSnapshot.convertCurrencyCode(
                     amount = acc.balance.coerceAtLeast(0.0),
@@ -338,7 +420,7 @@ object InvestmentMetricsCalculator {
         return transactions
             .filter { tx ->
                 tx.type == TransactionType.TRANSFER &&
-                    tx.toAccountId?.let { accountsById[it]?.type == AccountType.INVESTMENT } == true
+                    tx.toAccountId?.let { accountsById[it]?.type?.isInvestmentOrBusiness == true } == true
             }
             .sumOf { tx ->
                 marketSnapshot.convertCurrencyCode(

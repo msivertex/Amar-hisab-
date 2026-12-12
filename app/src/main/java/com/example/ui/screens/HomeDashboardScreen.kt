@@ -58,6 +58,8 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material.icons.filled.TrendingDown
 import androidx.compose.material.icons.filled.TrendingUp
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -68,6 +70,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -100,6 +103,7 @@ import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -124,15 +128,16 @@ import com.example.localization.AppLanguage
 import com.example.localization.AppStrings
 import com.example.localization.BdtFormatter
 import com.example.ui.components.AccountVisualCard
-import com.example.ui.components.CardNetworkOrProviderBadge
 import com.example.ui.components.CashWalletCompactCard
 import com.example.ui.components.CategoryIconBadge
 import com.example.ui.components.CrystalCard
 import com.example.ui.components.CurrencyAmountText
 import com.example.ui.components.CurrencyStyledText
 import com.example.ui.components.InvestmentBusinessCompactCard
+import com.example.ui.components.LocalBalancesHidden
+import com.example.ui.components.MASKED_BALANCE_TEXT
+import com.example.ui.components.StandardCardMetrics
 import com.example.ui.components.UserProfileAvatar
-import com.example.ui.components.resolveAccountCardGradient
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalCrystalColors
 import com.example.ui.theme.NumericCompactCardBalanceStyle
@@ -170,7 +175,8 @@ fun HomeDashboardScreen(
     onOpenPlan: () -> Unit = {},
     marketSyncState: MarketSyncUiState = MarketSyncUiState(),
     onOpenLiveMarket: () -> Unit = {},
-    onOpenAddAccount: () -> Unit = onOpenAllAccounts
+    onOpenAddAccount: () -> Unit = onOpenAllAccounts,
+    onTogglePrivacy: (() -> Unit)? = null
 ) {
     val crystal = LocalCrystalColors.current
     val lang = state.prefs.language
@@ -195,6 +201,24 @@ fun HomeDashboardScreen(
                 style = com.example.core.HapticStyle.LIGHT_TAP,
                 enabled = true
             )
+        }
+    }
+
+    val standalonePrivacyState = remember(state.prefs.hideBalances) {
+        mutableStateOf(state.prefs.hideBalances)
+    }
+    val parentPrivacyHidden = LocalBalancesHidden.current
+    val isBalancesHidden = if (onTogglePrivacy != null) {
+        parentPrivacyHidden || state.prefs.hideBalances
+    } else {
+        standalonePrivacyState.value
+    }
+    val handleTogglePrivacy: () -> Unit = {
+        triggerHaptic()
+        if (onTogglePrivacy != null) {
+            onTogglePrivacy()
+        } else {
+            standalonePrivacyState.value = !standalonePrivacyState.value
         }
     }
 
@@ -306,6 +330,7 @@ fun HomeDashboardScreen(
     }
     val displayNetWorth = state.netWorth.netWorth
 
+    CompositionLocalProvider(LocalBalancesHidden provides isBalancesHidden) {
     Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
@@ -370,6 +395,8 @@ fun HomeDashboardScreen(
                                     language = lang,
                                     strings = strings,
                                     mainCurrencyCode = mainCurCode,
+                                    isPrivacyHidden = isBalancesHidden,
+                                    onTogglePrivacy = handleTogglePrivacy,
                                     onOpenAllAccounts = {
                                         triggerHaptic()
                                         onOpenAllAccounts()
@@ -385,48 +412,66 @@ fun HomeDashboardScreen(
                                         .fillMaxWidth()
                                         .height(IntrinsicSize.Max)
                                         .testTag("summary_dual_cards"),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     CrystalCard(
                                         modifier = Modifier
                                             .weight(1f)
                                             .fillMaxHeight()
                                             .testTag("summary_dual_balance_card"),
+                                        cornerRadius = 18.dp,
                                         elevated = true,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                         onClick = {
                                             triggerHaptic()
                                             onOpenAllAccounts()
                                         }
                                     ) {
                                         Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(20.dp),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                                         ) {
-                                            Box(
+                                            Row(
                                                 modifier = Modifier
-                                                    .size(28.dp)
-                                                    .clip(RoundedCornerShape(9.dp))
-                                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
-                                                contentAlignment = Alignment.Center
+                                                    .weight(1f)
+                                                    .testTag("dual_balance_header_left"),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                                             ) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.AccountBalanceWallet,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(16.dp)
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(18.dp)
+                                                        .clip(RoundedCornerShape(5.5.dp))
+                                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.AccountBalanceWallet,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(11.dp)
+                                                    )
+                                                }
+                                                CompactCardHeaderTitle(
+                                                    text = strings.totalBalance,
+                                                    color = crystal.mutedText,
+                                                    isBangla = lang.isBangla,
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("dual_balance_title")
                                                 )
                                             }
-                                            Text(
-                                                text = strings.totalBalance,
-                                                style = MaterialTheme.typography.labelMedium.copy(
-                                                    fontWeight = FontWeight.Normal
-                                                ),
-                                                color = crystal.mutedText,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                            PrivacyEyeToggleButton(
+                                                isHidden = isBalancesHidden,
+                                                language = lang,
+                                                onClick = handleTogglePrivacy,
+                                                compact = true
                                             )
                                         }
-                                        Spacer(modifier = Modifier.height(10.dp))
+                                        Spacer(modifier = Modifier.height(4.dp))
                                         val mainEntry = homeCurrencyBalances.first()
                                         val secondaryEntries = homeCurrencyBalances.drop(1)
                                         CurrencyAmountText(
@@ -435,6 +480,7 @@ fun HomeDashboardScreen(
                                             language = lang,
                                             style = NumericSummaryPrimaryStyle.copy(
                                                 fontSize = 18.5.sp,
+                                                lineHeight = TextUnit.Unspecified,
                                                 fontWeight = FontWeight.ExtraBold
                                             ),
                                             isBalance = true,
@@ -445,7 +491,7 @@ fun HomeDashboardScreen(
                                                 .fillMaxWidth()
                                                 .testTag("home_total_balance_primary_amount")
                                         )
-                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Spacer(modifier = Modifier.height(1.5.dp))
                                         if (secondaryEntries.isNotEmpty()) {
                                             val firstExtra = secondaryEntries.first()
                                             CurrencyAmountText(
@@ -454,6 +500,7 @@ fun HomeDashboardScreen(
                                                 language = lang,
                                                 style = NumericSummarySecondaryStyle.copy(
                                                     fontSize = 15.sp,
+                                                    lineHeight = TextUnit.Unspecified,
                                                     fontWeight = FontWeight.Bold
                                                 ),
                                                 isBalance = true,
@@ -465,15 +512,24 @@ fun HomeDashboardScreen(
                                                     .testTag("dual_balance_currency_${firstExtra.currency.code}")
                                             )
                                         } else {
-                                            Text(
-                                                text = strings.liquidAssetsHint,
-                                                style = MaterialTheme.typography.bodySmall.copy(
-                                                    fontWeight = FontWeight.Normal
-                                                ),
-                                                color = crystal.mutedText,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 21.dp),
+                                                contentAlignment = Alignment.CenterStart
+                                            ) {
+                                                Text(
+                                                    text = strings.liquidAssetsHint,
+                                                    style = MaterialTheme.typography.bodySmall.copy(
+                                                        fontWeight = FontWeight.Normal,
+                                                        lineHeight = 14.sp,
+                                                        platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                                    ),
+                                                    color = crystal.mutedText,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                         }
                                     }
 
@@ -482,20 +538,25 @@ fun HomeDashboardScreen(
                                             .weight(1f)
                                             .fillMaxHeight()
                                             .testTag("summary_dual_spent_card"),
+                                        cornerRadius = 18.dp,
                                         elevated = true,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                         onClick = {
                                             triggerHaptic()
                                             onSeeAllActivity()
                                         }
                                     ) {
                                         Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(20.dp),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
                                             Box(
                                                 modifier = Modifier
-                                                    .size(28.dp)
-                                                    .clip(RoundedCornerShape(9.dp))
+                                                    .size(18.dp)
+                                                    .clip(RoundedCornerShape(5.5.dp))
                                                     .background(crystal.liabilityRed.copy(alpha = 0.14f)),
                                                 contentAlignment = Alignment.Center
                                             ) {
@@ -503,26 +564,26 @@ fun HomeDashboardScreen(
                                                     imageVector = Icons.Filled.TrendingDown,
                                                     contentDescription = null,
                                                     tint = crystal.liabilityRed,
-                                                    modifier = Modifier.size(16.dp)
+                                                    modifier = Modifier.size(11.dp)
                                                 )
                                             }
-                                            Text(
+                                            CompactCardHeaderTitle(
                                                 text = strings.spentThisMonth,
-                                                style = MaterialTheme.typography.labelMedium.copy(
-                                                    fontWeight = FontWeight.Normal
-                                                ),
                                                 color = crystal.mutedText,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                                isBangla = lang.isBangla,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("dual_spent_title")
                                             )
                                         }
-                                        Spacer(modifier = Modifier.height(10.dp))
+                                        Spacer(modifier = Modifier.height(4.dp))
                                         CurrencyAmountText(
                                             amount = state.spentThisMonth,
                                             currencyCode = mainCurCode,
                                             language = lang,
                                             style = NumericSummaryPrimaryStyle.copy(
                                                 fontSize = 18.5.sp,
+                                                lineHeight = TextUnit.Unspecified,
                                                 fontWeight = FontWeight.ExtraBold
                                             ),
                                             isBalance = true,
@@ -533,10 +594,11 @@ fun HomeDashboardScreen(
                                                 .fillMaxWidth()
                                                 .testTag("home_spent_month_amount")
                                         )
-                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Spacer(modifier = Modifier.height(1.5.dp))
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .heightIn(min = 21.dp)
                                                 .semantics(mergeDescendants = true) {}
                                                 .testTag("home_daily_avg_text"),
                                             verticalAlignment = Alignment.CenterVertically,
@@ -546,7 +608,9 @@ fun HomeDashboardScreen(
                                                 text = "${strings.dailyAverageLabel}:",
                                                 style = MaterialTheme.typography.bodySmall.copy(
                                                     fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Normal
+                                                    lineHeight = 14.sp,
+                                                    fontWeight = FontWeight.Normal,
+                                                    platformStyle = PlatformTextStyle(includeFontPadding = false)
                                                 ),
                                                 color = crystal.mutedText,
                                                 maxLines = 1,
@@ -558,6 +622,7 @@ fun HomeDashboardScreen(
                                                 language = lang,
                                                 style = NumericInlineMetricStyle.copy(
                                                     fontSize = 11.5.sp,
+                                                    lineHeight = TextUnit.Unspecified,
                                                     fontWeight = FontWeight.Medium
                                                 ),
                                                 isBalance = true,
@@ -865,7 +930,11 @@ fun HomeDashboardScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = BdtFormatter.formatCurrency(loan.remainingAmount, loan.currencyCode, lang),
+                                            text = if (isBalancesHidden) {
+                                                MASKED_BALANCE_TEXT
+                                            } else {
+                                                BdtFormatter.formatCurrency(loan.remainingAmount, loan.currencyCode, lang)
+                                            },
                                             style = MaterialTheme.typography.labelLarge.copy(
                                                 fontFamily = JetBrainsMonoFamily,
                                                 fontWeight = FontWeight.Bold
@@ -955,7 +1024,11 @@ fun HomeDashboardScreen(
                                                 modifier = Modifier.weight(1f)
                                             )
                                             Text(
-                                                text = "${BdtFormatter.formatCurrency(goal.savedAmount, goal.currencyCode, lang)} / ${BdtFormatter.formatCurrency(goal.targetAmount, goal.currencyCode, lang)}",
+                                                text = if (isBalancesHidden) {
+                                                    "$MASKED_BALANCE_TEXT / $MASKED_BALANCE_TEXT"
+                                                } else {
+                                                    "${BdtFormatter.formatCurrency(goal.savedAmount, goal.currencyCode, lang)} / ${BdtFormatter.formatCurrency(goal.targetAmount, goal.currencyCode, lang)}"
+                                                },
                                                 style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
                                                 color = MaterialTheme.colorScheme.primary
                                             )
@@ -1075,7 +1148,11 @@ fun HomeDashboardScreen(
                                             color = crystal.mutedText
                                         )
                                         Text(
-                                            text = BdtFormatter.formatCurrency(state.incomeThisMonth, mainCurCode, lang),
+                                            text = if (isBalancesHidden) {
+                                                MASKED_BALANCE_TEXT
+                                            } else {
+                                                BdtFormatter.formatCurrency(state.incomeThisMonth, mainCurCode, lang)
+                                            },
                                             style = MaterialTheme.typography.titleMedium.copy(
                                                 fontFamily = JetBrainsMonoFamily,
                                                 fontWeight = FontWeight.Bold
@@ -1118,6 +1195,78 @@ fun HomeDashboardScreen(
             }
         }
     }
+    }
+}
+
+@Composable
+private fun PrivacyEyeToggleButton(
+    isHidden: Boolean,
+    language: AppLanguage,
+    onClick: () -> Unit,
+    compact: Boolean = false
+) {
+    val crystal = LocalCrystalColors.current
+    val desc = if (language.isBangla) {
+        if (isHidden) "ব্যালেন্স দেখান" else "ব্যালেন্স লুকান"
+    } else {
+        if (isHidden) "Show balances" else "Hide balances"
+    }
+    Box(
+        modifier = Modifier
+            .then(if (compact) Modifier else Modifier.minimumInteractiveComponentSize())
+            .size(if (compact) 20.dp else 34.dp)
+            .clip(CircleShape)
+            .background(
+                MaterialTheme.colorScheme.primary.copy(
+                    alpha = if (crystal.isDark) 0.18f else 0.10f
+                )
+            )
+            .border(
+                width = 0.7.dp,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f),
+                shape = CircleShape
+            )
+            .clickable(onClick = onClick)
+            .testTag("privacy_eye_toggle"),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = if (isHidden) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+            contentDescription = desc,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(if (compact) 12.dp else 18.dp)
+        )
+    }
+}
+
+@Composable
+private fun CompactCardHeaderTitle(
+    text: String,
+    color: Color,
+    isBangla: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val fittedSp = remember(text) { mutableStateOf(11.5f) }
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelMedium.copy(
+            fontSize = fittedSp.value.sp,
+            lineHeight = (fittedSp.value * 1.18f).sp,
+            fontWeight = FontWeight.Medium,
+            letterSpacing = if (isBangla) 0.sp else (-0.1).sp,
+            platformStyle = PlatformTextStyle(includeFontPadding = false)
+        ),
+        color = color,
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Clip,
+        onTextLayout = { layoutResult ->
+            if ((layoutResult.hasVisualOverflow || layoutResult.didOverflowWidth) && fittedSp.value > 8.0f) {
+                fittedSp.value = (fittedSp.value - 0.5f).coerceAtLeast(8.0f)
+            }
+        },
+        modifier = modifier
+    )
 }
 
 @Composable
@@ -1419,6 +1568,8 @@ private fun HeroBalanceSummaryCard(
     language: AppLanguage,
     strings: AppStrings,
     mainCurrencyCode: String = "BDT",
+    isPrivacyHidden: Boolean = false,
+    onTogglePrivacy: () -> Unit = {},
     onOpenAllAccounts: () -> Unit,
     onOpenActivity: () -> Unit
 ) {
@@ -1544,17 +1695,28 @@ private fun HeroBalanceSummaryCard(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Text(
-                        text = strings.totalBalance,
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (crystal.isDark) 0.94f else 0.88f),
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.testTag("hero_balance_title")
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = strings.totalBalance,
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (crystal.isDark) 0.94f else 0.88f),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("hero_balance_title")
+                        )
+                        PrivacyEyeToggleButton(
+                            isHidden = isPrivacyHidden,
+                            language = language,
+                            onClick = onTogglePrivacy,
+                            compact = true
+                        )
+                    }
                     Text(
                         text = strings.liquidAssetsHint,
                         style = MaterialTheme.typography.bodySmall.copy(
@@ -1585,11 +1747,15 @@ private fun HeroBalanceSummaryCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .semantics(mergeDescendants = true) {
-                        contentDescription = BdtFormatter.formatBalance(
-                            primaryEntry.amount,
-                            primaryEntry.currency.code,
-                            language
-                        )
+                        contentDescription = if (isPrivacyHidden) {
+                            MASKED_BALANCE_TEXT
+                        } else {
+                            BdtFormatter.formatBalance(
+                                primaryEntry.amount,
+                                primaryEntry.currency.code,
+                                language
+                            )
+                        }
                     }
                     .testTag("hero_balance_currency_${primaryEntry.currency.code}"),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2051,15 +2217,17 @@ private fun CompactWalletStrip(
         modifier = Modifier.fillMaxWidth()
     ) {
         val cardWidth = if (accounts.size > 1) {
-            (maxWidth * 0.84f).coerceIn(252.dp, 360.dp)
+            (maxWidth * 0.85f).coerceIn(254.dp, 344.dp)
         } else {
-            maxWidth
+            maxWidth.coerceAtMost(StandardCardMetrics.MAX_COMPACT_CARD_WIDTH)
         }
+        val cardHeight = StandardCardMetrics.heightForWidth(cardWidth, compact = true)
 
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("compact_wallet_strip"),
+            contentPadding = PaddingValues(vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             items(accounts, key = { it.id }) { account ->
@@ -2067,16 +2235,18 @@ private fun CompactWalletStrip(
                     CashWalletCompactCard(
                         account = account,
                         cardWidth = cardWidth,
+                        cardHeight = cardHeight,
                         language = language,
                         strings = strings,
                         onClick = onOpenAllAccounts
                     )
                     return@items
                 }
-                if (account.type == AccountType.INVESTMENT) {
+                if (account.type.isInvestmentOrBusiness) {
                     InvestmentBusinessCompactCard(
                         account = account,
                         cardWidth = cardWidth,
+                        cardHeight = cardHeight,
                         language = language,
                         strings = strings,
                         earnedProfit = investmentProfitByAccountId[account.id] ?: 0.0,
@@ -2084,220 +2254,30 @@ private fun CompactWalletStrip(
                     )
                     return@items
                 }
-                val gradientColors = resolveAccountCardGradient(account)
-                val shadowTint = gradientColors.first()
-                val cardShape = RoundedCornerShape(22.dp)
-                val cardTypeLabel = when (account.type) {
-                    AccountType.DEBIT_BANK -> strings.dashboard.cardTypeDebit
-                    AccountType.CREDIT_CARD -> strings.dashboard.cardTypeCredit
-                    AccountType.MFS -> strings.dashboard.cardTypeMfs
-                    AccountType.CASH -> strings.dashboard.cardTypeCash
-                    AccountType.INVESTMENT -> strings.dashboard.cardTypeInvestment
-                }
-                val resolvedCompactName = AccountNameResolver.resolveAccountName(account, language)
-                val resolvedCompactProvider = AccountNameResolver.resolveBankOrProvider(account, language)
-                val subLabel = if (
-                    resolvedCompactProvider.isNotBlank() &&
-                    !resolvedCompactProvider.equals(resolvedCompactName, ignoreCase = true) &&
-                    account.type != AccountType.CASH
-                ) {
-                    "$cardTypeLabel • $resolvedCompactProvider"
-                } else {
-                    cardTypeLabel
-                }
-                val last4 = account.accountNumberLast4
-                    .filter { it.isLetterOrDigit() }
-                    .takeLast(4)
-                    .ifBlank { account.accountNumberLast4.takeLast(4).ifBlank { "1947" } }
-                val showMaskedDigits = account.type != AccountType.CASH
-
-                Box(
+                AccountVisualCard(
+                    account = account,
+                    language = language,
+                    strings = strings,
+                    compact = true,
+                    elevation = 12.dp,
+                    earnedProfit = investmentProfitByAccountId[account.id] ?: 0.0,
+                    enforceAspectRatio = false,
                     modifier = Modifier
                         .width(cardWidth)
-                        .height(166.dp)
-                        .shadow(
-                            elevation = 12.dp,
-                            shape = cardShape,
-                            ambientColor = shadowTint.copy(alpha = 0.40f),
-                            spotColor = shadowTint.copy(alpha = 0.46f)
-                        )
-                        .clip(cardShape)
-                        .background(
-                            brush = Brush.linearGradient(
-                                colors = gradientColors,
-                                start = Offset(0f, 0f),
-                                end = Offset(860f, 520f)
-                            )
-                        )
-                        .border(
-                            width = 1.2.dp,
-                            brush = Brush.linearGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = 0.65f),
-                                    Color.White.copy(alpha = 0.16f)
-                                )
-                            ),
-                            shape = cardShape
-                        )
-                        .clickable(onClick = onOpenAllAccounts)
-                        .testTag("compact_wallet_card_${account.id}")
-                ) {
-                    // Brand card metallic/frosted-glass geometric arcs
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        drawCircle(
-                            color = Color.White.copy(alpha = 0.14f),
-                            radius = size.height * 0.85f,
-                            center = Offset(size.width * 0.90f, size.height * 0.08f)
-                        )
-                        drawCircle(
-                            color = Color.White.copy(alpha = 0.08f),
-                            radius = size.height * 0.56f,
-                            center = Offset(size.width * 0.72f, size.height * 0.96f)
-                        )
-                        drawCircle(
-                            color = Color.Black.copy(alpha = 0.15f),
-                            radius = size.height * 0.52f,
-                            center = Offset(size.width * 0.04f, size.height * 0.94f)
-                        )
-                    }
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 20.dp, vertical = 18.dp),
-                        verticalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Surface(
-                                    color = Color.White.copy(alpha = 0.22f),
-                                    shape = RoundedCornerShape(11.dp),
-                                    border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.38f))
-                                ) {
-                                    Icon(
-                                        imageVector = when (account.type) {
-                                            AccountType.DEBIT_BANK -> Icons.Filled.AccountBalance
-                                            AccountType.CREDIT_CARD -> Icons.Filled.CreditCard
-                                            AccountType.MFS -> Icons.Filled.PhoneAndroid
-                                            AccountType.CASH -> Icons.Filled.Payments
-                                            AccountType.INVESTMENT -> Icons.Filled.BusinessCenter
-                                        },
-                                        contentDescription = cardTypeLabel,
-                                        tint = Color.White,
-                                        modifier = Modifier
-                                            .padding(8.dp)
-                                            .size(18.dp)
-                                    )
-                                }
-                                Column {
-                                    Text(
-                                        text = resolvedCompactName.ifBlank { resolvedCompactProvider },
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = Color.White,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = subLabel,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White.copy(alpha = 0.86f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                            val accCur = AppCurrency.fromCode(account.currencyCode)
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Surface(
-                                    color = Color.Black.copy(alpha = 0.24f),
-                                    shape = RoundedCornerShape(8.dp),
-                                    border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.34f))
-                                ) {
-                                    Text(
-                                        text = accCur.shortBadge(),
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 10.sp
-                                        ),
-                                        color = Color.White,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                                    )
-                                }
-                                if (account.type != AccountType.CASH) {
-                                    CardNetworkOrProviderBadge(account = account)
-                                }
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.Bottom
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (account.type == AccountType.CREDIT_CARD) {
-                                        strings.outstandingBalanceLabel
-                                    } else {
-                                        strings.availableBalance
-                                    },
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.Medium
-                                    ),
-                                    color = Color.White.copy(alpha = 0.78f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                CurrencyAmountText(
-                                    amount = account.balance,
-                                    currencyCode = account.currencyCode,
-                                    language = language,
-                                    style = NumericCompactCardBalanceStyle,
-                                    isBalance = true,
-                                    colorOverride = Color.White,
-                                    bdtFontScale = 0.86f,
-                                    minFontSize = 14.sp,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-
-                            if (showMaskedDigits) {
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Surface(
-                                    color = Color.Black.copy(alpha = 0.24f),
-                                    shape = CircleShape,
-                                    border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.28f))
-                                ) {
-                                    Text(
-                                        text = "•••• $last4",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontFamily = JetBrainsMonoFamily,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 11.sp
-                                        ),
-                                        color = Color.White.copy(alpha = 0.94f),
-                                        maxLines = 1,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                        .height(cardHeight)
+                        .testTag("compact_wallet_card_${account.id}"),
+                    onClick = onOpenAllAccounts
+                )
             }
         }
     }
+}
+
+private fun formatWalletCardCountBadge(cardCount: Int, language: AppLanguage): String = when (language) {
+    AppLanguage.BN -> "${BdtFormatter.formatNumber(cardCount, language)}টি কার্ড"
+    AppLanguage.HI -> "${BdtFormatter.formatNumber(cardCount, language)} कार्ड"
+    AppLanguage.AR -> "${BdtFormatter.formatNumber(cardCount, language)} بطاقات"
+    else -> "$cardCount ${if (cardCount == 1) "Card" else "Cards"}"
 }
 
 @Composable
@@ -2323,7 +2303,14 @@ private fun StackedWalletCarousel(
     var frontIndex by remember(accounts.size) { mutableIntStateOf(0) }
     val safeFrontIndex = frontIndex.coerceIn(0, accounts.lastIndex)
     val visibleCount = minOf(3, accounts.size)
-    val extraCount = (accounts.size - 1).coerceAtLeast(0)
+
+    // Count ONLY card/wallet accounts (Bank/Debit, Credit, Prepaid, MFS, Digital Wallet) — strictly exclude Cash, Investment & Business
+    val cardOnlyCount = remember(accounts) {
+        accounts.count { it.type.countsAsCard }
+    }
+    val cardCountBadgeLabel = remember(cardOnlyCount, language) {
+        formatWalletCardCountBadge(cardOnlyCount, language)
+    }
 
     // Order visible stack items back-to-front so draw & z-ordering matches physical card layering
     val stackedItems = remember(accounts, safeFrontIndex, visibleCount) {
@@ -2333,75 +2320,87 @@ private fun StackedWalletCarousel(
         }
     }
 
-    // Unified elevated Crystal Liquid frosted-glass container wrapping header + card stack
+    // Compact elevated Crystal Liquid frosted-glass container wrapping header + card stack
     CrystalCard(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("wallet_stack_container"),
-        cornerRadius = 26.dp,
-        elevated = true
+        cornerRadius = 24.dp,
+        elevated = true,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("wallet_stack_carousel"),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Container Header: "+X more" on top-left & "All accounts >" on top-right
+            // Clean Container Header: dynamic "কার্ড" counter badge on top-left & "সকল অ্যাকাউন্ট >" on top-right
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (extraCount > 0) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primary.copy(
-                            alpha = if (crystal.isDark) 0.22f else 0.13f
-                        ),
-                        shape = CircleShape,
-                        border = BorderStroke(
-                            width = 0.8.dp,
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.34f)
-                        ),
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(onClick = onOpenAllAccounts)
-                            .testTag("more_wallets_badge")
+                Surface(
+                    color = MaterialTheme.colorScheme.primary.copy(
+                        alpha = if (crystal.isDark) 0.22f else 0.13f
+                    ),
+                    shape = CircleShape,
+                    border = BorderStroke(
+                        width = 0.8.dp,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.34f)
+                    ),
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(onClick = onOpenAllAccounts)
+                        .testTag("more_wallets_badge")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
+                        Icon(
+                            imageVector = Icons.Filled.CreditCard,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp)
+                        )
                         Text(
-                            text = "+${BdtFormatter.formatNumber(extraCount, language)} ${strings.moreSuffix}",
+                            text = cardCountBadgeLabel,
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
-                } else {
-                    Text(
-                        text = strings.myWallets,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
                 }
 
-                TextButton(
-                    onClick = onOpenAllAccounts,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    modifier = Modifier.testTag("all_accounts_button")
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onOpenAllAccounts)
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                        .testTag("all_accounts_button"),
+                    contentAlignment = Alignment.CenterEnd
                 ) {
                     Text(
                         text = strings.allAccounts,
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.primary
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
 
-            // Centered Card Stack with realistic compact debit/credit card aspect ratio
+            // Centered Card Stack with unified real-world payment card aspect ratio (~1.586:1)
             BoxWithConstraints(
                 modifier = Modifier.fillMaxWidth()
             ) {
-                val cardHeight = (maxWidth / 1.78f).coerceIn(168.dp, 196.dp)
-                val peekStep = 50.dp
+                val effectiveCardWidth = maxWidth.coerceAtMost(StandardCardMetrics.MAX_COMPACT_CARD_WIDTH)
+                val cardHeight = StandardCardMetrics.heightForWidth(effectiveCardWidth, compact = true)
+                val peekStep = 46.dp
                 val containerHeight = cardHeight + (peekStep * (visibleCount - 1))
 
                 Box(
@@ -2443,7 +2442,7 @@ private fun StackedWalletCarousel(
 
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
+                                    .width(effectiveCardWidth)
                                     .offset(y = yOffset)
                                     .scale(scale)
                                     .alpha(alphaVal)
@@ -2458,7 +2457,9 @@ private fun StackedWalletCarousel(
                                     isPeekingBackground = isPeeking,
                                     elevation = layerElevation,
                                     earnedProfit = investmentProfitByAccountId[account.id] ?: 0.0,
+                                    enforceAspectRatio = false,
                                     modifier = Modifier
+                                        .width(effectiveCardWidth)
                                         .height(cardHeight)
                                         .testTag(
                                             if (isPeeking) "wallet_stack_peek_$depth"
@@ -2481,9 +2482,7 @@ private fun StackedWalletCarousel(
 
             if (accounts.size > 1) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 2.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -2493,7 +2492,7 @@ private fun StackedWalletCarousel(
                             modifier = Modifier
                                 .padding(horizontal = 3.dp)
                                 .width(if (active) 22.dp else 8.dp)
-                                .height(8.dp)
+                                .height(7.dp)
                                 .clip(CircleShape)
                                 .background(
                                     if (active) MaterialTheme.colorScheme.primary

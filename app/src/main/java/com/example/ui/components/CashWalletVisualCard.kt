@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -44,6 +45,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -72,24 +74,33 @@ fun CashWalletVisualCard(
     compact: Boolean = false,
     isPeekingBackground: Boolean = false,
     elevation: Dp = 18.dp,
+    enforceAspectRatio: Boolean = true,
     onClick: (() -> Unit)? = null
 ) {
     val crystal = LocalCrystalColors.current
     val appHaptics = LocalAppHaptics.current
-    val shape = RoundedCornerShape(24.dp)
+    val shape = RoundedCornerShape(StandardCardMetrics.CORNER_RADIUS)
     val accountCurrency = AppCurrency.fromCode(account.currencyCode)
     val cardTypeLabel = strings.dashboard.cardTypeCash
     val shadowTint = Color(0xFF059669)
-    val cashInHandLabel = if (language == AppLanguage.BN) "নগদ নোট ও কয়েন" else "Banknotes & Coins"
+    val cashInHandLabel = com.example.data.model.AccountNameResolver
+        .cashCurrencyLabel(account.currencyCode, language)
+
+    val sizingModifier = if (enforceAspectRatio) {
+        modifier
+            .widthIn(max = if (compact) StandardCardMetrics.MAX_COMPACT_CARD_WIDTH else StandardCardMetrics.MAX_CARD_WIDTH)
+            .fillMaxWidth()
+            .aspectRatio(StandardCardMetrics.ASPECT_RATIO, matchHeightConstraintsFirst = false)
+            .heightIn(
+                min = if (compact) StandardCardMetrics.MIN_HEIGHT_COMPACT else StandardCardMetrics.MIN_HEIGHT_STANDARD,
+                max = if (compact) StandardCardMetrics.MAX_HEIGHT_COMPACT else StandardCardMetrics.MAX_HEIGHT_STANDARD
+            )
+    } else {
+        modifier
+    }
 
     Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .aspectRatio(if (compact) 1.76f else 1.586f, matchHeightConstraintsFirst = false)
-            .heightIn(
-                min = if (compact) 164.dp else 208.dp,
-                max = if (compact) 202.dp else 252.dp
-            )
+        modifier = sizingModifier
             .shadow(
                 elevation = elevation,
                 shape = shape,
@@ -282,16 +293,17 @@ fun CashWalletVisualCard(
                     Surface(
                         color = Color(0xFF022C22).copy(alpha = 0.62f),
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(0.9.dp, Color(0xFFFDE68A).copy(alpha = 0.50f))
+                        border = BorderStroke(0.9.dp, Color(0xFFFDE68A).copy(alpha = 0.50f)),
+                        modifier = Modifier.testTag("card_currency_flag_pill")
                     ) {
                         Text(
-                            text = accountCurrency.cleanBadgeLabel(),
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 11.sp
+                            text = accountCurrency.flag,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 16.sp,
+                                lineHeight = 18.sp
                             ),
-                            color = Color(0xFFFEF3C7),
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                         )
                     }
                 }
@@ -309,13 +321,16 @@ fun CashWalletVisualCard(
                     currencyCode = account.currencyCode,
                     language = language,
                     style = NumericCardBalanceStyle.copy(
-                        fontSize = if (compact) 23.5.sp else 26.5.sp
+                        fontSize = StandardCardMetrics.balanceFontSize(compact),
+                        lineHeight = TextUnit.Unspecified
                     ),
                     isBalance = true,
                     colorOverride = Color.White,
-                    bdtFontScale = 0.85f,
-                    minFontSize = 14.sp,
-                    modifier = Modifier.fillMaxWidth()
+                    bdtFontScale = StandardCardMetrics.UNIFORM_CARD_BALANCE_SCALE,
+                    minFontSize = 12.sp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("card_balance_amount_${account.id}")
                 )
             }
         }
@@ -331,18 +346,20 @@ fun CashWalletCompactCard(
     cardWidth: Dp,
     language: AppLanguage,
     strings: AppStrings,
+    cardHeight: Dp = StandardCardMetrics.heightForWidth(cardWidth, compact = true),
     onClick: () -> Unit
 ) {
     val crystal = LocalCrystalColors.current
-    val cardShape = RoundedCornerShape(22.dp)
+    val cardShape = RoundedCornerShape(StandardCardMetrics.CORNER_RADIUS)
     val accCur = AppCurrency.fromCode(account.currencyCode)
     val cardTypeLabel = strings.dashboard.cardTypeCash
-    val cashInHandLabel = if (language == AppLanguage.BN) "নগদ নোট ও কয়েন" else "Banknotes & Coins"
+    val cashInHandLabel = com.example.data.model.AccountNameResolver
+        .cashCurrencyLabel(account.currencyCode, language)
 
     Box(
         modifier = Modifier
             .width(cardWidth)
-            .height(166.dp)
+            .height(cardHeight)
             .shadow(
                 elevation = 12.dp,
                 shape = cardShape,
@@ -419,7 +436,7 @@ fun CashWalletCompactCard(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 20.dp, vertical = 16.dp),
+                .padding(horizontal = 18.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
@@ -468,16 +485,17 @@ fun CashWalletCompactCard(
                 Spacer(modifier = Modifier.width(6.dp))
                 Surface(
                     color = Color(0xFF022C22).copy(alpha = 0.62f),
-                    shape = RoundedCornerShape(9.dp),
-                    border = BorderStroke(0.8.dp, Color(0xFFFDE68A).copy(alpha = 0.50f))
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(0.8.dp, Color(0xFFFDE68A).copy(alpha = 0.50f)),
+                    modifier = Modifier.testTag("card_currency_flag_pill")
                 ) {
                     Text(
-                        text = accCur.cleanBadgeLabel(),
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 10.5.sp
+                        text = accCur.flag,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 16.sp,
+                            lineHeight = 18.sp
                         ),
-                        color = Color(0xFFFEF3C7),
+                        maxLines = 1,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                     )
                 }
@@ -495,12 +513,17 @@ fun CashWalletCompactCard(
                     amount = account.balance,
                     currencyCode = account.currencyCode,
                     language = language,
-                    style = NumericCompactCardBalanceStyle,
+                    style = NumericCardBalanceStyle.copy(
+                        fontSize = StandardCardMetrics.balanceFontSize(compact = true),
+                        lineHeight = TextUnit.Unspecified
+                    ),
                     isBalance = true,
                     colorOverride = Color.White,
-                    bdtFontScale = 0.86f,
-                    minFontSize = 14.sp,
-                    modifier = Modifier.fillMaxWidth()
+                    bdtFontScale = StandardCardMetrics.UNIFORM_CARD_BALANCE_SCALE,
+                    minFontSize = 12.sp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("card_balance_amount_${account.id}")
                 )
             }
         }

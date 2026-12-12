@@ -105,6 +105,11 @@ object BackupManager {
                         put("colorArgb", acc.colorArgb)
                         put("createdAt", acc.createdAt)
                         put("currencyCode", acc.currencyCode)
+                        put("cardPattern", acc.cardPattern)
+                        put("isMultiCurrency", acc.isMultiCurrency)
+                        put("secondaryCurrencyCode", acc.secondaryCurrencyCode)
+                        put("secondaryBalance", acc.secondaryBalance)
+                        put("secondaryCreditLimit", acc.secondaryCreditLimit)
                     })
                 }
             })
@@ -238,7 +243,12 @@ object BackupManager {
                 accountNumberLast4 = o.optString("accountNumberLast4", ""),
                 colorArgb = o.optLong("colorArgb", 0xFF0284C7L),
                 createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                currencyCode = o.optString("currencyCode", "BDT").ifBlank { "BDT" }
+                currencyCode = o.optString("currencyCode", "BDT").ifBlank { "BDT" },
+                cardPattern = o.optString("cardPattern", ""),
+                isMultiCurrency = o.optBoolean("isMultiCurrency", false),
+                secondaryCurrencyCode = o.optString("secondaryCurrencyCode", ""),
+                secondaryBalance = o.optDouble("secondaryBalance", 0.0),
+                secondaryCreditLimit = o.optDouble("secondaryCreditLimit", 0.0)
             )
         }
 

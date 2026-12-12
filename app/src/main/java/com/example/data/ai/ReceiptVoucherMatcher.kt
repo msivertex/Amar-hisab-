@@ -862,8 +862,8 @@ object ReceiptVoucherMatcher {
             if (last4Match) score += 120
             if (providerMatch) score += 70
             if (currencyMatch) score += 20
-            if (expectsBankOrCardSource && acc.type == com.example.data.model.AccountType.DEBIT_BANK) score += 10
-            if (expectsMfsSource && acc.type == com.example.data.model.AccountType.MFS) score += 10
+            if (expectsBankOrCardSource && (acc.type == com.example.data.model.AccountType.DEBIT_BANK || acc.type == com.example.data.model.AccountType.PREPAID_CARD)) score += 10
+            if (expectsMfsSource && acc.type.isWallet) score += 10
 
             Candidate(
                 account = acc,
@@ -905,7 +905,7 @@ object ReceiptVoucherMatcher {
         if (allowCurrencyFallback && normCurrency.isNotBlank()) {
             val currencyMatched = eligibleAccounts.firstOrNull {
                 it.currencyCode.equals(normCurrency, ignoreCase = true) &&
-                    (!expectsBankOrCardSource || it.type == com.example.data.model.AccountType.DEBIT_BANK)
+                    (!expectsBankOrCardSource || it.type == com.example.data.model.AccountType.DEBIT_BANK || it.type == com.example.data.model.AccountType.PREPAID_CARD)
             } ?: eligibleAccounts.firstOrNull {
                 it.currencyCode.equals(normCurrency, ignoreCase = true)
             } ?: accounts.firstOrNull {

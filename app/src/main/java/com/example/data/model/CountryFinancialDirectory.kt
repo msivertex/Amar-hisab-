@@ -495,7 +495,7 @@ object InternationalMfsCatalog {
         userCountry: AppCountry
     ): AppCountry {
         val provider = account.bankOrProvider.trim()
-        if (account.type == AccountType.MFS) {
+        if (account.type.isWallet) {
             if (findMatchingMfs(userCountry, provider) != null) return userCountry
             byCountryCode.entries.firstOrNull { (_, list) ->
                 list.any {
@@ -503,7 +503,7 @@ object InternationalMfsCatalog {
                         it.bn.equals(provider, ignoreCase = true)
                 }
             }?.let { return AppCountry.fromCode(it.key) }
-        } else if (account.type == AccountType.DEBIT_BANK || account.type == AccountType.CREDIT_CARD) {
+        } else if (account.type.isBankOrCard) {
             if (findMatchingBank(userCountry, provider) != null) return userCountry
             InternationalBankCatalog.all.firstOrNull {
                 it.en.equals(provider, ignoreCase = true) ||

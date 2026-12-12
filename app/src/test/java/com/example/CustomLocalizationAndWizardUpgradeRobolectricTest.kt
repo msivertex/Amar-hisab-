@@ -192,16 +192,34 @@ class CustomLocalizationAndWizardUpgradeRobolectricTest {
         }
         composeRule.waitForIdle()
 
-        // 1. Account type order: CASH first, INVESTMENT last
-        val cashLeft = composeRule.onNodeWithTag("wizard_type_CASH").getUnclippedBoundsInRoot().left
-        val debitLeft = composeRule.onNodeWithTag("wizard_type_DEBIT_BANK").getUnclippedBoundsInRoot().left
-        val creditLeft = composeRule.onNodeWithTag("wizard_type_CREDIT_CARD").getUnclippedBoundsInRoot().left
-        val mfsLeft = composeRule.onNodeWithTag("wizard_type_MFS").getUnclippedBoundsInRoot().left
-        val invLeft = composeRule.onNodeWithTag("wizard_type_INVESTMENT").getUnclippedBoundsInRoot().left
-        assertTrue("Expected CASH before DEBIT_BANK", cashLeft < debitLeft)
-        assertTrue("Expected DEBIT_BANK before CREDIT_CARD", debitLeft < creditLeft)
-        assertTrue("Expected CREDIT_CARD before MFS", creditLeft < mfsLeft)
-        assertTrue("Expected MFS before INVESTMENT", mfsLeft < invLeft)
+        // 1. Account type order: exact 8 types in canonical reading order (top, left)
+        val expectedOrder = listOf(
+            AccountType.CASH,
+            AccountType.DEBIT_BANK,
+            AccountType.CREDIT_CARD,
+            AccountType.PREPAID_CARD,
+            AccountType.MFS,
+            AccountType.DIGITAL_WALLET,
+            AccountType.INVESTMENT,
+            AccountType.BUSINESS
+        )
+        val boundsByType = expectedOrder.map { type ->
+            type to composeRule.onNodeWithTag("wizard_type_${type.name}").getUnclippedBoundsInRoot()
+        }
+        for (i in 0 until boundsByType.lastIndex) {
+            val (firstType, firstBounds) = boundsByType[i]
+            val (secondType, secondBounds) = boundsByType[i + 1]
+            val sameRow = kotlin.math.abs((firstBounds.top - secondBounds.top).value) < 8f
+            val isOrdered = if (sameRow) {
+                firstBounds.left < secondBounds.left
+            } else {
+                firstBounds.top < secondBounds.top
+            }
+            assertTrue(
+                "Expected $firstType before $secondType (first=$firstBounds, second=$secondBounds)",
+                isOrdered
+            )
+        }
 
         // 2. Country and Bank arrow cards exist, and horizontal swipe chips + extra currency + name helper caption are removed
         composeRule.onNodeWithTag("wizard_selected_country_card").performScrollTo().assertIsDisplayed()

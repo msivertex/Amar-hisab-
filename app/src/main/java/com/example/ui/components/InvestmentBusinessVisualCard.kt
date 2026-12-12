@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -44,10 +45,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.local.AccountEntity
 import com.example.data.model.AccountNameResolver
+import com.example.data.model.AccountType
 import com.example.data.model.AppCurrency
 import com.example.localization.AppLanguage
 import com.example.localization.AppStrings
@@ -229,26 +232,45 @@ fun InvestmentBusinessVisualCard(
     compact: Boolean = false,
     isPeekingBackground: Boolean = false,
     elevation: Dp = 18.dp,
+    enforceAspectRatio: Boolean = true,
     onClick: (() -> Unit)? = null
 ) {
-    val shape = RoundedCornerShape(24.dp)
+    val shape = RoundedCornerShape(StandardCardMetrics.CORNER_RADIUS)
     val (topBg, midBg, bottomBg) = resolveInvestmentCardPalette(account.colorArgb)
     val luminousAccent = resolveInvestmentAccent(account.colorArgb)
+    val isBusinessAccount = account.type == AccountType.BUSINESS
+    val typeDisplayLabel = if (isBusinessAccount) {
+        strings.dashboard.cardTypeBusiness
+    } else {
+        strings.dashboard.cardTypeInvestment
+    }
+    val typeIcon = if (isBusinessAccount) {
+        Icons.Filled.BusinessCenter
+    } else {
+        Icons.AutoMirrored.Filled.TrendingUp
+    }
     val accountCurrency = AppCurrency.fromCode(account.currencyCode)
     val resolvedName = AccountNameResolver.resolveAccountName(account, language)
     val sectorText = AccountNameResolver.resolveBankOrProvider(account, language)
-        .ifBlank { strings.typeInvestment }
+        .ifBlank { if (isBusinessAccount) strings.typeBusiness else strings.typeInvestment }
     val referenceNote = AccountNameResolver.resolveAccountSubtype(account, language)
     val profitEmerald = Color(0xFF34D399)
 
-    Box(
-        modifier = modifier
+    val sizingModifier = if (enforceAspectRatio) {
+        modifier
+            .widthIn(max = if (compact) StandardCardMetrics.MAX_COMPACT_CARD_WIDTH else StandardCardMetrics.MAX_CARD_WIDTH)
             .fillMaxWidth()
-            .aspectRatio(if (compact) 1.72f else 1.586f, matchHeightConstraintsFirst = false)
+            .aspectRatio(StandardCardMetrics.ASPECT_RATIO, matchHeightConstraintsFirst = false)
             .heightIn(
-                min = if (compact) 172.dp else 212.dp,
-                max = if (compact) 210.dp else 254.dp
+                min = if (compact) StandardCardMetrics.MIN_HEIGHT_COMPACT else StandardCardMetrics.MIN_HEIGHT_STANDARD,
+                max = if (compact) StandardCardMetrics.MAX_HEIGHT_COMPACT else StandardCardMetrics.MAX_HEIGHT_STANDARD
             )
+    } else {
+        modifier
+    }
+
+    Box(
+        modifier = sizingModifier
             .shadow(
                 elevation = elevation,
                 shape = shape,
@@ -318,8 +340,8 @@ fun InvestmentBusinessVisualCard(
                         border = BorderStroke(0.9.dp, luminousAccent.copy(alpha = 0.50f))
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.BusinessCenter,
-                            contentDescription = strings.typeInvestment,
+                            imageVector = typeIcon,
+                            contentDescription = typeDisplayLabel,
                             tint = Color.White,
                             modifier = Modifier
                                 .padding(if (isPeekingBackground) 6.dp else 8.dp)
@@ -382,18 +404,18 @@ fun InvestmentBusinessVisualCard(
                 } else {
                     Surface(
                         color = Color.Black.copy(alpha = 0.34f),
-                        shape = RoundedCornerShape(9.dp),
-                        border = BorderStroke(0.8.dp, luminousAccent.copy(alpha = 0.45f))
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(0.8.dp, luminousAccent.copy(alpha = 0.45f)),
+                        modifier = Modifier.testTag("card_currency_flag_pill")
                     ) {
                         Text(
-                            text = accountCurrency.code,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = JetBrainsMonoFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 11.sp
+                            text = accountCurrency.flag,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 16.sp,
+                                lineHeight = 18.sp
                             ),
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                         )
                     }
                 }
@@ -423,7 +445,7 @@ fun InvestmentBusinessVisualCard(
                                 modifier = Modifier.size(13.dp)
                             )
                             Text(
-                                text = strings.dashboard.cardTypeInvestment,
+                                text = typeDisplayLabel,
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 10.5.sp
@@ -471,12 +493,17 @@ fun InvestmentBusinessVisualCard(
                         amount = account.balance,
                         currencyCode = account.currencyCode,
                         language = language,
-                        style = if (compact) NumericCompactCardBalanceStyle else NumericCardBalanceStyle,
+                        style = NumericCardBalanceStyle.copy(
+                            fontSize = StandardCardMetrics.balanceFontSize(compact),
+                            lineHeight = TextUnit.Unspecified
+                        ),
                         isBalance = true,
                         colorOverride = Color.White,
-                        bdtFontScale = 0.85f,
-                        minFontSize = 14.sp,
-                        modifier = Modifier.fillMaxWidth()
+                        bdtFontScale = StandardCardMetrics.UNIFORM_CARD_BALANCE_SCALE,
+                        minFontSize = 12.sp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("card_balance_amount_${account.id}")
                     )
                 }
 
@@ -546,21 +573,33 @@ fun InvestmentBusinessCompactCard(
     language: AppLanguage,
     strings: AppStrings,
     earnedProfit: Double = 0.0,
+    cardHeight: Dp = StandardCardMetrics.heightForWidth(cardWidth, compact = true),
     onClick: () -> Unit
 ) {
-    val cardShape = RoundedCornerShape(22.dp)
+    val cardShape = RoundedCornerShape(StandardCardMetrics.CORNER_RADIUS)
     val (topBg, midBg, bottomBg) = resolveInvestmentCardPalette(account.colorArgb)
     val luminousAccent = resolveInvestmentAccent(account.colorArgb)
+    val isBusinessAccount = account.type == AccountType.BUSINESS
+    val typeDisplayLabel = if (isBusinessAccount) {
+        strings.dashboard.cardTypeBusiness
+    } else {
+        strings.dashboard.cardTypeInvestment
+    }
+    val typeIcon = if (isBusinessAccount) {
+        Icons.Filled.BusinessCenter
+    } else {
+        Icons.AutoMirrored.Filled.TrendingUp
+    }
     val accCur = AppCurrency.fromCode(account.currencyCode)
     val resolvedName = AccountNameResolver.resolveAccountName(account, language)
     val sectorText = AccountNameResolver.resolveBankOrProvider(account, language)
-        .ifBlank { strings.dashboard.cardTypeInvestment }
+        .ifBlank { typeDisplayLabel }
     val profitEmerald = Color(0xFF34D399)
 
     Box(
         modifier = Modifier
             .width(cardWidth)
-            .height(166.dp)
+            .height(cardHeight)
             .shadow(
                 elevation = 12.dp,
                 shape = cardShape,
@@ -596,7 +635,7 @@ fun InvestmentBusinessCompactCard(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 18.dp, vertical = 16.dp),
+                .padding(horizontal = 18.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
@@ -615,8 +654,8 @@ fun InvestmentBusinessCompactCard(
                         border = BorderStroke(0.8.dp, luminousAccent.copy(alpha = 0.48f))
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.BusinessCenter,
-                            contentDescription = strings.dashboard.cardTypeInvestment,
+                            imageVector = typeIcon,
+                            contentDescription = typeDisplayLabel,
                             tint = Color.White,
                             modifier = Modifier
                                 .padding(8.dp)
@@ -632,7 +671,7 @@ fun InvestmentBusinessCompactCard(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${strings.dashboard.cardTypeInvestment} • $sectorText",
+                            text = "$typeDisplayLabel • $sectorText",
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White.copy(alpha = 0.84f),
                             maxLines = 1,
@@ -643,17 +682,17 @@ fun InvestmentBusinessCompactCard(
                 Spacer(modifier = Modifier.width(6.dp))
                 Surface(
                     color = Color.Black.copy(alpha = 0.30f),
-                    shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(0.7.dp, luminousAccent.copy(alpha = 0.40f))
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(0.7.dp, luminousAccent.copy(alpha = 0.40f)),
+                    modifier = Modifier.testTag("card_currency_flag_pill")
                 ) {
                     Text(
-                        text = accCur.code,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = JetBrainsMonoFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 10.sp
+                        text = accCur.flag,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 16.sp,
+                            lineHeight = 18.sp
                         ),
-                        color = Color.White,
+                        maxLines = 1,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                     )
                 }
@@ -676,12 +715,17 @@ fun InvestmentBusinessCompactCard(
                         amount = account.balance,
                         currencyCode = account.currencyCode,
                         language = language,
-                        style = NumericCompactCardBalanceStyle,
+                        style = NumericCardBalanceStyle.copy(
+                            fontSize = StandardCardMetrics.balanceFontSize(compact = true),
+                            lineHeight = TextUnit.Unspecified
+                        ),
                         isBalance = true,
                         colorOverride = Color.White,
-                        bdtFontScale = 0.86f,
-                        minFontSize = 14.sp,
-                        modifier = Modifier.fillMaxWidth()
+                        bdtFontScale = StandardCardMetrics.UNIFORM_CARD_BALANCE_SCALE,
+                        minFontSize = 12.sp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("card_balance_amount_${account.id}")
                     )
                 }
 

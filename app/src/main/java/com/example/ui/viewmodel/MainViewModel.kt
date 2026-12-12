@@ -655,6 +655,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         scheduleCentralFirestoreSync()
     }
 
+    fun togglePrivacyBalances() = viewModelScope.launch {
+        val next = !uiState.value.prefs.hideBalances
+        prefsRepo.setHideBalances(next)
+    }
+
+    fun setPrivacyBalances(hidden: Boolean) = viewModelScope.launch {
+        prefsRepo.setHideBalances(hidden)
+    }
+
     fun setDarkTheme(isDark: Boolean) = viewModelScope.launch {
         prefsRepo.setDarkTheme(isDark)
         scheduleCentralFirestoreSync()
@@ -1746,17 +1755,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun isKnownCatalogProviderOrSector(type: AccountType, raw: String): Boolean {
         val norm = com.example.localization.CustomLabelLocalizationEngine.normalizeKey(raw)
         if (norm.isBlank()) return true
-        if (type == AccountType.INVESTMENT && com.example.data.model.BusinessSectorCatalog.findMatchingSector(raw) != null) {
+        if (type.isInvestmentOrBusiness && com.example.data.model.BusinessSectorCatalog.findMatchingSector(raw) != null) {
             return true
         }
-        if (type == AccountType.MFS && com.example.data.model.InternationalMfsCatalog.allProviders().any {
+        if (type.isWallet && com.example.data.model.InternationalMfsCatalog.allProviders().any {
                 com.example.localization.CustomLabelLocalizationEngine.normalizeKey(it.en) == norm ||
                     com.example.localization.CustomLabelLocalizationEngine.normalizeKey(it.bn) == norm
             }
         ) {
             return true
         }
-        if ((type == AccountType.DEBIT_BANK || type == AccountType.CREDIT_CARD) &&
+        if (type.isBankOrCard &&
             com.example.data.model.InternationalBankCatalog.all.any {
                 com.example.localization.CustomLabelLocalizationEngine.normalizeKey(it.en) == norm ||
                     com.example.localization.CustomLabelLocalizationEngine.normalizeKey(it.bn) == norm
@@ -2101,6 +2110,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         if (!transferred) return@launch
         scheduleCentralFirestoreSync()
+        val fromAccount = currentAccounts.firstOrNull { it.id == fromAccountId }
+        if (fromAccount?.type == AccountType.CREDIT_CARD) {
+            evaluateImmediateThresholdAlerts()
+        }
     }
 
     fun deleteTransaction(id: Long) = viewModelScope.launch {
@@ -3741,21 +3754,62 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // 2. Credit Card Utilization Alert (> 30%)
+        // 2. Credit Card Utilization & Limit Enforcement Alerts (> 30% / >= 80% / 100% / Over Limit)
         if (prefs.notifCreditAlerts) {
             accounts.filter { it.type == AccountType.CREDIT_CARD && it.creditLimit > 0.0 }.forEach { cc ->
                 val util = cc.utilizationPercent
-                if (util > 30) {
+                if (cc.isOverCreditLimit || cc.isAtCreditLimit || util > 30) {
                     val utilStr = if (isBn) BdtFormatter.toBanglaDigits("$util%") else "$util%"
+                    val limitStr = BdtFormatter.formatCurrency(cc.creditLimit, cc.currencyCode, prefs.language)
+                    val title = when {
+                        cc.isOverCreditLimit -> if (isBn) {
+                            "${cc.name} ক্রেডিট লিমিট অতিক্রম করেছে"
+                        } else {
+                            "${cc.name} Over Credit Limit"
+                        }
+                        cc.isAtCreditLimit -> if (isBn) {
+                            "${cc.name} ক্রেডিট লিমিট পূর্ণ (১০০%)"
+                        } else {
+                            "${cc.name} Credit Limit Reached (100%)"
+                        }
+                        cc.isApproachingCreditLimit -> if (isBn) {
+                            "${cc.name} ক্রেডিট লিমিটের কাছাকাছি ($utilStr)"
+                        } else {
+                            "${cc.name} Approaching Credit Limit ($utilStr)"
+                        }
+                        else -> if (isBn) {
+                            "${cc.name} ক্রেডিট ব্যবহার $utilStr"
+                        } else {
+                            "${cc.name} Utilization at $utilStr"
+                        }
+                    }
+                    val subtitle = when {
+                        cc.isOverCreditLimit -> if (isBn) {
+                            "লিমিট $limitStr অতিক্রম করেছে — অতিরিক্ত লেনদেন সীমিত। বকেয়া পরিশোধ করুন।"
+                        } else {
+                            "Exceeded configured limit ($limitStr) — new charges are restricted until paid down."
+                        }
+                        cc.isAtCreditLimit -> if (isBn) {
+                            "লিমিট $limitStr সম্পূর্ণ ব্যবহৃত হয়েছে — নতুন খরচের আগে বকেয়া পরিশোধ করুন।"
+                        } else {
+                            "Configured limit ($limitStr) is fully utilized — pay down due before spending."
+                        }
+                        cc.isApproachingCreditLimit -> if (isBn) {
+                            "ক্রেডিট লিমিটের ($limitStr) কাছাকাছি পৌঁছেছে। কার্ড দেখতে ট্যাপ করুন।"
+                        } else {
+                            "Close to configured limit ($limitStr). Tap to review card balance."
+                        }
+                        else -> if (isBn) {
+                            "সুস্থ ক্রেডিট স্কোরের জন্য ৩০%-এর নিচে রাখুন। কার্ড দেখতে ট্যাপ করুন।"
+                        } else {
+                            "Keep utilization under 30% for optimal credit health. Tap to view Accounts."
+                        }
+                    }
                     addUnique(
                         SmartAlert(
                             id = "cc_${cc.id}",
-                            title = if (isBn) "${cc.name} ক্রেডিট ব্যবহার $utilStr" else "${cc.name} Utilization at $utilStr",
-                            subtitle = if (isBn) {
-                                "সুস্থ ক্রেডিট স্কোরের জন্য ৩০%-এর নিচে রাখুন। কার্ড দেখতে ট্যাপ করুন।"
-                            } else {
-                                "Keep utilization under 30% for optimal credit health. Tap to view Accounts."
-                            },
+                            title = title,
+                            subtitle = subtitle,
                             isWarning = true,
                             actionRoute = NotificationActionRoute.OPEN_ACCOUNTS,
                             category = NotificationCategory.HIGH_SPEND_CARD,

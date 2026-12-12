@@ -373,4 +373,285 @@ class TransferRateAndPercentageRobolectricTest {
         composeRule.onNodeWithTag("tx_save_button").performScrollTo().performClick()
         assertEquals(14L, savedAccountId)
     }
+
+    @Test
+    fun smartTransactionModal_selectWallet_formatsBankAndCardChipsWithShortCodeAndSubtype() {
+        val holderName = "Md. Tanvir Ahmed"
+        val wallets = listOf(
+            AccountEntity(
+                id = 101L,
+                name = "Money Bag KW",
+                type = AccountType.CASH,
+                balance = 120.0,
+                bankOrProvider = "Cash",
+                colorArgb = 0xFF10B981L,
+                currencyCode = "KWD"
+            ),
+            AccountEntity(
+                id = 102L,
+                name = holderName,
+                type = AccountType.DEBIT_BANK,
+                balance = 42000.0,
+                bankOrProvider = "Dutch-Bangla Bank",
+                accountSubtype = "Savings Account",
+                colorArgb = 0xFF005B9AL,
+                currencyCode = "BDT"
+            ),
+            AccountEntity(
+                id = 103L,
+                name = holderName,
+                type = AccountType.DEBIT_BANK,
+                balance = 68000.0,
+                bankOrProvider = "Dutch-Bangla Bank",
+                accountSubtype = "Salary Account",
+                colorArgb = 0xFF005B9AL,
+                currencyCode = "BDT"
+            ),
+            AccountEntity(
+                id = 104L,
+                name = holderName,
+                type = AccountType.DEBIT_BANK,
+                balance = 950.0,
+                bankOrProvider = "Kuwait Finance House (KFH)",
+                accountSubtype = "Salary Account",
+                colorArgb = 0xFF007A3DL,
+                currencyCode = "KWD"
+            ),
+            AccountEntity(
+                id = 105L,
+                name = holderName,
+                type = AccountType.DEBIT_BANK,
+                balance = 25000.0,
+                bankOrProvider = "Trust Bank",
+                accountSubtype = "Current Account",
+                colorArgb = 0xFF1E5631L,
+                currencyCode = "BDT"
+            ),
+            AccountEntity(
+                id = 106L,
+                name = holderName,
+                type = AccountType.CREDIT_CARD,
+                balance = 12000.0,
+                creditLimit = 100000.0,
+                bankOrProvider = "Trust Bank",
+                accountSubtype = "",
+                colorArgb = 0xFF1E5631L,
+                currencyCode = "BDT"
+            ),
+            AccountEntity(
+                id = 107L,
+                name = holderName,
+                type = AccountType.PREPAID_CARD,
+                balance = 8000.0,
+                bankOrProvider = "City Bank",
+                accountSubtype = "",
+                colorArgb = 0xFFC8102EL,
+                currencyCode = "BDT"
+            ),
+            AccountEntity(
+                id = 108L,
+                name = holderName,
+                type = AccountType.DEBIT_BANK,
+                balance = 50000.0,
+                bankOrProvider = "BRAC Bank",
+                accountSubtype = "DPS / Recurring Deposit",
+                colorArgb = 0xFF0072BCL,
+                currencyCode = "BDT"
+            ),
+            AccountEntity(
+                id = 109L,
+                name = holderName,
+                type = AccountType.DEBIT_BANK,
+                balance = 33000.0,
+                bankOrProvider = "Islami Bank",
+                accountSubtype = "Savings Account",
+                colorArgb = 0xFF0B6E4FL,
+                currencyCode = "BDT"
+            ),
+            AccountEntity(
+                id = 110L,
+                name = holderName,
+                type = AccountType.DEBIT_BANK,
+                balance = 700.0,
+                bankOrProvider = "National Bank of Kuwait (NBK)",
+                accountSubtype = "Salary Account",
+                colorArgb = 0xFF003B73L,
+                currencyCode = "KWD"
+            ),
+            AccountEntity(
+                id = 111L,
+                name = "bKash",
+                type = AccountType.MFS,
+                balance = 4500.0,
+                bankOrProvider = "bKash",
+                accountSubtype = "Personal",
+                colorArgb = 0xFFE2136EL,
+                currencyCode = "BDT"
+            ),
+            AccountEntity(
+                id = 112L,
+                name = "Shop Capital",
+                type = AccountType.BUSINESS,
+                balance = 150000.0,
+                bankOrProvider = "Retail Shop",
+                colorArgb = 0xFFD97706L,
+                currencyCode = "BDT"
+            )
+        )
+
+        var savedAccountId = -1L
+        composeRule.setContent {
+            AmarHisabTheme(darkTheme = true, isBangla = false) {
+                SmartTransactionModal(
+                    accounts = wallets,
+                    initialMode = TransactionType.EXPENSE,
+                    defaultAccountId = 101L,
+                    autoOpenKeypad = false,
+                    enableSubcategories = false,
+                    hapticEnabled = false,
+                    language = AppLanguage.EN,
+                    strings = StringsProvider.english,
+                    onDismiss = {},
+                    onSaveExpenseOrIncome = { _, _, _, _, _, accId, _, _ ->
+                        savedAccountId = accId
+                    },
+                    onExecuteTransfer = { _, _, _, _, _ -> }
+                )
+            }
+        }
+
+        val expectedChipLabels = mapOf(
+            101L to "Money Bag KW",
+            102L to "DBBL Savings",
+            103L to "DBBL Salary",
+            104L to "KFH Salary",
+            105L to "TRUST Current",
+            106L to "TRUST Credit Card",
+            107L to "CITY Prepaid Card",
+            108L to "BRAC DPS",
+            109L to "IBBL Savings",
+            110L to "NBK Salary",
+            111L to "bKash",
+            112L to "Shop Capital"
+        )
+        expectedChipLabels.forEach { (id, expectedLabel) ->
+            composeRule.onNodeWithTag("tx_select_account_$id")
+                .performScrollTo()
+                .assertIsDisplayed()
+                .assertTextContains(expectedLabel, substring = false)
+        }
+
+        // Selecting a formatted bank card wallet preserves exact account selection & save behavior
+        composeRule.onNodeWithTag("tx_select_account_106").performScrollTo().performClick()
+        composeRule.onNodeWithTag("calc_manual_amount_input").performScrollTo().performTextInput("1250")
+        composeRule.onNodeWithTag("tx_save_button").performScrollTo().performClick()
+        assertEquals(106L, savedAccountId)
+    }
+
+    @Test
+    fun smartTransactionModal_selectWallet_bn_showsProviderOnlyMfsAndCleanCashLabels() {
+        val holderName = "মোঃ তানভীর আহমেদ"
+        val wallets = listOf(
+            AccountEntity(
+                id = 201L,
+                name = "নগদ টাকা (BDT)",
+                type = AccountType.CASH,
+                balance = 3200.0,
+                bankOrProvider = "নগদ টাকা",
+                colorArgb = 0xFF10B981L,
+                currencyCode = "BDT"
+            ),
+            AccountEntity(
+                id = 202L,
+                name = holderName,
+                type = AccountType.MFS,
+                balance = 4500.0,
+                bankOrProvider = "bKash",
+                accountSubtype = "Personal",
+                colorArgb = 0xFFE2136EL,
+                currencyCode = "BDT"
+            ),
+            AccountEntity(
+                id = 203L,
+                name = holderName,
+                type = AccountType.MFS,
+                balance = 2100.0,
+                bankOrProvider = "Nagad",
+                accountSubtype = "Personal",
+                colorArgb = 0xFFEA580CL,
+                currencyCode = "BDT"
+            ),
+            AccountEntity(
+                id = 204L,
+                name = holderName,
+                type = AccountType.MFS,
+                balance = 1900.0,
+                bankOrProvider = "Rocket",
+                accountSubtype = "Personal",
+                colorArgb = 0xFF8C3494L,
+                currencyCode = "BDT"
+            ),
+            AccountEntity(
+                id = 205L,
+                name = holderName,
+                type = AccountType.MFS,
+                balance = 950.0,
+                bankOrProvider = "Tap",
+                accountSubtype = "Personal",
+                colorArgb = 0xFF006A4EL,
+                currencyCode = "BDT"
+            ),
+            AccountEntity(
+                id = 206L,
+                name = holderName,
+                type = AccountType.DEBIT_BANK,
+                balance = 50000.0,
+                bankOrProvider = "Dutch-Bangla Bank",
+                accountSubtype = "Savings Account",
+                colorArgb = 0xFF005B9AL,
+                currencyCode = "BDT"
+            )
+        )
+
+        var savedAccountId = -1L
+        composeRule.setContent {
+            AmarHisabTheme(darkTheme = true, isBangla = true) {
+                SmartTransactionModal(
+                    accounts = wallets,
+                    initialMode = TransactionType.EXPENSE,
+                    defaultAccountId = 201L,
+                    autoOpenKeypad = false,
+                    enableSubcategories = false,
+                    hapticEnabled = false,
+                    language = AppLanguage.BN,
+                    strings = StringsProvider.bangla,
+                    onDismiss = {},
+                    onSaveExpenseOrIncome = { _, _, _, _, _, accId, _, _ ->
+                        savedAccountId = accId
+                    },
+                    onExecuteTransfer = { _, _, _, _, _ -> }
+                )
+            }
+        }
+
+        val expectedBnChipLabels = mapOf(
+            201L to "নগদ টাকা",
+            202L to "বিকাশ",
+            203L to "নগদ",
+            204L to "রকেট",
+            205L to "ট্যাপ",
+            206L to "DBBL Savings"
+        )
+        expectedBnChipLabels.forEach { (id, expectedLabel) ->
+            composeRule.onNodeWithTag("tx_select_account_$id")
+                .performScrollTo()
+                .assertIsDisplayed()
+                .assertTextContains(expectedLabel, substring = false)
+        }
+
+        composeRule.onNodeWithTag("tx_select_account_202").performScrollTo().performClick()
+        composeRule.onNodeWithTag("calc_manual_amount_input").performScrollTo().performTextInput("350")
+        composeRule.onNodeWithTag("tx_save_button").performScrollTo().performClick()
+        assertEquals(202L, savedAccountId)
+    }
 }

@@ -69,6 +69,7 @@ import com.example.core.configureAppCheck
 import com.example.ui.components.CrystalMeshBackground
 import com.example.ui.components.FloatingCrystalBottomBar
 import com.example.ui.components.FloatingCrystalNavigationRail
+import com.example.ui.components.LocalBalancesHidden
 import com.example.ui.screens.AccountsScreen
 import com.example.ui.screens.ActivityScreen
 import com.example.ui.screens.AddAccountWizardSheet
@@ -430,7 +431,8 @@ fun AmarHisabApp(
         ProvideRuntimeEnvironment {
         CompositionLocalProvider(
             LocalAppHaptics provides appHaptics,
-            LocalAppSecurityCallbacks provides appSecurityCallbacks
+            LocalAppSecurityCallbacks provides appSecurityCallbacks,
+            LocalBalancesHidden provides uiState.prefs.hideBalances
         ) {
         Box(
             modifier = Modifier
@@ -771,7 +773,8 @@ fun AmarHisabApp(
                                                 onPickGuestAvatar = { uri -> viewModel.updateGuestAvatarFromUri(uri) },
                                                 onClearGuestAvatar = { viewModel.clearGuestAvatar() },
                                                 marketSyncState = marketSyncState,
-                                                onOpenLiveMarket = { viewModel.openLiveMarketScreen() }
+                                                onOpenLiveMarket = { viewModel.openLiveMarketScreen() },
+                                                onTogglePrivacy = { viewModel.togglePrivacyBalances() }
                                             )
 
                                             AppTab.ACTIVITY -> ActivityScreen(

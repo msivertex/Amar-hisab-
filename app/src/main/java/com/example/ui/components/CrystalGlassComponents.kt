@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -83,10 +84,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material3.AlertDialog
@@ -132,6 +133,7 @@ import com.example.localization.AppLanguage
 import com.example.localization.AppStrings
 import com.example.localization.BdtFormatter
 import com.example.ui.theme.HindSiliguriFamily
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
@@ -195,6 +197,7 @@ fun CrystalCard(
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 20.dp,
     elevated: Boolean = false,
+    contentPadding: PaddingValues = PaddingValues(16.dp),
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
@@ -243,7 +246,7 @@ fun CrystalCard(
 
     CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
         Column(
-            modifier = cardModifier.padding(16.dp),
+            modifier = cardModifier.padding(contentPadding),
             content = content
         )
     }
@@ -282,30 +285,63 @@ fun resolveAccountCardGradient(account: AccountEntity): List<Color> {
     val providerLower = account.bankOrProvider.lowercase()
     val argb = account.colorArgb and 0xFFFFFFFFL
     return when {
-        account.type == AccountType.MFS && providerLower.contains("bkash") &&
+        account.type.isWallet && providerLower.contains("bkash") &&
             (argb == 0L || argb == 0xFFE2136EL || argb == 0xFFE91E79L) ->
             listOf(Color(0xFFE91E79), Color(0xFFBE185D), Color(0xFF6B0F3A))
-        account.type == AccountType.MFS && providerLower.contains("nagad") &&
+        account.type.isWallet && providerLower.contains("nagad") &&
             (argb == 0L || argb == 0xFFEA580CL || argb == 0xFFFB923CL) ->
             listOf(Color(0xFFFB923C), Color(0xFFEA580C), Color(0xFF9A3412))
-        account.type == AccountType.MFS && providerLower.contains("rocket") &&
+        account.type.isWallet && providerLower.contains("rocket") &&
             (argb == 0L || argb == 0xFF8C3494L || argb == 0xFFA855F7L) ->
             listOf(Color(0xFFA855F7), Color(0xFF7E22CE), Color(0xFF4C1D95))
-        account.type == AccountType.MFS && providerLower.contains("upay") &&
+        account.type.isWallet && providerLower.contains("upay") &&
             (argb == 0L || argb == 0xFF0072BCL || argb == 0xFFF59E0BL) ->
             listOf(Color(0xFFF59E0B), Color(0xFF0284C7), Color(0xFF0C4A6E))
         account.type == AccountType.CASH ->
             listOf(Color(0xFF10B981), Color(0xFF047857), Color(0xFF064E3B))
-        account.type == AccountType.DEBIT_BANK && providerLower.contains("trust") &&
+        (account.type == AccountType.DEBIT_BANK || account.type == AccountType.PREPAID_CARD) && providerLower.contains("trust") &&
             (argb == 0L || argb == 0xFF1E5631L || argb == 0xFF16A34AL) ->
             listOf(Color(0xFF16A34A), Color(0xFF1E5631), Color(0xFF0A2E18))
-        account.type == AccountType.DEBIT_BANK && (providerLower.contains("islami") || providerLower.contains("sonali")) &&
-            (argb == 0L || argb == 0xFF0B6E4FL || argb == 0xFF1D4ED8L || argb == 0xFF059669L) ->
+        (account.type == AccountType.DEBIT_BANK || account.type == AccountType.PREPAID_CARD) && providerLower.contains("islami") &&
+            (argb == 0L || argb == 0xFF0B6E4FL || argb == 0xFF059669L) ->
             listOf(Color(0xFF059669), Color(0xFF065F46), Color(0xFF022C22))
-        account.type == AccountType.DEBIT_BANK && (providerLower.contains("city") || providerLower.contains("dbbl") || providerLower.contains("dutch")) &&
-            (argb == 0L || argb == 0xFFC8102EL || argb == 0xFF005B9AL || argb == 0xFF2563EBL) ->
+        (account.type == AccountType.DEBIT_BANK || account.type == AccountType.PREPAID_CARD) && (providerLower.contains("city") || providerLower.contains("dbbl") || providerLower.contains("dutch")) &&
+            (argb == 0L || argb == 0xFF005B9AL || argb == 0xFF2563EBL) ->
             listOf(Color(0xFF2563EB), Color(0xFF1E40AF), Color(0xFF0F172A))
         else -> buildCustomCardGradient(Color(argb.toInt()))
+    }
+}
+
+/**
+ * Single source of truth for real-world ISO/IEC 7810 ID-1 physical payment card geometry
+ * (~85.60mm x 53.98mm => 1.586:1 landscape ratio) shared across all card surfaces in Amar Hisab:
+ * - Balance Mode Home horizontal strip ("আমার ওয়ালেটসমূহ")
+ * - Card Stack carousel on Home
+ * - Accounts / Wallets list screen
+ * - Add/Edit Live Card Preview & Custom Color Picker Live Card Preview
+ */
+object StandardCardMetrics {
+    const val ASPECT_RATIO: Float = 1.586f
+    const val UNIFORM_CARD_BALANCE_SCALE: Float = 0.85f
+    val CORNER_RADIUS: Dp = 22.dp
+    val MAX_CARD_WIDTH: Dp = 420.dp
+    val MAX_COMPACT_CARD_WIDTH: Dp = 380.dp
+
+    val MIN_HEIGHT_STANDARD: Dp = 176.dp
+    val MAX_HEIGHT_STANDARD: Dp = 265.dp
+
+    val MIN_HEIGHT_COMPACT: Dp = 160.dp
+    val MAX_HEIGHT_COMPACT: Dp = 240.dp
+
+    fun balanceFontSize(compact: Boolean): TextUnit = if (compact) 23.sp else 26.sp
+
+    fun heightForWidth(cardWidth: Dp, compact: Boolean = false): Dp {
+        val raw = cardWidth / ASPECT_RATIO
+        return if (compact) {
+            raw.coerceIn(MIN_HEIGHT_COMPACT, MAX_HEIGHT_COMPACT)
+        } else {
+            raw.coerceIn(MIN_HEIGHT_STANDARD, MAX_HEIGHT_STANDARD)
+        }
     }
 }
 
@@ -319,6 +355,7 @@ fun AccountVisualCard(
     isPeekingBackground: Boolean = false,
     elevation: Dp = 18.dp,
     earnedProfit: Double = 0.0,
+    enforceAspectRatio: Boolean = true,
     onClick: (() -> Unit)? = null
 ) {
     if (account.type == AccountType.CASH) {
@@ -330,11 +367,12 @@ fun AccountVisualCard(
             compact = compact,
             isPeekingBackground = isPeekingBackground,
             elevation = elevation,
+            enforceAspectRatio = enforceAspectRatio,
             onClick = onClick
         )
         return
     }
-    if (account.type == AccountType.INVESTMENT) {
+    if (account.type.isInvestmentOrBusiness) {
         InvestmentBusinessVisualCard(
             account = account,
             language = language,
@@ -344,6 +382,7 @@ fun AccountVisualCard(
             compact = compact,
             isPeekingBackground = isPeekingBackground,
             elevation = elevation,
+            enforceAspectRatio = enforceAspectRatio,
             onClick = onClick
         )
         return
@@ -362,24 +401,34 @@ fun AccountVisualCard(
     val iconPillBorder = if (isLightCardSurface) Color(0xFF0F172A).copy(alpha = 0.20f) else Color.White.copy(alpha = 0.38f)
 
     val cardHaptics = LocalAppHaptics.current
-    val shape = RoundedCornerShape(24.dp)
+    val shape = RoundedCornerShape(StandardCardMetrics.CORNER_RADIUS)
     val accountCurrency = AppCurrency.fromCode(account.currencyCode)
     val cardTypeLabel = when (account.type) {
         AccountType.DEBIT_BANK -> strings.dashboard.cardTypeDebit
         AccountType.CREDIT_CARD -> strings.dashboard.cardTypeCredit
+        AccountType.PREPAID_CARD -> strings.dashboard.cardTypePrepaid
         AccountType.MFS -> strings.dashboard.cardTypeMfs
+        AccountType.DIGITAL_WALLET -> strings.dashboard.cardTypeDigitalWallet
         AccountType.CASH -> strings.dashboard.cardTypeCash
         AccountType.INVESTMENT -> strings.dashboard.cardTypeInvestment
+        AccountType.BUSINESS -> strings.dashboard.cardTypeBusiness
+    }
+
+    val sizingModifier = if (enforceAspectRatio) {
+        modifier
+            .widthIn(max = if (compact) StandardCardMetrics.MAX_COMPACT_CARD_WIDTH else StandardCardMetrics.MAX_CARD_WIDTH)
+            .fillMaxWidth()
+            .aspectRatio(StandardCardMetrics.ASPECT_RATIO, matchHeightConstraintsFirst = false)
+            .heightIn(
+                min = if (compact) StandardCardMetrics.MIN_HEIGHT_COMPACT else StandardCardMetrics.MIN_HEIGHT_STANDARD,
+                max = if (compact) StandardCardMetrics.MAX_HEIGHT_COMPACT else StandardCardMetrics.MAX_HEIGHT_STANDARD
+            )
+    } else {
+        modifier
     }
 
     Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .aspectRatio(if (compact) 1.76f else 1.586f, matchHeightConstraintsFirst = false)
-            .heightIn(
-                min = if (compact) 164.dp else 208.dp,
-                max = if (compact) 202.dp else 252.dp
-            )
+        modifier = sizingModifier
             .shadow(
                 elevation = elevation,
                 shape = shape,
@@ -415,35 +464,30 @@ fun AccountVisualCard(
                 }
             }
     ) {
-        // Metallic card geometric arcs & diagonal glass sheen
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            drawCircle(
-                color = Color.White.copy(alpha = if (isLightCardSurface) 0.24f else 0.14f),
-                radius = size.height * 0.82f,
-                center = Offset(size.width * 0.90f, size.height * 0.08f)
-            )
-            drawCircle(
-                color = Color.White.copy(alpha = if (isLightCardSurface) 0.14f else 0.07f),
-                radius = size.height * 0.58f,
-                center = Offset(size.width * 0.70f, size.height * 0.98f)
-            )
-            drawCircle(
-                color = Color.Black.copy(alpha = if (isLightCardSurface) 0.08f else 0.14f),
-                radius = size.height * 0.52f,
-                center = Offset(size.width * 0.05f, size.height * 0.94f)
-            )
-        }
+        // International vector background pattern theme (subtle, crisp, high-contrast safe)
+        val resolvedPattern = com.example.data.model.CardPatternTheme.fromStored(
+            raw = account.cardPattern,
+            fallbackType = account.type
+        )
+        CardPatternOverlay(
+            pattern = resolvedPattern,
+            isLightSurface = isLightCardSurface,
+            baseCardColor = gradientColors.first(),
+            modifier = Modifier.fillMaxSize()
+        )
+
+        val isPrivacyHidden = LocalBalancesHidden.current
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(
-                    horizontal = if (isPeekingBackground) 18.dp else if (compact) 20.dp else 22.dp,
-                    vertical = if (isPeekingBackground) 10.dp else if (compact) 15.dp else 19.dp
+                    horizontal = if (isPeekingBackground) 16.dp else if (compact) 18.dp else 20.dp,
+                    vertical = if (isPeekingBackground) 10.dp else if (compact) 14.dp else 17.dp
                 ),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Top Row: Wallet/Bank Identity + (Balance Preview when peeking OR Network Emblem when front)
+            // Top Row: Top-Left Provider Icon + Name/Sub-category | Top-Right Flag + ISO Code Pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -463,9 +507,12 @@ fun AccountVisualCard(
                             imageVector = when (account.type) {
                                 AccountType.DEBIT_BANK -> Icons.Filled.AccountBalance
                                 AccountType.CREDIT_CARD -> Icons.Filled.CreditCard
+                                AccountType.PREPAID_CARD -> Icons.Filled.CreditCard
                                 AccountType.MFS -> Icons.Filled.PhoneAndroid
+                                AccountType.DIGITAL_WALLET -> Icons.Filled.AccountBalanceWallet
                                 AccountType.CASH -> Icons.Filled.Payments
                                 AccountType.INVESTMENT -> Icons.Filled.AccountBalanceWallet
+                                AccountType.BUSINESS -> Icons.Filled.AccountBalanceWallet
                             },
                             contentDescription = cardTypeLabel,
                             tint = cardForeground,
@@ -475,7 +522,11 @@ fun AccountVisualCard(
                         )
                     }
                     val resolvedCardName = com.example.data.model.AccountNameResolver.resolveAccountName(account, language)
-                    Column {
+                    val resolvedProvider = com.example.data.model.AccountNameResolver
+                        .resolveBankOrProvider(account, language)
+                    val resolvedSubtype = com.example.data.model.AccountNameResolver
+                        .resolveAccountSubtype(account, language)
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = resolvedCardName,
                             style = (if (isPeekingBackground) {
@@ -487,25 +538,35 @@ fun AccountVisualCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        val resolvedProvider = com.example.data.model.AccountNameResolver
-                            .resolveBankOrProvider(account, language)
-                        val resolvedSubtype = com.example.data.model.AccountNameResolver
-                            .resolveAccountSubtype(account, language)
-                        val subLabel = if (isPeekingBackground) {
-                            if (resolvedProvider.isNotBlank() &&
-                                !resolvedProvider.equals(resolvedCardName, ignoreCase = true)
-                            ) {
-                                "$cardTypeLabel • $resolvedProvider"
-                            } else {
-                                cardTypeLabel
-                            }
-                        } else {
-                            buildString {
-                                append(resolvedProvider)
-                                if (resolvedSubtype.isNotBlank()) {
-                                    if (isNotEmpty()) append(" • ")
-                                    append(resolvedSubtype)
+                        val subLabel = when {
+                            account.type == AccountType.CREDIT_CARD || account.type == AccountType.PREPAID_CARD -> {
+                                when {
+                                    resolvedProvider.isBlank() -> cardTypeLabel
+                                    resolvedProvider.contains(cardTypeLabel, ignoreCase = true) -> resolvedProvider
+                                    else -> "$resolvedProvider • $cardTypeLabel"
                                 }
+                            }
+                            isPeekingBackground -> {
+                                if (resolvedProvider.isNotBlank() &&
+                                    !resolvedProvider.equals(resolvedCardName, ignoreCase = true)
+                                ) {
+                                    "$cardTypeLabel • $resolvedProvider"
+                                } else {
+                                    cardTypeLabel
+                                }
+                            }
+                            account.type.isWallet -> {
+                                // MFS / Digital Wallet subtype sits prominently in the mid-left badge; keep top-left crisp
+                                resolvedProvider.ifBlank { cardTypeLabel }
+                            }
+                            else -> {
+                                buildString {
+                                    if (resolvedProvider.isNotBlank()) append(resolvedProvider)
+                                    if (resolvedSubtype.isNotBlank()) {
+                                        if (isNotEmpty()) append(" • ")
+                                        append(resolvedSubtype)
+                                    }
+                                }.ifBlank { cardTypeLabel }
                             }
                         }
                         Text(
@@ -513,7 +574,8 @@ fun AccountVisualCard(
                             style = MaterialTheme.typography.labelSmall,
                             color = cardSubForeground,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("card_subtitle_${account.id}")
                         )
                     }
                 }
@@ -538,150 +600,196 @@ fun AccountVisualCard(
                         )
                     }
                 } else {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Surface(
-                            color = badgeBg,
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(0.7.dp, badgeBorder)
-                        ) {
-                            Text(
-                                text = accountCurrency.shortBadge(),
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 10.5.sp
-                                ),
-                                color = cardForeground,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                            )
-                        }
-                        if (account.type != AccountType.CASH) {
-                            CardNetworkOrProviderBadge(account = account)
-                        }
-                    }
+                    CardCurrencyFlagPill(
+                        currency = accountCurrency,
+                        isLightSurface = isLightCardSurface
+                    )
                 }
             }
 
-            // Middle Row: EMV Metallic Chip + Contactless Payment Waves + Masked Digits
+            // Middle Row:
+            // - Bank / Debit / Credit: Metallic EMV SIM chip + Contactless NFC waves | Masked Card Number
+            // - MFS: Selected MFS account type badge (mid-left) | Masked Mobile/Wallet Number
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    EmvCardChip(subtle = account.type == AccountType.MFS || account.type == AccountType.CASH)
-                    Icon(
-                        imageVector = Icons.Filled.Wifi,
-                        contentDescription = "Contactless Payment",
-                        tint = cardForeground.copy(alpha = 0.82f),
-                        modifier = Modifier
-                            .size(18.dp)
-                            .rotate(90f)
+                if (account.type.isWallet) {
+                    val mfsBadgeLabel = com.example.data.model.MfsSubtype.fromStored(account.accountSubtype)
+                        ?.badgeLabel(language)
+                        ?: com.example.data.model.AccountNameResolver.resolveAccountSubtype(account, language)
+                            .ifBlank { com.example.data.model.MfsSubtype.PERSONAL.badgeLabel(language) }
+                    MfsSubtypeCardBadge(
+                        label = mfsBadgeLabel,
+                        isLightSurface = isLightCardSurface
                     )
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                        modifier = Modifier.testTag("bank_emv_nfc_row")
+                    ) {
+                        EmvCardChip(subtle = account.type == AccountType.CASH)
+                        Icon(
+                            imageVector = Icons.Filled.Wifi,
+                            contentDescription = "Contactless Payment",
+                            tint = cardForeground.copy(alpha = 0.84f),
+                            modifier = Modifier
+                                .size(18.dp)
+                                .rotate(90f)
+                        )
+                    }
                 }
 
+                Spacer(modifier = Modifier.width(8.dp))
                 val last4 = account.accountNumberLast4
                     .filter { it.isLetterOrDigit() }
                     .takeLast(4)
                     .ifBlank { account.accountNumberLast4.takeLast(4).ifBlank { "1947" } }
                 val maskedDigits = when (account.type) {
-                    AccountType.MFS -> "••••  $last4"
+                    AccountType.MFS, AccountType.DIGITAL_WALLET -> if (isPrivacyHidden) "••••  ••••" else "••••  $last4"
                     AccountType.CASH -> strings.typeCash
-                    else -> "••••  ••••  ••••  $last4"
+                    else -> if (isPrivacyHidden) "••••  ••••  ••••  ••••" else "••••  ••••  ••••  $last4"
                 }
                 Text(
                     text = maskedDigits,
                     style = MaterialTheme.typography.labelLarge.copy(
                         fontFamily = JetBrainsMonoFamily,
                         fontWeight = FontWeight.Medium,
-                        letterSpacing = 1.2.sp
+                        fontSize = if (compact) 12.5.sp else 13.5.sp,
+                        letterSpacing = if (compact) 0.75.sp else 1.05.sp
                     ),
-                    color = cardForeground.copy(alpha = 0.94f)
+                    color = cardForeground.copy(alpha = 0.94f),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Clip,
+                    modifier = Modifier.testTag("card_masked_number")
                 )
             }
 
-            // Bottom Row: Bold Balance & Optional Credit Card Utilization Bar
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Bottom
+            // Bottom Row: Bottom-Left Balance Label, Single-Line Amount (+ optional Credit LIMIT:) | Bottom-Right Network Logo
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Column {
-                        Text(
-                            text = if (account.type == AccountType.CREDIT_CARD) {
-                                strings.outstandingBalanceLabel
+                    Text(
+                        text = if (account.type == AccountType.CREDIT_CARD || account.type == AccountType.PREPAID_CARD) {
+                            strings.outstandingBalanceLabel
+                        } else {
+                            strings.availableBalance
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = cardMutedForeground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("card_balance_label_${account.id}")
+                    )
+
+                    if (account.hasActiveMultiCurrency) {
+                        val secondaryCode = account.effectiveSecondaryCurrencyCode
+                        val combinedDisplay = remember(
+                            account.balance,
+                            account.currencyCode,
+                            account.secondaryBalance,
+                            secondaryCode,
+                            language,
+                            isPrivacyHidden
+                        ) {
+                            if (isPrivacyHidden) {
+                                MASKED_BALANCE_TEXT
                             } else {
-                                strings.availableBalance
-                            },
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Medium
+                                val primaryStr = BdtFormatter.formatBalance(
+                                    account.balance,
+                                    account.currencyCode,
+                                    language
+                                )
+                                val secondaryStr = BdtFormatter.formatBalance(
+                                    account.secondaryBalance,
+                                    secondaryCode,
+                                    language
+                                )
+                                "$primaryStr • $secondaryStr"
+                            }
+                        }
+                        val baseSp = StandardCardMetrics.balanceFontSize(compact).value *
+                            StandardCardMetrics.UNIFORM_CARD_BALANCE_SCALE
+                        var fittedSp by remember(combinedDisplay, baseSp, language) {
+                            mutableStateOf(baseSp)
+                        }
+                        val styledCombined = remember(combinedDisplay, fittedSp, language, isPrivacyHidden) {
+                            if (isPrivacyHidden) {
+                                androidx.compose.ui.text.AnnotatedString(combinedDisplay)
+                            } else {
+                                CurrencyAmountTypography.styleFormattedCurrencyText(
+                                    rawText = combinedDisplay,
+                                    baseFontSize = fittedSp.sp,
+                                    language = language,
+                                    amountFontFamily = NumericDisplayFontFamily,
+                                    amountFontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        val fittedStyle = CurrencyAmountTypography.balancedStyle(
+                            style = NumericCardBalanceStyle.copy(
+                                fontSize = fittedSp.sp,
+                                lineHeight = TextUnit.Unspecified,
+                                letterSpacing = if (isPrivacyHidden) 1.5.sp else (-0.25).sp
                             ),
-                            color = cardMutedForeground
+                            language = language,
+                            baseFontSize = fittedSp.sp,
+                            enforceLtrPairOrder = true
                         )
+                        Text(
+                            text = styledCombined,
+                            style = fittedStyle,
+                            color = cardForeground,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Clip,
+                            onTextLayout = { result ->
+                                if (result.didOverflowWidth && fittedSp > 11.5f) {
+                                    fittedSp = (fittedSp * 0.90f).coerceAtLeast(11.5f)
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("card_balance_amount_${account.id}")
+                        )
+                    } else {
                         CurrencyAmountText(
                             amount = account.balance,
                             currencyCode = account.currencyCode,
                             language = language,
                             style = NumericCardBalanceStyle.copy(
-                                fontSize = if (compact) 23.5.sp else 26.5.sp
+                                fontSize = StandardCardMetrics.balanceFontSize(compact),
+                                lineHeight = TextUnit.Unspecified
                             ),
                             isBalance = true,
                             colorOverride = cardForeground,
-                            bdtFontScale = 0.85f,
-                            minFontSize = 14.sp
+                            bdtFontScale = StandardCardMetrics.UNIFORM_CARD_BALANCE_SCALE,
+                            minFontSize = 12.sp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("card_balance_amount_${account.id}")
                         )
-                    }
-
-                    if (account.type == AccountType.CREDIT_CARD && account.creditLimit > 0.0) {
-                        val util = account.utilizationPercent
-                        val statusText = when {
-                            util <= 30 -> strings.statusHealthy
-                            util <= 70 -> strings.statusModerate
-                            else -> strings.statusHigh
-                        }
-                        val statusTint = when {
-                            util <= 30 -> Color(0xFF6EE7B7)
-                            util <= 70 -> Color(0xFFFDE68A)
-                            else -> Color(0xFFFDA4AF)
-                        }
-                        Surface(
-                            color = Color.Black.copy(alpha = if (isLightCardSurface) 0.72f else 0.30f),
-                            shape = RoundedCornerShape(99.dp)
-                        ) {
-                            Text(
-                                text = "${BdtFormatter.formatPercent(util, language)} • $statusText",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = statusTint,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
-                        }
                     }
                 }
 
-                if (account.type == AccountType.CREDIT_CARD && account.creditLimit > 0.0) {
-                    Text(
-                        text = buildAnnotatedString {
-                            withStyle(SpanStyle(fontWeight = FontWeight.Normal)) {
-                                append("${strings.creditLimitShort}: ")
-                            }
-                            withStyle(
-                                SpanStyle(
-                                    fontFamily = NumericDisplayFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFeatureSettings = "tnum"
-                                )
-                            ) {
-                                append(BdtFormatter.formatCurrency(account.creditLimit, account.currencyCode, language))
-                            }
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = cardSubForeground
+                Spacer(modifier = Modifier.width(8.dp))
+
+                if (account.type != AccountType.CASH) {
+                    CardBrandOrNetworkLogo(
+                        account = account,
+                        isLightSurface = isLightCardSurface,
+                        language = language
                     )
                 }
             }

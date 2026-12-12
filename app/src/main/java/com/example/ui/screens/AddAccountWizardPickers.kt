@@ -688,7 +688,8 @@ internal fun AppBankPickerSheet(
 
 /**
  * Clean arrow-tab selector card for MFS / Digital Wallet selection inside the New Account Wizard.
- * Replaces horizontal swipeable chips so users never trigger accidental system back gestures.
+ * Displays authentic styled brand typography on the left and associated bank/company/status
+ * aligned in the right-side column with zero logos, country flags, or redundant country names.
  */
 @Composable
 internal fun WizardMfsSelectorCard(
@@ -711,30 +712,10 @@ internal fun WizardMfsSelectorCard(
             .testTag("wizard_mfs_section_heading")
     )
 
-    val titleText = when {
-        isManualCustomMfs -> customMfsName.trim().ifBlank {
-            if (isBn) "ম্যানুয়াল / কাস্টম ওয়ালেট" else "Manual / Custom Wallet"
-        }
-        selectedMfs != null -> selectedMfs.label(language)
-        else -> if (isBn) "ওয়ালেট নির্বাচন করুন" else "Select Wallet / MFS"
-    }
-    val subtitleText = when {
-        isManualCustomMfs -> if (isBn) {
-            "${selectedCountry.flag} কাস্টম ডিজিটাল ওয়ালেট • ট্যাপ করে পরিবর্তন করুন"
-        } else {
-            "${selectedCountry.flag} Custom Digital Wallet • Tap to change"
-        }
-        selectedMfs != null -> {
-            val sub = if (isBn) selectedMfs.parentBankBn else selectedMfs.parentBankEn
-            if (sub.isNotBlank()) "${selectedCountry.flag} $sub • ${selectedCountry.suggestedCurrency.code}"
-            else "${selectedCountry.flag} ${selectedCountry.label(language)} • ${selectedCountry.suggestedCurrency.code}"
-        }
-        else -> "${selectedCountry.flag} ${selectedCountry.label(language)}"
-    }
-    val badgeColor = if (!isManualCustomMfs && selectedMfs != null) {
-        selectedMfs.brandColor
-    } else {
-        MaterialTheme.colorScheme.primary
+    val rightOrgLabel = when {
+        isManualCustomMfs -> if (isBn) "কাস্টম ওয়ালেট" else "Custom Wallet"
+        selectedMfs != null -> resolveMfsRightColumnLabel(selectedMfs, language)
+        else -> ""
     }
 
     Surface(
@@ -748,61 +729,58 @@ internal fun WizardMfsSelectorCard(
             .clickable(onClick = onOpenPicker)
             .testTag("wizard_mfs_selector_card")
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 11.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(badgeColor.copy(alpha = if (crystal.isDark) 0.28f else 0.16f))
-                        .border(1.dp, badgeColor.copy(alpha = 0.45f), RoundedCornerShape(12.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.AccountBalanceWallet,
-                        contentDescription = null,
-                        tint = if (crystal.isDark) {
-                            CardColorMath.contrastForegroundFor(Color(0xFF161C2B))
-                        } else {
-                            badgeColor
-                        },
-                        modifier = Modifier.size(20.dp)
-                    )
+        MfsTwoColumnRowContent(
+            leftBrandContent = {
+                when {
+                    !isManualCustomMfs && selectedMfs != null -> {
+                        MfsAuthenticBrandNameText(
+                            provider = selectedMfs,
+                            language = language,
+                            isDarkSurface = crystal.isDark,
+                            modifier = Modifier.testTag("wizard_mfs_selector_brand")
+                        )
+                    }
+                    isManualCustomMfs -> {
+                        Text(
+                            text = customMfsName.trim().ifBlank {
+                                if (isBn) "ম্যানুয়াল / কাস্টম ওয়ালেট" else "Manual / Custom Wallet"
+                            },
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 16.5.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("wizard_mfs_selector_brand")
+                        )
+                    }
+                    else -> {
+                        Text(
+                            text = if (isBn) "ওয়ালেট নির্বাচন করুন" else "Select Wallet / MFS",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = crystal.mutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("wizard_mfs_selector_brand")
+                        )
+                    }
                 }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = titleText,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = subtitleText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = crystal.mutedText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+            },
+            rightOrgLabel = rightOrgLabel,
+            rightOrgTag = "wizard_mfs_selector_org",
+            trailingContent = {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = if (isBn) "ওয়ালেট নির্বাচন করুন" else "Select MFS or Wallet",
+                    tint = crystal.mutedText,
+                    modifier = Modifier.size(20.dp)
+                )
             }
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = if (isBn) "ওয়ালেট নির্বাচন করুন" else "Select MFS or Wallet",
-                tint = crystal.mutedText,
-                modifier = Modifier.size(20.dp)
-            )
-        }
+        )
     }
 }
 
@@ -841,30 +819,25 @@ internal fun AppMfsPickerSheet(
         if (q.isEmpty()) {
             base
         } else {
-            // If user types a query while scoped to current country and gets 0 local matches,
-            // automatically broaden search across all countries so any global wallet is immediately findable.
-            val localMatches = base.filter { p ->
+            val matchesProvider: (InternationalMfsProvider) -> Boolean = { p ->
                 val c = AppCountry.fromCode(p.countryCode)
+                val resolvedOrg = resolveMfsRightColumnLabel(p, language)
                 p.en.lowercase(Locale.ROOT).contains(q) ||
                     p.bn.lowercase(Locale.ROOT).contains(q) ||
                     p.parentBankEn.lowercase(Locale.ROOT).contains(q) ||
                     p.parentBankBn.lowercase(Locale.ROOT).contains(q) ||
+                    resolvedOrg.lowercase(Locale.ROOT).contains(q) ||
                     c.label(AppLanguage.EN).lowercase(Locale.ROOT).contains(q) ||
                     c.label(AppLanguage.BN).lowercase(Locale.ROOT).contains(q) ||
                     c.code.lowercase(Locale.ROOT).contains(q)
             }
+            // If user types a query while scoped to current country and gets 0 local matches,
+            // automatically broaden search across all countries so any global wallet is immediately findable.
+            val localMatches = base.filter(matchesProvider)
             if (localMatches.isNotEmpty() || showAllCountries) {
                 localMatches
             } else {
-                allProviders.filter { p ->
-                    val c = AppCountry.fromCode(p.countryCode)
-                    p.en.lowercase(Locale.ROOT).contains(q) ||
-                        p.bn.lowercase(Locale.ROOT).contains(q) ||
-                        p.parentBankEn.lowercase(Locale.ROOT).contains(q) ||
-                        p.parentBankBn.lowercase(Locale.ROOT).contains(q) ||
-                        c.label(AppLanguage.EN).lowercase(Locale.ROOT).contains(q) ||
-                        c.label(AppLanguage.BN).lowercase(Locale.ROOT).contains(q)
-                }
+                allProviders.filter(matchesProvider)
             }
         }
     }
@@ -896,13 +869,14 @@ internal fun AppMfsPickerSheet(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = if (isBn) {
-                            "${selectedCountry.flag} ${selectedCountry.label(language)} ও আন্তর্জাতিক ওয়ালেট"
+                        text = if (showAllCountries) {
+                            if (isBn) "সব দেশ" else "All Countries"
                         } else {
-                            "${selectedCountry.flag} ${selectedCountry.label(language)} & international wallets"
+                            selectedCountry.label(language)
                         },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = crystal.mutedText
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = crystal.mutedText,
+                        modifier = Modifier.testTag("wizard_mfs_picker_header_subtitle")
                     )
                 }
                 IconButton(
@@ -921,8 +895,8 @@ internal fun AppMfsPickerSheet(
                 onValueChange = { query = it },
                 placeholder = {
                     Text(
-                        if (isBn) "ওয়ালেট বা দেশের নাম খুঁজুন (যেমন: bKash, KNET, PayPal)..."
-                        else "Search wallet or country (e.g. bKash, KNET, PayPal)..."
+                        if (isBn) "ওয়ালেট বা ব্যাংক খুঁজুন (যেমন: bKash, KNET, PayPal)..."
+                        else "Search wallet or bank (e.g. bKash, KNET, PayPal)..."
                     )
                 },
                 leadingIcon = {
@@ -958,7 +932,7 @@ internal fun AppMfsPickerSheet(
                     selected = !showAllCountries,
                     onClick = { showAllCountries = false },
                     label = {
-                        Text("${selectedCountry.flag} ${selectedCountry.label(language)}")
+                        Text(selectedCountry.label(language))
                     },
                     modifier = Modifier.testTag("wizard_mfs_scope_country")
                 )
@@ -985,6 +959,7 @@ internal fun AppMfsPickerSheet(
                 items(filteredProviders, key = { it.id }) { provider ->
                     val providerCountry = AppCountry.fromCode(provider.countryCode)
                     val isSelected = !isManualCustomMfs && selectedMfs?.id == provider.id
+                    val rightOrgLabel = resolveMfsRightColumnLabel(provider, language)
                     Surface(
                         color = if (isSelected) {
                             MaterialTheme.colorScheme.primary.copy(alpha = if (crystal.isDark) 0.22f else 0.12f)
@@ -1005,62 +980,28 @@ internal fun AppMfsPickerSheet(
                             .clickable { onSelectProvider(provider, providerCountry) }
                             .testTag("wizard_mfs_${provider.id}")
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(provider.brandColor)
-                                        .border(1.dp, Color.White.copy(alpha = 0.4f), CircleShape),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = provider.en.take(1).uppercase(Locale.ROOT),
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
-                                        color = CardColorMath.contrastForegroundFor(provider.brandColor)
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = provider.label(language),
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    val sub = if (isBn) provider.parentBankBn else provider.parentBankEn
-                                    Text(
-                                        text = buildString {
-                                            append("${providerCountry.flag} ${providerCountry.label(language)}")
-                                            if (sub.isNotBlank()) append(" • $sub")
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = crystal.mutedText,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                            if (isSelected) {
-                                Icon(
-                                    imageVector = Icons.Filled.Check,
-                                    contentDescription = if (isBn) "নির্বাচিত" else "Selected",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
+                        MfsTwoColumnRowContent(
+                            leftBrandContent = {
+                                MfsAuthenticBrandNameText(
+                                    provider = provider,
+                                    language = language,
+                                    isDarkSurface = crystal.isDark,
+                                    modifier = Modifier.testTag("wizard_mfs_brand_${provider.id}")
                                 )
+                            },
+                            rightOrgLabel = rightOrgLabel,
+                            rightOrgTag = "wizard_mfs_org_${provider.id}",
+                            trailingContent = {
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Check,
+                                        contentDescription = if (isBn) "নির্বাচিত" else "Selected",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
-                        }
+                        )
                     }
                 }
 

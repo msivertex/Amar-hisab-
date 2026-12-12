@@ -220,13 +220,21 @@ object AccountNameResolver {
                 }
                 "$cashWord ($curLabel)"
             }
-            AccountType.MFS -> {
+            AccountType.MFS, AccountType.DIGITAL_WALLET -> {
                 val baseProvider = provider.ifBlank {
-                    when (language) {
-                        AppLanguage.BN -> "মোবাইল ওয়ালেট"
-                        AppLanguage.HI -> "मोबाइल वॉलेट"
-                        AppLanguage.AR -> "محفظة إلكترونية"
-                        else -> "Mobile Wallet"
+                    when (type) {
+                        AccountType.DIGITAL_WALLET -> when (language) {
+                            AppLanguage.BN -> "ডিজিটাল ওয়ালেট"
+                            AppLanguage.HI -> "डिजिटल वॉलेट"
+                            AppLanguage.AR -> "محفظة رقمية"
+                            else -> "Digital Wallet"
+                        }
+                        else -> when (language) {
+                            AppLanguage.BN -> "মোবাইল ওয়ালেট"
+                            AppLanguage.HI -> "मोबाइल वॉलेट"
+                            AppLanguage.AR -> "محفظة إلكترونية"
+                            else -> "Mobile Wallet"
+                        }
                     }
                 }
                 val suffix = when (language) {
@@ -269,6 +277,30 @@ object AccountNameResolver {
                 }
                 "$baseProvider $suffix".trim()
             }
+            AccountType.PREPAID_CARD -> {
+                val baseProvider = provider.ifBlank {
+                    when (language) {
+                        AppLanguage.BN -> "প্রিপেইড কার্ড"
+                        AppLanguage.HI -> "प्रीपेड कार्ड"
+                        AppLanguage.AR -> "بطاقة مسبقة الدفع"
+                        else -> "Prepaid Card"
+                    }
+                }
+                val prepaidWord = when (language) {
+                    AppLanguage.BN -> "প্রিপেইড কার্ড"
+                    AppLanguage.HI -> "प्रीपेड कार्ड"
+                    AppLanguage.AR -> "بطاقة مسبقة الدفع"
+                    else -> "Prepaid Card"
+                }
+                val suffix = when {
+                    baseProvider.contains(prepaidWord, ignoreCase = true) -> ""
+                    subtype.isNotBlank() && !baseProvider.contains(subtype, ignoreCase = true) -> subtype
+                    network.isNotBlank() && !baseProvider.contains(network, ignoreCase = true) ->
+                        "$network $prepaidWord"
+                    else -> prepaidWord
+                }
+                if (suffix.isNotBlank()) "$baseProvider $suffix".trim() else baseProvider
+            }
             AccountType.DEBIT_BANK -> {
                 val baseProvider = provider.ifBlank {
                     when (language) {
@@ -290,12 +322,25 @@ object AccountNameResolver {
                     provider
                 } else {
                     val invWord = when (language) {
-                        AppLanguage.BN -> "বিনিয়োগ / ব্যবসা"
-                        AppLanguage.HI -> "व्यापार निवेश"
-                        AppLanguage.AR -> "استثمار تجاري"
-                        else -> "Business Investment"
+                        AppLanguage.BN -> "ইনভেস্টমেন্ট"
+                        AppLanguage.HI -> "निवेश"
+                        AppLanguage.AR -> "استثمار"
+                        else -> "Investment"
                     }
                     "$invWord ($curLabel)"
+                }
+            }
+            AccountType.BUSINESS -> {
+                if (provider.isNotBlank()) {
+                    provider
+                } else {
+                    val bizWord = when (language) {
+                        AppLanguage.BN -> "বিজনেস"
+                        AppLanguage.HI -> "व्यापार"
+                        AppLanguage.AR -> "أعمال"
+                        else -> "Business"
+                    }
+                    "$bizWord ($curLabel)"
                 }
             }
         }
@@ -335,19 +380,19 @@ object AccountNameResolver {
         val trimmed = rawProvider.trim()
         if (trimmed.isBlank()) return ""
 
-        if (type == AccountType.INVESTMENT) {
+        if (type.isInvestmentOrBusiness) {
             return BusinessSectorCatalog.resolveSectorLabel(trimmed, language)
         }
 
         val norm = com.example.localization.CustomLabelLocalizationEngine.normalizeKey(trimmed)
-        if (type == AccountType.MFS) {
+        if (type.isWallet) {
             InternationalMfsCatalog.allProviders().firstOrNull { p ->
                 com.example.localization.CustomLabelLocalizationEngine.normalizeKey(p.en) == norm ||
                     com.example.localization.CustomLabelLocalizationEngine.normalizeKey(p.bn) == norm
             }?.let { return it.label(language) }
         }
 
-        if (type == AccountType.DEBIT_BANK || type == AccountType.CREDIT_CARD) {
+        if (type.isBankOrCard) {
             InternationalBankCatalog.all.firstOrNull { b ->
                 com.example.localization.CustomLabelLocalizationEngine.normalizeKey(b.en) == norm ||
                     com.example.localization.CustomLabelLocalizationEngine.normalizeKey(b.bn) == norm
@@ -360,6 +405,8 @@ object AccountNameResolver {
     private fun resolveSubtypeText(rawSubtype: String, language: AppLanguage): String {
         val trimmed = rawSubtype.trim()
         if (trimmed.isBlank()) return ""
+        BankSubtype.fromStored(trimmed)?.let { return it.label(language) }
+        MfsSubtype.fromStored(trimmed)?.let { return it.label(language) }
         return com.example.localization.CustomLabelLocalizationEngine.resolveRawText(trimmed, language)
     }
 
@@ -413,7 +460,7 @@ object AccountNameResolver {
         }
 
         // 2. Built-in provider/sector exact name or "<KnownProvider> <TranslatableSuffix>"
-        if (account.type == AccountType.INVESTMENT) {
+        if (account.type.isInvestmentOrBusiness) {
             BusinessSectorCatalog.findMatchingSector(trimmed)?.let { return it.label(language) }
         }
         val rawProvider = account.bankOrProvider.trim()
@@ -488,13 +535,39 @@ object AccountNameResolver {
                 language = language
             )
         }
+        val multiEnabled = account.isMultiCurrency && account.supportsMultiCurrency
+        val normalizedSecondaryCurrency = if (multiEnabled) {
+            val candidate = AppCurrency.fromCodeOrNull(account.secondaryCurrencyCode)?.code
+                ?: if (normalizedCurrency != AppCurrency.USD.code) AppCurrency.USD.code else AppCurrency.EUR.code
+            if (candidate.equals(normalizedCurrency, ignoreCase = true)) {
+                if (normalizedCurrency != AppCurrency.USD.code) AppCurrency.USD.code else AppCurrency.EUR.code
+            } else {
+                candidate
+            }
+        } else {
+            ""
+        }
+        val normalizedSecondaryBalance = if (multiEnabled && account.secondaryBalance.isFinite()) {
+            account.secondaryBalance.coerceAtLeast(0.0)
+        } else {
+            0.0
+        }
+        val normalizedSecondaryLimit = if (multiEnabled && account.type == AccountType.CREDIT_CARD && account.secondaryCreditLimit.isFinite()) {
+            account.secondaryCreditLimit.coerceAtLeast(0.0)
+        } else {
+            0.0
+        }
         return account.copy(
             name = resolvedName,
             currencyCode = normalizedCurrency,
             bankOrProvider = account.bankOrProvider.trim(),
             accountSubtype = account.accountSubtype.trim(),
             cardNetwork = account.cardNetwork.trim(),
-            accountNumberLast4 = account.accountNumberLast4.trim()
+            accountNumberLast4 = account.accountNumberLast4.trim(),
+            isMultiCurrency = multiEnabled,
+            secondaryCurrencyCode = normalizedSecondaryCurrency,
+            secondaryBalance = normalizedSecondaryBalance,
+            secondaryCreditLimit = normalizedSecondaryLimit
         )
     }
 
@@ -526,10 +599,16 @@ object AccountNameResolver {
                 else -> "Cash"
             }
             account.type == AccountType.INVESTMENT -> when (language) {
-                AppLanguage.BN -> "বিনিয়োগ"
+                AppLanguage.BN -> "ইনভেস্টমেন্ট"
                 AppLanguage.HI -> "निवेश"
                 AppLanguage.AR -> "استثمار"
                 else -> "Investment"
+            }
+            account.type == AccountType.BUSINESS -> when (language) {
+                AppLanguage.BN -> "বিজনেস"
+                AppLanguage.HI -> "व्यापार"
+                AppLanguage.AR -> "أعمال"
+                else -> "Business"
             }
             subtype.isNotBlank() && !baseName.contains(subtype, ignoreCase = true) -> subtype
             else -> ""
@@ -543,6 +622,426 @@ object AccountNameResolver {
         } else {
             baseName
         }
+    }
+
+    /**
+     * Clean currency-aware cash label used on Cash / Money Bag card subtitles and default Cash
+     * selector chips (e.g., BN: "নগদ টাকা", "নগদ দিনার", "নগদ রুপি"; EN: "Cash Taka",
+     * "Cash Dinar", "Cash Rupee").
+     */
+    fun cashCurrencyLabel(
+        currencyCode: String,
+        language: AppLanguage = AppLanguage.EN
+    ): String {
+        val code = AppCurrency.fromCode(currencyCode).code.uppercase(Locale.ROOT)
+        return when (language) {
+            AppLanguage.BN -> when (code) {
+                "BDT" -> "নগদ টাকা"
+                "KWD", "BHD", "JOD", "IQD", "TND", "DZD", "LYD", "RSD" -> "নগদ দিনার"
+                "INR", "PKR", "NPR", "LKR", "MUR", "SCR" -> "নগদ রুপি"
+                "USD", "CAD", "AUD", "SGD", "NZD", "HKD", "TWD", "BND" -> "নগদ ডলার"
+                "SAR", "QAR", "OMR", "YER", "IRR" -> "নগদ রিয়াল"
+                "AED", "MAD" -> "নগদ দিরহাম"
+                "EUR" -> "নগদ ইউরো"
+                "GBP", "EGP", "LBP", "SYP", "SDG" -> "নগদ পাউন্ড"
+                "MYR" -> "নগদ রিঙ্গিত"
+                "JPY" -> "নগদ ইয়েন"
+                "CNY" -> "নগদ ইউয়ান"
+                "KRW" -> "নগদ ওন"
+                "TRY" -> "নগদ লিরা"
+                "THB" -> "নগদ বাত"
+                "IDR" -> "নগদ রুপিয়া"
+                "PHP" -> "নগদ পেসো"
+                "BRL" -> "নগদ রিয়াল"
+                "CHF" -> "নগদ ফ্রাঁ"
+                else -> "নগদ টাকা"
+            }
+            AppLanguage.HI -> when (code) {
+                "BDT" -> "नकद टका"
+                "KWD", "BHD", "JOD", "IQD" -> "नकद दीनार"
+                "INR", "PKR", "NPR", "LKR" -> "नकद रुपया"
+                "USD", "CAD", "AUD", "SGD" -> "नकद डॉलर"
+                "SAR", "QAR", "OMR" -> "नकद रियाल"
+                "AED" -> "नकद दिरहम"
+                "EUR" -> "नकद यूरो"
+                "GBP" -> "नकद पाउंड"
+                else -> "नकद"
+            }
+            AppLanguage.AR -> when (code) {
+                "BDT" -> "نقد تاكا"
+                "KWD", "BHD", "JOD", "IQD" -> "نقد دينار"
+                "INR", "PKR", "NPR", "LKR" -> "نقد روبية"
+                "USD", "CAD", "AUD", "SGD" -> "نقد دولار"
+                "SAR", "QAR", "OMR" -> "نقد ريال"
+                "AED" -> "نقد درهم"
+                "EUR" -> "نقد يورو"
+                "GBP" -> "نقد جنيه"
+                else -> "نقدي"
+            }
+            else -> when (code) {
+                "BDT" -> "Cash Taka"
+                "KWD", "BHD", "JOD", "IQD", "TND", "DZD", "LYD", "RSD" -> "Cash Dinar"
+                "INR", "PKR", "NPR", "LKR", "MUR", "SCR" -> "Cash Rupee"
+                "USD", "CAD", "AUD", "SGD", "NZD", "HKD", "TWD", "BND" -> "Cash Dollar"
+                "SAR", "QAR", "OMR", "YER", "IRR" -> "Cash Riyal"
+                "AED", "MAD" -> "Cash Dirham"
+                "EUR" -> "Cash Euro"
+                "GBP", "EGP", "LBP", "SYP", "SDG" -> "Cash Pound"
+                "MYR" -> "Cash Ringgit"
+                "JPY" -> "Cash Yen"
+                "CNY" -> "Cash Yuan"
+                "KRW" -> "Cash Won"
+                "TRY" -> "Cash Lira"
+                "THB" -> "Cash Baht"
+                "IDR" -> "Cash Rupiah"
+                "PHP" -> "Cash Peso"
+                "BRL" -> "Cash Real"
+                "CHF" -> "Cash Franc"
+                else -> "Cash"
+            }
+        }
+    }
+
+    /**
+     * Compact wallet selector chip label for the transaction/expense "Select Wallet" selector.
+     * - Bank & card wallets (`DEBIT_BANK`, `CREDIT_CARD`, `PREPAID_CARD`):
+     *   `"[Bank Short Code] [Account/Card Subtype]"` (e.g., `"DBBL Savings"`, `"KFH Salary"`,
+     *   `"TRUST Credit Card"`).
+     * - MFS wallets (`MFS`): provider name ONLY (e.g., `"বিকাশ"`, `"নগদ"`, `"রকেট"`, `"ট্যাপ"` in BN;
+     *   `"bKash"`, `"Nagad"`, `"Rocket"`, `"Tap"` in EN) with no holder name or currency tags.
+     * - Cash wallets (`CASH`): clean cash currency label (e.g., `"নগদ টাকা"` in BN, `"Cash Taka"` in EN)
+     *   replacing `"নগদ টাকা (BDT)"` or repeated holder names, while keeping distinct custom titles
+     *   like `"Money Bag"` / `"Money Bag KW"` intact.
+     * - Other wallets (`DIGITAL_WALLET`, `INVESTMENT`, `BUSINESS`): existing formatting intact.
+     */
+    fun formatWalletSelectorChipLabel(
+        account: AccountEntity,
+        allAccounts: List<AccountEntity>,
+        language: AppLanguage = AppLanguage.EN
+    ): String {
+        if (account.type == AccountType.MFS) {
+            return formatMfsSelectorChipLabel(account, allAccounts, language)
+        }
+        if (account.type == AccountType.CASH) {
+            return formatCashSelectorChipLabel(account, allAccounts, language)
+        }
+        if (!account.type.isBankOrCard) {
+            return formatTransferEndpoint(account, allAccounts, language)
+        }
+        val compactBase = buildCompactBankCardChipLabel(account)
+            ?: return formatTransferEndpoint(account, allAccounts, language)
+
+        val collidingPeers = allAccounts.filter { peer ->
+            peer.id != account.id &&
+                peer.type.isBankOrCard &&
+                buildCompactBankCardChipLabel(peer).equals(compactBase, ignoreCase = true)
+        }
+        if (collidingPeers.isEmpty()) {
+            return compactBase
+        }
+
+        val network = account.cardNetwork.trim()
+        if (network.isNotBlank() && collidingPeers.none { it.cardNetwork.trim().equals(network, ignoreCase = true) }) {
+            return "$compactBase ($network)"
+        }
+        val digits = account.accountNumberLast4.filter { it.isDigit() }.takeLast(4)
+        if (digits.length == 4 && collidingPeers.none { it.accountNumberLast4.filter { ch -> ch.isDigit() }.takeLast(4) == digits }) {
+            return "$compactBase •$digits"
+        }
+        val curLabel = currencyShortLabel(account.currencyCode)
+        if (collidingPeers.none { currencyShortLabel(it.currencyCode).equals(curLabel, ignoreCase = true) }) {
+            return "$compactBase ($curLabel)"
+        }
+        return compactBase
+    }
+
+    private fun formatMfsSelectorChipLabel(
+        account: AccountEntity,
+        allAccounts: List<AccountEntity>,
+        language: AppLanguage
+    ): String {
+        val providerLabel = resolveMfsProviderChipLabel(account, language)
+            .ifBlank { resolveAccountName(account, language) }
+
+        val collidingPeers = allAccounts.filter { peer ->
+            peer.id != account.id &&
+                peer.type == AccountType.MFS &&
+                resolveMfsProviderChipLabel(peer, language)
+                    .ifBlank { resolveAccountName(peer, language) }
+                    .equals(providerLabel, ignoreCase = true)
+        }
+        if (collidingPeers.isEmpty()) {
+            return providerLabel
+        }
+
+        val mySubtype = MfsSubtype.fromStored(account.accountSubtype)?.badgeLabel(language).orEmpty()
+        if (mySubtype.isNotBlank() &&
+            collidingPeers.none {
+                MfsSubtype.fromStored(it.accountSubtype)?.badgeLabel(language)
+                    .equals(mySubtype, ignoreCase = true)
+            }
+        ) {
+            return "$providerLabel $mySubtype"
+        }
+        return providerLabel
+    }
+
+    private fun resolveMfsProviderChipLabel(
+        account: AccountEntity,
+        language: AppLanguage
+    ): String {
+        val rawProvider = account.bankOrProvider.trim()
+            .takeUnless { it.isBlank() || isPlaceholder(it) }
+            .orEmpty()
+        if (rawProvider.isNotBlank()) {
+            matchCatalogMfsLabel(rawProvider, language)?.let { return it }
+            val resolved = resolveProviderText(AccountType.MFS, rawProvider, language)
+                .substringBefore("(")
+                .trim()
+            if (resolved.isNotBlank()) return resolved
+        }
+        val rawName = account.name.trim()
+            .takeUnless { it.isBlank() || isPlaceholder(it) }
+            .orEmpty()
+        if (rawName.isNotBlank()) {
+            matchCatalogMfsLabel(rawName, language)?.let { return it }
+        }
+        return ""
+    }
+
+    private fun matchCatalogMfsLabel(raw: String, language: AppLanguage): String? {
+        val normalizedUnicode = raw
+            .replace("\u09AF\u09BC", "\u09DF") // য় -> য়
+            .replace("\u09A1\u09BC", "\u09DC") // ড় -> ড়
+            .replace("\u09A2\u09BC", "\u09DD") // ঢ় -> ঢ়
+            .trim()
+        val norm = com.example.localization.CustomLabelLocalizationEngine.normalizeKey(normalizedUnicode)
+        if (norm.isBlank()) return null
+
+        InternationalMfsCatalog.allProviders().firstOrNull { provider ->
+            val enNorm = com.example.localization.CustomLabelLocalizationEngine.normalizeKey(provider.en)
+            val bnNorm = com.example.localization.CustomLabelLocalizationEngine.normalizeKey(provider.bn)
+            val bnBase = com.example.localization.CustomLabelLocalizationEngine.normalizeKey(
+                provider.bn.substringBefore("(").trim()
+            )
+            norm == enNorm || norm == bnNorm || norm == bnBase
+        }?.let { return it.label(language).substringBefore("(").trim() }
+
+        val lower = normalizedUnicode.lowercase(Locale.ROOT)
+        val isBn = language.isBangla
+        return when {
+            lower.contains("bkash") || lower.contains("বিকাশ") -> if (isBn) "বিকাশ" else "bKash"
+            lower.contains("nagad") || lower.contains("নগদ") -> if (isBn) "নগদ" else "Nagad"
+            lower.contains("rocket") || lower.contains("রকেট") -> if (isBn) "রকেট" else "Rocket"
+            lower.contains("upay") || lower.contains("উপায়") -> if (isBn) "উপায়" else "Upay"
+            lower.contains("mcash") || lower.contains("এমক্যাশ") -> if (isBn) "এমক্যাশ" else "mCash"
+            lower.contains("mycash") || lower.contains("মাইক্যাশ") -> if (isBn) "মাইক্যাশ" else "MyCash"
+            lower.contains("surecash") || lower.contains("শিওরক্যাশ") -> if (isBn) "শিওরক্যাশ" else "SureCash"
+            lower.contains("cellfin") || lower.contains("সেলফিন") -> if (isBn) "সেলফিন" else "CellFin"
+            lower.contains("ok wallet") || lower.contains("ওকে ওয়ালেট") -> if (isBn) "ওকে ওয়ালেট" else "OK Wallet"
+            lower.contains("islamic wallet") || lower.contains("ইসলামিক ওয়ালেট") -> if (isBn) "ইসলামিক ওয়ালেট" else "Islamic Wallet"
+            Regex("""(^|[\s\-/(])tap($|[\s\-/)])""").containsMatchIn(lower) || lower.contains("ট্যাপ") -> if (isBn) "ট্যাপ" else "Tap"
+            else -> null
+        }
+    }
+
+    private fun formatCashSelectorChipLabel(
+        account: AccountEntity,
+        allAccounts: List<AccountEntity>,
+        language: AppLanguage
+    ): String {
+        val rawName = account.name.trim()
+        val resolvedName = resolveAccountName(account, language)
+        val hasSameNamePeer = allAccounts.any { peer ->
+            peer.id != account.id &&
+                resolveAccountName(peer, language).equals(resolvedName, ignoreCase = true)
+        }
+        val isDefaultOrGenericCashName = rawName.isBlank() ||
+            isPlaceholder(rawName) ||
+            isGenericCashWalletName(rawName, account.currencyCode)
+
+        if (isDefaultOrGenericCashName || hasSameNamePeer) {
+            return cashCurrencyLabel(account.currencyCode, language)
+        }
+        return resolvedName
+    }
+
+    private fun isGenericCashWalletName(rawName: String, currencyCode: String): Boolean {
+        val trimmed = rawName.trim()
+        if (trimmed.isBlank()) return true
+        val norm = com.example.localization.CustomLabelLocalizationEngine.normalizeKey(trimmed)
+        val generatedCandidates = listOf(AppLanguage.EN, AppLanguage.BN, AppLanguage.HI, AppLanguage.AR)
+        if (generatedCandidates.any { lang ->
+                com.example.localization.CustomLabelLocalizationEngine.normalizeKey(
+                    defaultAccountName(
+                        type = AccountType.CASH,
+                        currencyCode = currencyCode,
+                        language = lang
+                    )
+                ) == norm ||
+                    com.example.localization.CustomLabelLocalizationEngine.normalizeKey(
+                        cashCurrencyLabel(currencyCode, lang)
+                    ) == norm
+            }
+        ) {
+            return true
+        }
+        val strippedCurrencyParen = trimmed.replace(Regex("""\s*\([A-Za-z]{3}\)\s*$"""), "").trim()
+        val strippedNorm = com.example.localization.CustomLabelLocalizationEngine.normalizeKey(strippedCurrencyParen)
+        return strippedNorm in setOf(
+            "cash",
+            "physical cash",
+            "cash in hand",
+            "নগদ",
+            "নগদ টাকা",
+            "ক্যাশ",
+            "নগদ দিনার",
+            "নগদ রুপি",
+            "cash taka",
+            "cash dinar",
+            "cash rupee",
+            "नकद",
+            "نقدي"
+        )
+    }
+
+    private fun buildCompactBankCardChipLabel(account: AccountEntity): String? {
+        val shortCode = resolveBankShortCode(account)
+        if (shortCode.isBlank()) return null
+        val subtype = resolveCompactBankCardSubtype(account)
+        return if (subtype.isNotBlank()) "$shortCode $subtype" else shortCode
+    }
+
+    fun resolveBankShortCode(account: AccountEntity): String {
+        val rawProvider = account.bankOrProvider.trim()
+            .takeUnless { it.isBlank() || isPlaceholder(it) }
+            .orEmpty()
+        if (rawProvider.isNotBlank()) {
+            matchCatalogBankShortCode(rawProvider)?.let { return it }
+            extractShortCodeFromCustomBankName(rawProvider)?.let { return it }
+        }
+        val rawName = account.name.trim()
+            .takeUnless { it.isBlank() || isPlaceholder(it) }
+            .orEmpty()
+        if (rawName.isNotBlank()) {
+            matchCatalogBankShortCode(rawName)?.let { return it }
+        }
+        return ""
+    }
+
+    private fun matchCatalogBankShortCode(raw: String): String? {
+        val normalizedUnicode = raw
+            .replace("\u09AF\u09BC", "\u09DF") // য় -> য়
+            .replace("\u09A1\u09BC", "\u09DC") // ড় -> ড়
+            .replace("\u09A2\u09BC", "\u09DD") // ঢ় -> ঢ়
+            .trim()
+        val norm = com.example.localization.CustomLabelLocalizationEngine.normalizeKey(normalizedUnicode)
+        if (norm.isBlank()) return null
+
+        // 1. Direct match on English name, Bangla name, shortCode, or parenthetical-stripped catalog name
+        InternationalBankCatalog.all.firstOrNull { bank ->
+            val enNorm = com.example.localization.CustomLabelLocalizationEngine.normalizeKey(bank.en)
+            val bnNorm = com.example.localization.CustomLabelLocalizationEngine.normalizeKey(bank.bn)
+            val codeNorm = com.example.localization.CustomLabelLocalizationEngine.normalizeKey(bank.shortCode)
+            val enBase = com.example.localization.CustomLabelLocalizationEngine.normalizeKey(
+                bank.en.substringBefore("(").trim()
+            )
+            val bnBase = com.example.localization.CustomLabelLocalizationEngine.normalizeKey(
+                bank.bn.substringBefore("(").trim()
+            )
+            norm == enNorm || norm == bnNorm || norm == codeNorm || norm == enBase || norm == bnBase
+        }?.let { return it.shortCode }
+
+        // 2. Leading token matching a known catalog shortCode (e.g., legacy account named "DBBL Savings" or "KFH Salary")
+        val firstToken = normalizedUnicode.split(Regex("""[\s\-/()]+""")).firstOrNull().orEmpty()
+        if (firstToken.length in 2..8) {
+            val tokenNorm = com.example.localization.CustomLabelLocalizationEngine.normalizeKey(firstToken)
+            InternationalBankCatalog.all.firstOrNull { bank ->
+                com.example.localization.CustomLabelLocalizationEngine.normalizeKey(bank.shortCode) == tokenNorm
+            }?.let { return it.shortCode }
+        }
+
+        // 3. Common real-world bank name aliases & Bangla/English spelling variants
+        val lower = normalizedUnicode.lowercase(Locale.ROOT)
+        return when {
+            lower.contains("dutch-bangla") || lower.contains("dutch bangla") || lower.contains("ডাচ-বাংলা") || lower.contains("ডাচ বাংলা") -> "DBBL"
+            lower.contains("kuwait finance house") || lower.contains("কুয়েত ফিন্যান্স") || lower.contains("কুয়েত ফাইন্যান্স") -> "KFH"
+            lower.contains("national bank of kuwait") || lower.contains("ন্যাশনাল ব্যাংক অফ কুয়েত") -> "NBK"
+            lower.contains("mutual trust bank") || lower.contains("মিউচুয়াল ট্রাস্ট") -> "MTB"
+            lower.contains("trust bank") || lower.contains("ট্রাস্ট ব্যাংক") -> "TRUST"
+            lower.contains("city bank") || lower.contains("সিটি ব্যাংক") -> "CITY"
+            lower.contains("brac bank") || lower.contains("ব্র্যাক ব্যাংক") -> "BRAC"
+            lower.contains("islami bank") || lower.contains("ইসলামী ব্যাংক") || lower.contains("ইসলামি ব্যাংক") -> "IBBL"
+            lower.contains("eastern bank") || lower.contains("ইস্টার্ন ব্যাংক") -> "EBL"
+            lower.contains("prime bank") || lower.contains("প্রাইম ব্যাংক") -> "PRIME"
+            lower.contains("sonali bank") || lower.contains("সোনালী ব্যাংক") -> "SONALI"
+            lower.contains("united commercial") || lower.contains("ইউনাইটেড কমার্শিয়াল") -> "UCB"
+            lower.contains("mercantile bank") || lower.contains("মার্কেন্টাইল ব্যাংক") -> "MBL"
+            lower.contains("southeast bank") || lower.contains("সাউথইস্ট ব্যাংক") -> "SEBL"
+            lower.contains("standard chartered") || lower.contains("স্ট্যান্ডার্ড চার্টার্ড") -> "SCB"
+            else -> null
+        }
+    }
+
+    private fun extractShortCodeFromCustomBankName(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return null
+
+        // Parenthetical acronym e.g. "My Local Bank (MLB)" -> "MLB"
+        val parenMatch = Regex("""\(([A-Za-z0-9]{2,8})\)""").find(trimmed)
+        if (parenMatch != null) {
+            return parenMatch.groupValues[1].uppercase(Locale.ROOT)
+        }
+
+        // Already a compact single-token code (e.g. "TBL", "DBL", "HSBC", "ANZ")
+        if (!trimmed.contains(' ') && trimmed.length in 2..8 && trimmed.all { it.isLetterOrDigit() }) {
+            return trimmed.uppercase(Locale.ROOT)
+        }
+
+        val noiseWords = setOf("bank", "limited", "ltd", "ltd.", "plc", "p.l.c.", "inc", "inc.", "of", "the", "ব্যাংক", "লিমিটেড")
+        val tokens = trimmed.split(Regex("""[\s\-/]+""")).filter { it.isNotBlank() }
+        val meaningful = tokens.filterNot { it.lowercase(Locale.ROOT) in noiseWords }
+        if (meaningful.size == 1 && meaningful.first().all { it.isLetterOrDigit() } && meaningful.first().length <= 8) {
+            return meaningful.first().uppercase(Locale.ROOT)
+        }
+        val latinWords = tokens.filter { w ->
+            w.lowercase(Locale.ROOT) !in setOf("limited", "ltd", "ltd.", "plc", "p.l.c.", "inc", "inc.", "of", "the") &&
+                w.firstOrNull()?.let { it in 'A'..'Z' || it in 'a'..'z' } == true
+        }
+        if (latinWords.size >= 2) {
+            val acronym = latinWords.map { it.first().uppercaseChar() }.joinToString("").take(6)
+            if (acronym.length >= 2) return acronym
+        }
+        return meaningful.firstOrNull()?.take(8)?.uppercase(Locale.ROOT)
+            ?: trimmed.take(8).uppercase(Locale.ROOT)
+    }
+
+    private fun resolveCompactBankCardSubtype(account: AccountEntity): String = when (account.type) {
+        AccountType.CREDIT_CARD -> "Credit Card"
+        AccountType.PREPAID_CARD -> "Prepaid Card"
+        AccountType.DEBIT_BANK -> {
+            val matchedSubtype = BankSubtype.fromStored(account.accountSubtype)
+                ?: BankSubtype.fromStored(account.name)
+            when (matchedSubtype) {
+                BankSubtype.SALARY -> "Salary"
+                BankSubtype.SAVINGS -> "Savings"
+                BankSubtype.CURRENT -> "Current"
+                BankSubtype.DPS -> "DPS"
+                BankSubtype.FDR -> "FDR"
+                BankSubtype.ISLAMIC -> "Islamic"
+                BankSubtype.FOREIGN_CURRENCY -> "FC"
+                null -> {
+                    val customSub = account.accountSubtype.trim()
+                        .replace(Regex("""\s+(account|a/c|অ্যাকাউন্ট|একাউন্ট)$""", RegexOption.IGNORE_CASE), "")
+                        .trim()
+                    when {
+                        customSub.isNotBlank() && !isPlaceholder(customSub) -> customSub
+                        else -> "Debit"
+                    }
+                }
+            }
+        }
+        else -> ""
     }
 
     fun formatTransferRouteTitle(
@@ -873,11 +1372,24 @@ object TransferNoteCodec {
 }
 
 /**
- * Shared balance protection guard ensuring outgoing expenses, transfers, goal contributions,
- * and debt repayments never exceed available balance and balances always stop at 0 (never negative).
+ * Background credit limit status for Credit Card enforcement and threshold warnings.
+ */
+enum class CreditLimitStatus {
+    NONE,
+    HEALTHY,
+    APPROACHING,
+    REACHED,
+    EXCEEDED
+}
+
+/**
+ * Shared balance & credit-limit protection guard ensuring outgoing expenses, transfers,
+ * goal contributions, and debt repayments never exceed available balance (stopping at 0)
+ * or a Credit Card's configured credit limit in background checks.
  */
 object AccountBalanceGuard {
     const val EPSILON: Double = 0.0005
+    const val CREDIT_APPROACHING_RATIO: Double = 0.80
 
     fun clampNonNegative(value: Double): Double {
         if (!value.isFinite() || value <= EPSILON) return 0.0
@@ -886,9 +1398,43 @@ object AccountBalanceGuard {
 
     fun availableBalance(account: AccountEntity): Double = clampNonNegative(account.balance)
 
+    fun availableCredit(account: AccountEntity): Double {
+        if (account.type != AccountType.CREDIT_CARD || account.creditLimit <= EPSILON) return 0.0
+        return clampNonNegative(account.creditLimit - clampNonNegative(account.balance))
+    }
+
+    fun isCreditLimitExceeded(account: AccountEntity?, requestedAmount: Double): Boolean {
+        if (account == null || account.type != AccountType.CREDIT_CARD) return false
+        if (requestedAmount <= 0.0 || !requestedAmount.isFinite()) return false
+        if (account.creditLimit <= EPSILON) return false
+        val projectedDue = clampNonNegative(account.balance) + requestedAmount
+        return projectedDue > account.creditLimit + EPSILON
+    }
+
+    fun creditLimitStatus(
+        account: AccountEntity?,
+        additionalOutgoingAmount: Double = 0.0
+    ): CreditLimitStatus {
+        if (account == null || account.type != AccountType.CREDIT_CARD || account.creditLimit <= EPSILON) {
+            return CreditLimitStatus.NONE
+        }
+        val safeAdditional = if (additionalOutgoingAmount.isFinite() && additionalOutgoingAmount > 0.0) {
+            additionalOutgoingAmount
+        } else 0.0
+        val projectedDue = clampNonNegative(account.balance) + safeAdditional
+        return when {
+            projectedDue > account.creditLimit + EPSILON -> CreditLimitStatus.EXCEEDED
+            projectedDue >= account.creditLimit - EPSILON -> CreditLimitStatus.REACHED
+            (projectedDue / account.creditLimit) >= CREDIT_APPROACHING_RATIO -> CreditLimitStatus.APPROACHING
+            else -> CreditLimitStatus.HEALTHY
+        }
+    }
+
     fun isInsufficientForDeduction(account: AccountEntity?, requestedAmount: Double): Boolean {
         if (account == null || requestedAmount <= 0.0 || !requestedAmount.isFinite()) return false
-        if (account.type == AccountType.CREDIT_CARD) return false
+        if (account.type == AccountType.CREDIT_CARD) {
+            return isCreditLimitExceeded(account, requestedAmount)
+        }
         return requestedAmount > availableBalance(account) + EPSILON
     }
 
@@ -897,14 +1443,80 @@ object AccountBalanceGuard {
         return clampNonNegative(available - amount.coerceAtLeast(0.0))
     }
 
+    fun creditLimitWarningMessage(
+        account: AccountEntity?,
+        projectedOutgoingAmount: Double,
+        language: AppLanguage
+    ): String? {
+        if (account == null || account.type != AccountType.CREDIT_CARD || account.creditLimit <= EPSILON) {
+            return null
+        }
+        val status = creditLimitStatus(account, projectedOutgoingAmount)
+        if (status != CreditLimitStatus.APPROACHING && status != CreditLimitStatus.REACHED) {
+            return null
+        }
+        val projectedDue = clampNonNegative(account.balance) +
+            projectedOutgoingAmount.takeIf { it.isFinite() && it > 0.0 }.let { it ?: 0.0 }
+        val remainingAfter = clampNonNegative(account.creditLimit - projectedDue)
+        val pct = ((projectedDue / account.creditLimit) * 100.0).toInt().coerceIn(0, 100)
+        val pctLabel = BdtFormatter.formatPercent(pct, language)
+        val accountLabel = AccountNameResolver.resolveAccountName(account, language)
+        val remFormatted = BdtFormatter.formatBalance(remainingAfter, account.currencyCode, language)
+        val limitFormatted = BdtFormatter.formatBalance(account.creditLimit, account.currencyCode, language)
+
+        return if (status == CreditLimitStatus.REACHED) {
+            when (language) {
+                AppLanguage.BN ->
+                    "$accountLabel-এর ক্রেডিট লিমিট পূর্ণ হয়ে যাবে ($pctLabel / লিমিট $limitFormatted)।"
+                AppLanguage.AR ->
+                    "سيتم الوصول إلى الحد الائتماني الكامل لبطاقة $accountLabel ($pctLabel / الحد $limitFormatted)."
+                AppLanguage.HI ->
+                    "$accountLabel की क्रेडिट लिमिट पूरी हो जाएगी ($pctLabel / लिमिट $limitFormatted)।"
+                AppLanguage.UR ->
+                    "$accountLabel کی کریڈٹ لمٹ مکمل ہو جائے گی ($pctLabel / لمٹ $limitFormatted)۔"
+                else ->
+                    "$accountLabel will reach 100% of its credit limit ($limitFormatted)."
+            }
+        } else {
+            when (language) {
+                AppLanguage.BN ->
+                    "$accountLabel ক্রেডিট লিমিটের কাছাকাছি ($pctLabel) — লেনদেনের পর অবশিষ্ট লিমিট $remFormatted।"
+                AppLanguage.AR ->
+                    "تقترب بطاقة $accountLabel من الحد الائتماني ($pctLabel) — المتبقي بعد المعاملة: $remFormatted."
+                AppLanguage.HI ->
+                    "$accountLabel क्रेडिट लिमिट के करीब है ($pctLabel) — इस लेनदेन के बाद शेष लिमिट: $remFormatted।"
+                AppLanguage.UR ->
+                    "$accountLabel کریڈٹ لمٹ کے قریب ہے ($pctLabel) — اس لین دین کے بعد بقیہ لمٹ: $remFormatted۔"
+                else ->
+                    "$accountLabel is approaching its credit limit ($pctLabel) — remaining credit after this transaction: $remFormatted."
+            }
+        }
+    }
+
     fun insufficientBalanceMessage(
         account: AccountEntity,
         requestedAmount: Double,
         language: AppLanguage
     ): String {
         val accountLabel = AccountNameResolver.resolveAccountName(account, language)
-        val availFormatted = BdtFormatter.formatBalance(account.balance, account.currencyCode, language)
         val reqFormatted = BdtFormatter.formatBalance(requestedAmount, account.currencyCode, language)
+        if (account.type == AccountType.CREDIT_CARD && account.creditLimit > EPSILON) {
+            val availCreditFormatted = BdtFormatter.formatBalance(availableCredit(account), account.currencyCode, language)
+            val limitFormatted = BdtFormatter.formatBalance(account.creditLimit, account.currencyCode, language)
+            return when (language) {
+                AppLanguage.BN ->
+                    "ক্রেডিট লিমিট অতিক্রম করেছে! $accountLabel-এ অবশিষ্ট লিমিট $availCreditFormatted (অনুরোধকৃত: $reqFormatted, লিমিট: $limitFormatted)।"
+                AppLanguage.AR ->
+                    "تم تجاوز الحد الائتماني! الرصيد الائتماني المتاح في $accountLabel هو $availCreditFormatted (المطلوب: $reqFormatted، الحد: $limitFormatted)."
+                AppLanguage.HI ->
+                    "क्रेडिट लिमिट पार हो गई! $accountLabel में उपलब्ध क्रेडिट $availCreditFormatted है (अनुरोधित: $reqFormatted, लिमिट: $limitFormatted)।"
+                AppLanguage.UR ->
+                    "کریڈٹ لمٹ سے تجاوز! $accountLabel میں دستیاب کریڈٹ $availCreditFormatted ہے (درخواست کردہ: $reqFormatted، لمٹ: $limitFormatted)۔"
+                else ->
+                    "Credit limit exceeded! Available credit on $accountLabel: $availCreditFormatted (requested: $reqFormatted, limit: $limitFormatted)."
+            }
+        }
+        val availFormatted = BdtFormatter.formatBalance(account.balance, account.currencyCode, language)
         return when (language) {
             AppLanguage.BN ->
                 "পর্যাপ্ত ব্যালেন্স নেই! $accountLabel-এ বর্তমান ব্যালেন্স $availFormatted (অনুরোধকৃত: $reqFormatted)।"
@@ -919,4 +1531,5 @@ object AccountBalanceGuard {
         }
     }
 }
+
 

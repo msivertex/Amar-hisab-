@@ -5,7 +5,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -14,6 +18,8 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
+import com.example.ui.screens.resolveMfsRightColumnLabel
+import kotlin.math.abs
 import com.example.data.local.AccountEntity
 import com.example.data.local.UserPrefs
 import com.example.data.model.AccountType
@@ -35,7 +41,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], qualifiers = "w412dp-h915dp-xxhdpi")
 class CountrySyncedBankMfsRobolectricTest {
 
     @get:Rule
@@ -287,5 +293,126 @@ class CountrySyncedBankMfsRobolectricTest {
         assertEquals(55L, editedSaved.id)
         assertEquals("PhonePe", editedSaved.bankOrProvider)
         assertEquals("INR", editedSaved.currencyCode)
+    }
+
+    @Test
+    fun mfsSelectorAndPickerRemoveLogosFlagsAndAlignRightBankColumnStraightAcrossAllCountries() {
+        composeRule.setContent {
+            AmarHisabTheme(darkTheme = true, isBangla = false) {
+                AddAccountWizardSheet(
+                    language = AppLanguage.EN,
+                    strings = StringsProvider.english,
+                    onDismiss = {},
+                    onSaveAccount = {},
+                    defaultCurrencyCode = "BDT",
+                    userCountryCode = "BD"
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Switch to MFS Wallet in New Account Wizard
+        composeRule.onNodeWithTag("wizard_type_MFS")
+            .performScrollTo()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+
+        // 1. Selected MFS card has authentic brand on left, "Independent" on right, zero logos or flags
+        composeRule.onNodeWithTag("wizard_mfs_selector_brand", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assertTextEquals("bKash")
+        composeRule.onNodeWithTag("wizard_mfs_selector_org", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assertTextEquals("Independent")
+        composeRule.onNode(
+            hasText("🇧🇩", substring = true) and hasAnyAncestor(hasTestTag("wizard_mfs_selector_card")),
+            useUnmergedTree = true
+        ).assertDoesNotExist()
+        composeRule.onNodeWithTag("mfs_selector_emblem_bkash", useUnmergedTree = true).assertDoesNotExist()
+
+        // 2. Open MFS Picker Sheet -> clean modal header ("Bangladesh"), no country flags/logos inside rows
+        composeRule.onNodeWithTag("wizard_mfs_selector_card")
+            .performScrollTo()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("wizard_mfs_picker_header_subtitle")
+            .assertIsDisplayed()
+            .assertTextEquals("Bangladesh")
+        composeRule.onNode(
+            hasText("🇧🇩", substring = true) and hasAnyAncestor(hasTestTag("wizard_mfs_picker_sheet")),
+            useUnmergedTree = true
+        ).assertDoesNotExist()
+        composeRule.onNodeWithTag("mfs_selector_emblem_bkash", useUnmergedTree = true).assertDoesNotExist()
+
+        // 3. Authentic left brand styling text + right-side bank/company/status labels
+        val expectedRows = listOf(
+            Triple("bd_bkash", "bKash", "Independent"),
+            Triple("bd_nagad", "Nagad", "Independent"),
+            Triple("bd_rocket", "Rocket", "DBBL"),
+            Triple("bd_upay", "upay", "UCB"),
+            Triple("bd_tap", "tap", "TRUST"),
+            Triple("bd_ok_wallet", "OK Wallet", "One Bank")
+        )
+        val orgLeftEdges = mutableListOf<Float>()
+        expectedRows.forEach { (id, brand, org) ->
+            composeRule.onNodeWithTag("wizard_mfs_picker_list")
+                .performScrollToNode(hasTestTag("wizard_mfs_$id"))
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("wizard_mfs_brand_$id", useUnmergedTree = true)
+                .assertIsDisplayed()
+                .assertTextEquals(brand)
+            composeRule.onNodeWithTag("wizard_mfs_org_$id", useUnmergedTree = true)
+                .assertIsDisplayed()
+                .assertTextEquals(org)
+
+            val rowBounds = composeRule.onNodeWithTag("wizard_mfs_$id").getUnclippedBoundsInRoot()
+            val orgBounds = composeRule.onNodeWithTag("wizard_mfs_org_$id", useUnmergedTree = true)
+                .getUnclippedBoundsInRoot()
+            val rowCenterX = (rowBounds.left.value + rowBounds.right.value) * 0.5f
+
+            // Right column starts slightly to the right of card center and leaves breathing room before right edge
+            assertTrue(
+                "Expected right column ($org at ${orgBounds.left.value}) to be shifted right of center ($rowCenterX)",
+                orgBounds.left.value > rowCenterX
+            )
+            assertTrue(
+                "Expected right column ($org right=${orgBounds.right.value}) to leave breathing room before row right (${rowBounds.right.value})",
+                orgBounds.right.value <= rowBounds.right.value - 24f
+            )
+            orgLeftEdges.add(orgBounds.left.value)
+        }
+
+        // All bank/company/status left edges align in a straight vertical line from top to bottom
+        val baselineLeft = orgLeftEdges.first()
+        orgLeftEdges.forEach { edge ->
+            assertTrue(
+                "Expected uniform straight vertical left edge ($baselineLeft) across all MFS rows, got $edge",
+                abs(edge - baselineLeft) <= 0.5f
+            )
+        }
+
+        // 4. Across ALL 195 countries & ALL MFS providers, right-column resolver never emits blanks, flags, or country names
+        AppCountry.entries.forEach { country ->
+            val countryEn = country.label(AppLanguage.EN)
+            val countryBn = country.label(AppLanguage.BN)
+            InternationalMfsCatalog.providersForCountry(country).forEach { provider ->
+                val orgEn = resolveMfsRightColumnLabel(provider, AppLanguage.EN)
+                val orgBn = resolveMfsRightColumnLabel(provider, AppLanguage.BN)
+                assertTrue("Expected non-blank EN right label for ${provider.id}", orgEn.isNotBlank())
+                assertTrue("Expected non-blank BN right label for ${provider.id}", orgBn.isNotBlank())
+                assertTrue("Flag must not appear in EN right label for ${provider.id}", !orgEn.contains(country.flag))
+                assertTrue("Flag must not appear in BN right label for ${provider.id}", !orgBn.contains(country.flag))
+                assertTrue(
+                    "Redundant country name ($countryEn) must not appear in EN right label ($orgEn) for ${provider.id}",
+                    !orgEn.equals(countryEn, ignoreCase = true)
+                )
+                assertTrue(
+                    "Redundant country name ($countryBn) must not appear in BN right label ($orgBn) for ${provider.id}",
+                    !orgBn.equals(countryBn, ignoreCase = true)
+                )
+            }
+        }
     }
 }

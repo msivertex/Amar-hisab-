@@ -135,7 +135,7 @@ fun InsightsScreen(
     }
 
     val investmentAccounts = remember(state.accounts) {
-        state.accounts.filter { it.type == AccountType.INVESTMENT }
+        state.accounts.filter { it.type.isInvestmentOrBusiness }
     }
     val investedByCurrency = remember(state.investedBalancesByCurrency, investmentAccounts, mainCurrencyCode) {
         val raw = if (state.investedBalancesByCurrency.isNotEmpty()) {

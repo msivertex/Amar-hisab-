@@ -104,6 +104,7 @@ import com.example.ui.components.AccountVisualCard
 import com.example.ui.components.CrystalCard
 import com.example.ui.components.CurrencyAmountText
 import com.example.ui.components.CurrencyStyledText
+import com.example.ui.components.StandardCardMetrics
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalCrystalColors
 
@@ -521,6 +522,16 @@ fun AccountsScreen(
                                 append(" • ")
                             }
                             append(BdtFormatter.formatBalance(account.balance, account.currencyCode, language))
+                            if (account.hasActiveMultiCurrency) {
+                                append(" • ")
+                                append(
+                                    BdtFormatter.formatBalance(
+                                        account.secondaryBalance,
+                                        account.effectiveSecondaryCurrencyCode,
+                                        language
+                                    )
+                                )
+                            }
                         },
                         style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
                         color = crystal.mutedText,
@@ -705,10 +716,15 @@ private fun DraggableInteractiveAccountCard(
         label = "accountDragBorder"
     )
 
-    val cardShape = RoundedCornerShape(24.dp)
+    val cardShape = RoundedCornerShape(StandardCardMetrics.CORNER_RADIUS)
 
     Box(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center
+    ) {
+    Box(
         modifier = Modifier
+            .widthIn(max = StandardCardMetrics.MAX_CARD_WIDTH)
             .fillMaxWidth()
             .zIndex(if (isDragging) 12f else 0f)
             .graphicsLayer {
@@ -854,6 +870,7 @@ private fun DraggableInteractiveAccountCard(
                 }
             }
         }
+    }
     }
 }
 
