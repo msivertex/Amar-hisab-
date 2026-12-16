@@ -1,0 +1,83 @@
+name: Build & Publish Amar Hisab APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Build Debug APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare debug keystore
+        run: |
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+            else
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          fi
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x ./gradlew
+
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Verify built APK
+        run: |
+          if [ ! -f apk/AmarHisab.apk ] && [ -f app/build/outputs/apk/debug/app-debug.apk ]; then
+            mkdir -p apk
+            cp app/build/outputs/apk/debug/app-debug.apk apk/AmarHisab.apk
+          fi
+          ls -lh apk/AmarHisab.apk
+
+      - name: Upload AmarHisab-APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AmarHisab-APK
+          path: apk/AmarHisab.apk
+          if-no-files-found: error
+
+      - name: Publish latest GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          target_commitish: ${{ github.sha }}
+          name: Amar Hisab (Latest)
+          body: "Automated debug APK build from `${{ github.ref_name }}` (`${{ github.sha }}`)."
+          files: apk/AmarHisab.apk
+          fail_on_unmatched_files: true
+          make_latest: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
