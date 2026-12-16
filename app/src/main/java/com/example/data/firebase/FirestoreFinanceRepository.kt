@@ -48,6 +48,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
@@ -758,8 +759,10 @@ class FirestoreFinanceRepository(context: Context) {
         roomDb: AppDatabase,
         prefs: UserPrefs
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        val uid = currentAuthenticatedUid() ?: return@withContext Result.success(Unit)
-        val fs = getFirestoreOrNull() ?: return@withContext Result.success(Unit)
+        val uid = currentAuthenticatedUid()
+            ?: return@withContext Result.failure(IllegalStateException("Not signed in to Firebase Auth"))
+        val fs = getFirestoreOrNull()
+            ?: return@withContext Result.failure(IllegalStateException("Cloud Firestore is currently unavailable"))
         val userDoc = fs.collection("users").document(uid)
         val userPath = "users/$uid"
 
@@ -895,9 +898,24 @@ class FirestoreFinanceRepository(context: Context) {
     suspend fun deleteCategoryDoc(categoryId: String): Result<Unit> =
         deleteSubcollectionDoc("categories", FirestorePayloadMapper.categoryDocId(categoryId))
 
+    suspend fun deleteDocumentByPathKey(docPathKey: String): Result<Unit> {
+        val clean = docPathKey.trim()
+        if (clean.isEmpty()) return Result.success(Unit)
+        if (clean == FirestoreReconcileMerger.PENDING_CLEAR_ALL_KEY) {
+            return clearAllUserSubcollections()
+        }
+        val parts = clean.split("/", limit = 2)
+        if (parts.size != 2 || parts[0].isBlank() || parts[1].isBlank()) {
+            return Result.success(Unit)
+        }
+        return deleteSubcollectionDoc(parts[0], parts[1])
+    }
+
     suspend fun clearAllUserSubcollections(): Result<Unit> = withContext(Dispatchers.IO) {
-        val uid = currentAuthenticatedUid() ?: return@withContext Result.success(Unit)
-        val fs = getFirestoreOrNull() ?: return@withContext Result.success(Unit)
+        val uid = currentAuthenticatedUid()
+            ?: return@withContext Result.failure(IllegalStateException("Not signed in to Firebase Auth"))
+        val fs = getFirestoreOrNull()
+            ?: return@withContext Result.failure(IllegalStateException("Cloud Firestore is currently unavailable"))
         val userDoc = fs.collection("users").document(uid)
         val subcollections = listOf("accounts", "transactions", "goals", "loans", "budgets", "categories")
         try {
@@ -918,173 +936,143 @@ class FirestoreFinanceRepository(context: Context) {
 
     /**
      * Reconciles Firestore and the local Room/DataStore central data store upon Google Sign-In:
-     * - If local Room DB is empty (e.g., after reinstall or account switch) and Firestore has saved
-     *   records or customizations, hydrates BOTH Room and DataStore (custom categories, sub-categories,
-     *   category/account ordering, multi-currency budgets, goals, loans, and preferences) from Firestore.
-     * - Otherwise pushes the local central data store up to Firestore so cloud & device stay in sync.
+     * - Always reads saved cloud records and merges them non-destructively with local Room/DataStore
+     *   using [FirestoreReconcileMerger] so newer local entries are NEVER deleted or overwritten.
+     * - On an empty device (reinstall or account switch), hydrates all cloud records and profile
+     *   customizations directly.
+     * - On a device with existing/newer local entries, preserves all local entries, imports any
+     *   cloud-only records without ID collisions, and pushes the converged central store back to
+     *   Firestore so cloud and device stay completely in sync.
+     *
+     * Returns the count of cloud records imported into local storage.
      */
     suspend fun reconcileOnSignIn(
         roomDb: AppDatabase,
         prefsRepo: UserPreferencesRepository,
-        currentPrefs: UserPrefs
-    ): Result<Boolean> = withContext(Dispatchers.IO) {
-        val uid = currentAuthenticatedUid() ?: return@withContext Result.success(false)
-        val fs = getFirestoreOrNull() ?: return@withContext Result.success(false)
+        currentPrefs: UserPrefs,
+        pendingDeleteKeys: Set<String> = emptySet()
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        val uid = currentAuthenticatedUid()
+            ?: return@withContext Result.failure(IllegalStateException("Not signed in to Firebase Auth"))
+        val fs = getFirestoreOrNull()
+            ?: return@withContext Result.failure(IllegalStateException("Cloud Firestore is currently unavailable"))
         val userDoc = fs.collection("users").document(uid)
         val userPath = "users/$uid"
 
         try {
-            val localAccounts = roomDb.accountDao().getAllAccountsOnce()
-            val localTransactions = roomDb.transactionDao().getAllTransactionsOnce()
-            val localGoals = roomDb.savingsGoalDao().getAllGoalsOnce()
-            val localLoans = roomDb.loanDao().getAllLoansOnce()
-            val localBudgets = roomDb.categoryBudgetDao().getAllCategoryBudgetsOnce()
-            val localHasData = localAccounts.isNotEmpty() ||
-                localTransactions.isNotEmpty() ||
-                localGoals.isNotEmpty() ||
-                localLoans.isNotEmpty() ||
-                localBudgets.isNotEmpty()
+            // Apply any persisted local deletions before reading cloud so deleted items never resurrect.
+            for (deleteKey in pendingDeleteKeys) {
+                deleteDocumentByPathKey(deleteKey).getOrThrow()
+                prefsRepo.removePendingFirestoreDelete(deleteKey)
+            }
 
-            if (!localHasData) {
-                val cloudAccounts = userDoc.collection("accounts").get().awaitTask().documents.mapNotNull {
-                    it.toObject(FirestoreAccountRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }
-                val cloudTransactions = userDoc.collection("transactions").get().awaitTask().documents.mapNotNull {
-                    it.toObject(FirestoreTransactionRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }
-                val cloudGoals = userDoc.collection("goals").get().awaitTask().documents.mapNotNull {
-                    it.toObject(FirestoreSavingsGoalRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }
-                val cloudLoans = userDoc.collection("loans").get().awaitTask().documents.mapNotNull {
-                    it.toObject(FirestoreLoanRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }
-                val cloudBudgets = userDoc.collection("budgets").get().awaitTask().documents.mapNotNull {
-                    it.toObject(FirestoreCategoryBudgetRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }
-                val cloudCategories = userDoc.collection("categories").get().awaitTask().documents.mapNotNull {
-                    it.toObject(FirestoreManagedCategoryRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }
-                val cloudProfile = userDoc.get().awaitTask().toObject(
-                    FirestoreUserProfile::class.java,
-                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                )
+            val localSnapshot = LocalCentralStoreSnapshot(
+                accounts = roomDb.accountDao().getAllAccountsOnce(),
+                transactions = roomDb.transactionDao().getAllTransactionsOnce(),
+                goals = roomDb.savingsGoalDao().getAllGoalsOnce(),
+                loans = roomDb.loanDao().getAllLoansOnce(),
+                categoryBudgets = roomDb.categoryBudgetDao().getAllCategoryBudgetsOnce(),
+                prefs = currentPrefs
+            )
 
-                val cloudHasData = cloudAccounts.isNotEmpty() ||
-                    cloudTransactions.isNotEmpty() ||
-                    cloudGoals.isNotEmpty() ||
-                    cloudLoans.isNotEmpty() ||
-                    cloudBudgets.isNotEmpty() ||
-                    cloudCategories.isNotEmpty() ||
-                    FirestorePayloadMapper.hasCloudProfileCustomizations(cloudProfile)
+            val cloudAccounts = userDoc.collection("accounts").get().awaitTask().documents.mapNotNull {
+                it.toObject(FirestoreAccountRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+            val cloudTransactions = userDoc.collection("transactions").get().awaitTask().documents.mapNotNull {
+                it.toObject(FirestoreTransactionRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+            val cloudGoals = userDoc.collection("goals").get().awaitTask().documents.mapNotNull {
+                it.toObject(FirestoreSavingsGoalRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+            val cloudLoans = userDoc.collection("loans").get().awaitTask().documents.mapNotNull {
+                it.toObject(FirestoreLoanRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+            val cloudBudgets = userDoc.collection("budgets").get().awaitTask().documents.mapNotNull {
+                it.toObject(FirestoreCategoryBudgetRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+            val cloudCategories = userDoc.collection("categories").get().awaitTask().documents.mapNotNull {
+                it.toObject(FirestoreManagedCategoryRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+            val cloudProfile = userDoc.get().awaitTask().toObject(
+                FirestoreUserProfile::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            )
 
-                if (cloudHasData) {
-                    roomDb.withTransaction {
-                        if (cloudAccounts.isNotEmpty()) {
-                            roomDb.accountDao().insertAccounts(
-                                cloudAccounts
-                                    .sortedWith(compareBy<FirestoreAccountRecord> { it.sortOrder ?: Int.MAX_VALUE }.thenBy { it.localId })
-                                    .map { rec ->
-                                        AccountEntity(
-                                            id = rec.localId.coerceAtLeast(1L),
-                                            name = rec.name,
-                                            type = runCatching { AccountType.valueOf(rec.type) }.getOrDefault(AccountType.CASH),
-                                            balance = rec.balance,
-                                            creditLimit = rec.creditLimit,
-                                            bankOrProvider = rec.bankOrProvider,
-                                            accountSubtype = rec.accountSubtype,
-                                            cardNetwork = rec.cardNetwork,
-                                            accountNumberLast4 = rec.accountNumberLast4,
-                                            colorArgb = rec.colorArgb,
-                                            currencyCode = rec.currencyCode.ifBlank { "BDT" },
-                                            createdAt = rec.localCreatedAtMillis.takeIf { it > 0L }
-                                                ?: System.currentTimeMillis()
-                                        )
-                                    }
-                            )
-                        }
-                        if (cloudTransactions.isNotEmpty()) {
-                            roomDb.transactionDao().insertTransactions(
-                                cloudTransactions.map { rec ->
-                                    TransactionEntity(
-                                        id = rec.localId.coerceAtLeast(1L),
-                                        title = rec.title,
-                                        amount = rec.amount,
-                                        type = runCatching { TransactionType.valueOf(rec.type) }
-                                            .getOrDefault(TransactionType.EXPENSE),
-                                        category = runCatching { ExpenseCategory.valueOf(rec.category) }
-                                            .getOrDefault(ExpenseCategory.OTHER),
-                                        subcategory = rec.subcategory,
-                                        accountId = rec.accountLocalId.coerceAtLeast(1L),
-                                        toAccountId = rec.toAccountLocalId,
-                                        note = rec.note,
-                                        currencyCode = rec.currencyCode.ifBlank { "BDT" },
-                                        timestamp = rec.timestampMillis.takeIf { it > 0L }
-                                            ?: System.currentTimeMillis()
-                                    )
-                                }
-                            )
-                        }
-                        if (cloudGoals.isNotEmpty()) {
-                            roomDb.savingsGoalDao().insertGoals(
-                                cloudGoals.map { rec ->
-                                    SavingsGoalEntity(
-                                        id = rec.localId.coerceAtLeast(1L),
-                                        name = rec.name,
-                                        targetAmount = rec.targetAmount,
-                                        savedAmount = rec.savedAmount,
-                                        dueDateMillis = rec.dueDateMillis,
-                                        colorArgb = rec.colorArgb,
-                                        createdAt = rec.localCreatedAtMillis.takeIf { it > 0L }
-                                            ?: System.currentTimeMillis(),
-                                        currencyCode = AppCurrency.fromCode(rec.currencyCode).code
-                                    )
-                                }
-                            )
-                        }
-                        if (cloudLoans.isNotEmpty()) {
-                            roomDb.loanDao().insertLoans(
-                                cloudLoans.map { rec ->
-                                    LoanEntity(
-                                        id = rec.localId.coerceAtLeast(1L),
-                                        personName = rec.personName,
-                                        loanType = runCatching { LoanType.valueOf(rec.loanType) }
-                                            .getOrDefault(LoanType.I_OWE),
-                                        totalAmount = rec.totalAmount,
-                                        paidAmount = rec.paidAmount,
-                                        note = rec.note,
-                                        dueDateMillis = rec.dueDateMillis,
-                                        createdAt = rec.localCreatedAtMillis.takeIf { it > 0L }
-                                            ?: System.currentTimeMillis(),
-                                        currencyCode = rec.currencyCode.ifBlank { "BDT" }
-                                    )
-                                }
-                            )
-                        }
-                        if (cloudBudgets.isNotEmpty()) {
-                            roomDb.categoryBudgetDao().insertCategoryBudgets(
-                                cloudBudgets.map { rec ->
-                                    CategoryBudgetEntity(
-                                        categoryName = rec.categoryName,
-                                        limitAmount = rec.limitAmount
-                                    )
-                                }
-                            )
-                        }
+            val cloudSnapshot = CloudCentralStoreSnapshot(
+                accounts = cloudAccounts,
+                transactions = cloudTransactions,
+                goals = cloudGoals,
+                loans = cloudLoans,
+                categoryBudgets = cloudBudgets,
+                categories = cloudCategories,
+                profile = cloudProfile
+            )
+
+            val merged = FirestoreReconcileMerger.merge(
+                local = localSnapshot,
+                cloud = cloudSnapshot,
+                pendingDeleteKeys = pendingDeleteKeys
+            )
+
+            val hasRoomImports = merged.accountsToInsert.isNotEmpty() ||
+                merged.transactionsToInsert.isNotEmpty() ||
+                merged.goalsToInsert.isNotEmpty() ||
+                merged.loansToInsert.isNotEmpty() ||
+                merged.budgetsToInsert.isNotEmpty()
+
+            if (hasRoomImports) {
+                roomDb.withTransaction {
+                    if (merged.accountsToInsert.isNotEmpty()) {
+                        roomDb.accountDao().insertAccounts(merged.accountsToInsert)
                     }
-
-                    FirestorePayloadMapper.hydrateCloudProfileIntoPrefs(
-                        prefsRepo = prefsRepo,
-                        cloudProfile = cloudProfile,
-                        cloudCategories = cloudCategories,
-                        cloudAccounts = cloudAccounts,
-                        fallbackDisplayName = currentPrefs.userName
-                    )
-                    return@withContext Result.success(true)
+                    if (merged.transactionsToInsert.isNotEmpty()) {
+                        roomDb.transactionDao().insertTransactions(merged.transactionsToInsert)
+                    }
+                    if (merged.goalsToInsert.isNotEmpty()) {
+                        roomDb.savingsGoalDao().insertGoals(merged.goalsToInsert)
+                    }
+                    if (merged.loansToInsert.isNotEmpty()) {
+                        roomDb.loanDao().insertLoans(merged.loansToInsert)
+                    }
+                    if (merged.budgetsToInsert.isNotEmpty()) {
+                        roomDb.categoryBudgetDao().insertCategoryBudgets(merged.budgetsToInsert)
+                    }
                 }
             }
 
-            // Local has records (or cloud was empty): push central data store up cleanly
-            pushCentralStoreSnapshot(roomDb, currentPrefs).map { false }
+            if (merged.shouldHydrateFullProfile) {
+                FirestorePayloadMapper.hydrateCloudProfileIntoPrefs(
+                    prefsRepo = prefsRepo,
+                    cloudProfile = cloudProfile,
+                    cloudCategories = cloudCategories,
+                    cloudAccounts = cloudAccounts,
+                    fallbackDisplayName = currentPrefs.userName
+                )
+            } else {
+                // Non-destructive prefs merge: preserve local settings & newer local customizations,
+                // only appending cloud-only categories, account order entries, and missing currency budgets.
+                val needsPrefsUpdate = merged.mergedManagedCategories != currentPrefs.managedCategoryOverrides ||
+                    merged.mergedDeletedCategoryIds != currentPrefs.deletedCategoryIds ||
+                    merged.mergedAccountOrder != currentPrefs.accountOrder ||
+                    merged.mergedMonthlyBudgetsByCurrency != currentPrefs.monthlyBudgetsByCurrency
+                if (needsPrefsUpdate) {
+                    prefsRepo.applyCloudProfileCustomizations(
+                        accountOrder = merged.mergedAccountOrder.takeIf { it.isNotEmpty() },
+                        managedCategoryOverrides = merged.mergedManagedCategories,
+                        deletedCategoryIds = merged.mergedDeletedCategoryIds,
+                        monthlyBudgetsByCurrency = merged.mergedMonthlyBudgetsByCurrency.takeIf { it.isNotEmpty() }
+                    )
+                }
+            }
+
+            // Always push converged store back up when local had data or when cloud was empty,
+            // so newer local entries are immediately persisted to Firestore as well.
+            if (!merged.shouldHydrateFullProfile) {
+                val refreshedPrefs = prefsRepo.userPrefs.first()
+                pushCentralStoreSnapshot(roomDb, refreshedPrefs).getOrThrow()
+            }
+
+            Result.success(merged.importedCloudItemCount)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1095,8 +1083,10 @@ class FirestoreFinanceRepository(context: Context) {
 
     private suspend fun deleteSubcollectionDoc(subcollection: String, docId: String): Result<Unit> =
         withContext(Dispatchers.IO) {
-            val uid = currentAuthenticatedUid() ?: return@withContext Result.success(Unit)
-            val fs = getFirestoreOrNull() ?: return@withContext Result.success(Unit)
+            val uid = currentAuthenticatedUid()
+                ?: return@withContext Result.failure(IllegalStateException("Not signed in to Firebase Auth"))
+            val fs = getFirestoreOrNull()
+                ?: return@withContext Result.failure(IllegalStateException("Cloud Firestore is currently unavailable"))
             val path = "users/$uid/$subcollection/$docId"
             try {
                 fs.collection("users").document(uid).collection(subcollection).document(docId).delete().awaitTask()

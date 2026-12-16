@@ -99,7 +99,11 @@ data class UserPrefs(
     val driveFolderLinked: Boolean = false,
     val lastLocalOwnerEmail: String = "",
     val customLabelTranslationsJson: String = "",
-    val hideBalances: Boolean = false
+    val hideBalances: Boolean = false,
+    val firestorePendingSync: Boolean = false,
+    val firestorePendingDeletes: Set<String> = emptySet(),
+    val firestoreLastSyncedAtMillis: Long = 0L,
+    val firestoreLastSyncError: String = ""
 ) {
     val userCountry: AppCountry
         get() = AppCountry.fromCode(userCountryCode)
@@ -229,6 +233,10 @@ class UserPreferencesRepository(private val context: Context) {
         val LAST_LOCAL_OWNER_EMAIL = stringPreferencesKey("last_local_owner_email")
         val CUSTOM_LABEL_TRANSLATIONS_JSON = stringPreferencesKey("custom_label_translations_json")
         val HIDE_BALANCES = booleanPreferencesKey("hide_balances")
+        val FIRESTORE_PENDING_SYNC = booleanPreferencesKey("firestore_pending_sync")
+        val FIRESTORE_PENDING_DELETES = stringPreferencesKey("firestore_pending_deletes")
+        val FIRESTORE_LAST_SYNCED_AT = longPreferencesKey("firestore_last_synced_at_millis")
+        val FIRESTORE_LAST_SYNC_ERROR = stringPreferencesKey("firestore_last_sync_error")
     }
 
     val userPrefs: Flow<UserPrefs> = context.dataStore.data.map { prefs ->
@@ -367,7 +375,16 @@ class UserPreferencesRepository(private val context: Context) {
             driveFolderLinked = prefs[Keys.DRIVE_FOLDER_LINKED] ?: false,
             lastLocalOwnerEmail = prefs[Keys.LAST_LOCAL_OWNER_EMAIL] ?: "",
             customLabelTranslationsJson = prefs[Keys.CUSTOM_LABEL_TRANSLATIONS_JSON] ?: "",
-            hideBalances = prefs[Keys.HIDE_BALANCES] ?: false
+            hideBalances = prefs[Keys.HIDE_BALANCES] ?: false,
+            firestorePendingSync = prefs[Keys.FIRESTORE_PENDING_SYNC] ?: false,
+            firestorePendingDeletes = prefs[Keys.FIRESTORE_PENDING_DELETES]
+                ?.split(",")
+                ?.map { it.trim() }
+                ?.filter { it.isNotBlank() }
+                ?.toSet()
+                ?: emptySet(),
+            firestoreLastSyncedAtMillis = prefs[Keys.FIRESTORE_LAST_SYNCED_AT] ?: 0L,
+            firestoreLastSyncError = prefs[Keys.FIRESTORE_LAST_SYNC_ERROR] ?: ""
         ).also { resolved ->
             StartupThemeCache.syncFromPrefs(context, resolved)
             if (resolved.customLabelTranslationsJson.isNotBlank()) {
@@ -605,6 +622,10 @@ class UserPreferencesRepository(private val context: Context) {
             prefs[Keys.DRIVE_FOLDER_LINKED] = false
             prefs[Keys.DRIVE_LAST_SYNCED_AT] = 0L
             prefs[Keys.DRIVE_LAST_LOCAL_MODIFIED_AT] = 0L
+            prefs[Keys.FIRESTORE_PENDING_SYNC] = false
+            prefs.remove(Keys.FIRESTORE_PENDING_DELETES)
+            prefs[Keys.FIRESTORE_LAST_SYNCED_AT] = 0L
+            prefs.remove(Keys.FIRESTORE_LAST_SYNC_ERROR)
         }
     }
 
@@ -622,6 +643,9 @@ class UserPreferencesRepository(private val context: Context) {
             prefs[Keys.DRIVE_PENDING_SYNC] = false
             prefs[Keys.DRIVE_FOLDER_LINKED] = false
             prefs[Keys.DRIVE_LAST_SYNCED_AT] = 0L
+            prefs[Keys.FIRESTORE_PENDING_SYNC] = false
+            prefs.remove(Keys.FIRESTORE_PENDING_DELETES)
+            prefs.remove(Keys.FIRESTORE_LAST_SYNC_ERROR)
         }
     }
 
@@ -643,6 +667,65 @@ class UserPreferencesRepository(private val context: Context) {
             prefs[Keys.DRIVE_PENDING_SYNC] = false
             prefs[Keys.DRIVE_FOLDER_LINKED] = false
             prefs[Keys.DRIVE_LAST_SYNCED_AT] = 0L
+            prefs[Keys.FIRESTORE_PENDING_SYNC] = false
+            prefs.remove(Keys.FIRESTORE_PENDING_DELETES)
+            prefs.remove(Keys.FIRESTORE_LAST_SYNC_ERROR)
+        }
+    }
+
+    suspend fun markFirestoreSyncPending(deletedDocKey: String? = null) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.FIRESTORE_PENDING_SYNC] = true
+            val cleanKey = deletedDocKey?.trim().orEmpty()
+            if (cleanKey.isNotEmpty()) {
+                val existing = (prefs[Keys.FIRESTORE_PENDING_DELETES] ?: "")
+                    .split(",")
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .toMutableSet()
+                existing.add(cleanKey)
+                prefs[Keys.FIRESTORE_PENDING_DELETES] = existing.joinToString(",")
+            }
+        }
+    }
+
+    suspend fun removePendingFirestoreDelete(deletedDocKey: String) {
+        val cleanKey = deletedDocKey.trim()
+        if (cleanKey.isEmpty()) return
+        context.dataStore.edit { prefs ->
+            val remaining = (prefs[Keys.FIRESTORE_PENDING_DELETES] ?: "")
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotBlank() && it != cleanKey }
+            if (remaining.isEmpty()) {
+                prefs.remove(Keys.FIRESTORE_PENDING_DELETES)
+            } else {
+                prefs[Keys.FIRESTORE_PENDING_DELETES] = remaining.joinToString(",")
+            }
+        }
+    }
+
+    suspend fun recordFirestoreSyncFailure(errorMessage: String) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.FIRESTORE_PENDING_SYNC] = true
+            prefs[Keys.FIRESTORE_LAST_SYNC_ERROR] = errorMessage.trim().take(240)
+        }
+    }
+
+    suspend fun markFirestoreSynced(syncedAtMillis: Long = System.currentTimeMillis()) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.FIRESTORE_PENDING_SYNC] = false
+            prefs.remove(Keys.FIRESTORE_PENDING_DELETES)
+            prefs[Keys.FIRESTORE_LAST_SYNCED_AT] = syncedAtMillis
+            prefs.remove(Keys.FIRESTORE_LAST_SYNC_ERROR)
+        }
+    }
+
+    suspend fun clearFirestoreSyncState() {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.FIRESTORE_PENDING_SYNC] = false
+            prefs.remove(Keys.FIRESTORE_PENDING_DELETES)
+            prefs.remove(Keys.FIRESTORE_LAST_SYNC_ERROR)
         }
     }
 

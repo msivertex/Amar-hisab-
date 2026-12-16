@@ -40,7 +40,17 @@ import com.example.data.backup.DriveSyncUiState
 import com.example.data.backup.DriveUploadOutcome
 import com.example.data.backup.GoogleDriveAuthHelper
 import com.example.data.backup.GoogleDriveBackupService
+import androidx.annotation.VisibleForTesting
+import com.example.data.firebase.BackgroundSyncEvent
+import com.example.data.firebase.CentralFirestoreSyncCoordinator
+import com.example.data.firebase.DataStoreFirestorePendingStore
+import com.example.data.firebase.DefaultFirestoreSyncGateway
 import com.example.data.firebase.FirestoreFinanceRepository
+import com.example.data.firebase.FirestorePayloadMapper
+import com.example.data.firebase.FirestorePendingStore
+import com.example.data.firebase.FirestoreReconcileMerger
+import com.example.data.firebase.FirestoreSyncGateway
+import com.example.data.firebase.SyncConnectivityProvider
 import com.example.data.local.AccountEntity
 import com.example.data.local.AppDatabase
 import com.example.data.local.CategoryBudgetEntity
@@ -100,6 +110,7 @@ import com.example.notifications.VoiceAlertHonorific
 import com.example.notifications.VoiceAlertScriptBuilder
 import com.example.notifications.VoiceAlertSpeaker
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
@@ -261,9 +272,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val marketRepository = MarketDataRepository(application)
     private val driveSyncCoordinator = DriveSyncCoordinator()
     private val firestoreRepo = FirestoreFinanceRepository(application)
-    private var firestoreSyncDebounceJob: Job? = null
-    @Volatile
-    private var hasPendingFirestoreSync: Boolean = false
+    private data class BackgroundTaskAlertRecord(
+        val id: String,
+        val titleBn: String,
+        val titleEn: String,
+        val bodyBn: String,
+        val bodyEn: String,
+        val isWarning: Boolean,
+        val timestampMillis: Long,
+        val actionRoute: NotificationActionRoute = NotificationActionRoute.OPEN_HOME
+    )
+    private val _backgroundTaskAlerts = MutableStateFlow<Map<String, BackgroundTaskAlertRecord>>(emptyMap())
+    private var centralSyncCoordinator: CentralFirestoreSyncCoordinator = CentralFirestoreSyncCoordinator(
+        scope = viewModelScope,
+        gateway = DefaultFirestoreSyncGateway(firestoreRepo, db, prefsRepo),
+        pendingStore = DataStoreFirestorePendingStore(prefsRepo),
+        connectivity = SyncConnectivityProvider { connectivityMonitor.refreshNow() },
+        onEvent = ::handleBackgroundSyncEvent
+    )
     private val attemptedCustomLabelTranslations: MutableSet<String> =
         java.util.Collections.synchronizedSet(mutableSetOf())
 
@@ -405,15 +431,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private data class RuntimeOverlayState(
         val timeContext: DeviceTimeContext,
         val marketSnapshot: MarketSnapshot,
-        val dismissedAlertSignatures: Set<String>
+        val dismissedAlertSignatures: Set<String>,
+        val backgroundTaskAlerts: Map<String, BackgroundTaskAlertRecord>
     )
 
     private val timeAndMarketFlow = combine(
         systemClockMonitor.timeContext,
         marketRepository.snapshotFlow,
-        _dismissedAlertSignatures
-    ) { timeCtx, snapshot, dismissed ->
-        RuntimeOverlayState(timeCtx, snapshot, dismissed)
+        _dismissedAlertSignatures,
+        _backgroundTaskAlerts
+    ) { timeCtx, snapshot, dismissed, bgAlerts ->
+        RuntimeOverlayState(timeCtx, snapshot, dismissed, bgAlerts)
     }
 
     private val effectivePrefsFlow = combine(
@@ -447,7 +475,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             nav = nav,
             timeContext = runtime.timeContext,
             marketSnapshot = runtime.marketSnapshot,
-            dismissedAlertSignatures = runtime.dismissedAlertSignatures
+            dismissedAlertSignatures = runtime.dismissedAlertSignatures,
+            backgroundTaskAlerts = runtime.backgroundTaskAlerts
         )
     }.stateIn(
         scope = viewModelScope,
@@ -482,6 +511,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
         }
+        // Resume any persisted pending Firestore sync immediately on every app launch.
+        centralSyncCoordinator.onAppLaunch()
         // Automatically sync live exchange rates & XAU gold spot on launch
         // and whenever internet connectivity is restored (15-min freshness window).
         viewModelScope.launch {
@@ -491,9 +522,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (cached.isFreshSyncNeeded()) {
                         refreshMarketRates(force = false)
                     }
-                    if (hasPendingFirestoreSync && firestoreRepo.currentAuthenticatedUid() != null) {
-                        scheduleCentralFirestoreSync(debounceMillis = 600L)
-                    }
+                    centralSyncCoordinator.onConnectivityRestored()
                     schedulePendingCustomCategoryTranslations(uiState.value.prefs.language)
                 }
             }
@@ -548,6 +577,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun onAppResumed() {
         refreshSystemTime()
         refreshMarketRates(force = false)
+        centralSyncCoordinator.onAppResumed()
     }
 
     fun refreshMarketRates(force: Boolean = true) {
@@ -809,36 +839,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         hasCheckedStartupDriveSync = true
         // Connect central data store to Firestore in the background (non-blocking).
-        // Hydrates cloud cards/entries onto an empty device or mirrors local entries up cleanly.
-        viewModelScope.launch(Dispatchers.IO) {
-            val latestPrefs = prefsRepo.userPrefs.first()
-            firestoreRepo.reconcileOnSignIn(
-                roomDb = db,
-                prefsRepo = prefsRepo,
-                currentPrefs = latestPrefs
-            ).onFailure { err ->
-                Log.w(TAG, "Central Firestore reconcile deferred (local store stays active)", err)
-                hasPendingFirestoreSync = true
-            }
-        }
+        // Non-destructively merges cloud & local entries without deleting newer local entries,
+        // and automatically retries with backoff if offline or if a transient error occurs.
+        centralSyncCoordinator.reconcileAfterSignIn()
     }
 
     private suspend fun flushCentralFirestoreSyncBeforeSignOut() {
-        firestoreSyncDebounceJob?.cancel()
-        firestoreSyncDebounceJob = null
-        if (firestoreRepo.currentAuthenticatedUid() == null) {
-            hasPendingFirestoreSync = false
-            return
-        }
-        if (!connectivityMonitor.refreshNow()) return
-        val latestPrefs = prefsRepo.userPrefs.first()
-        withTimeoutOrNull(4_000L) {
-            firestoreRepo.pushCentralStoreSnapshot(db, latestPrefs)
-                .onSuccess { hasPendingFirestoreSync = false }
-                .onFailure { err ->
-                    Log.w(TAG, "Pre-signout Firestore flush deferred", err)
-                }
-        }
+        centralSyncCoordinator.flushBeforeSignOut(timeoutMillis = 4_000L)
     }
 
     fun unlinkGoogleAccount() = viewModelScope.launch {
@@ -846,7 +853,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         driveAutoSyncDebounceJob = null
         // Flush any pending/recent customizations and data to Firestore BEFORE revoking auth
         flushCentralFirestoreSyncBeforeSignOut()
-        hasPendingFirestoreSync = false
+        centralSyncCoordinator.cancelForSignOut()
+        clearBackgroundTaskAlert(BG_TASK_FIRESTORE_SYNC_ID)
         cachedDriveAccessToken = null
         _pendingDriveConsent.value = null
         hasCheckedStartupDriveSync = false
@@ -866,7 +874,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         driveAutoSyncDebounceJob = null
         // Flush any pending/recent customizations and data to Firestore BEFORE signing out
         flushCentralFirestoreSyncBeforeSignOut()
-        hasPendingFirestoreSync = false
+        centralSyncCoordinator.cancelForSignOut()
+        clearBackgroundTaskAlert(BG_TASK_FIRESTORE_SYNC_ID)
         cachedDriveAccessToken = null
         _pendingDriveConsent.value = null
         hasCheckedStartupDriveSync = false
@@ -879,28 +888,134 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Non-blocking central data store sync: persists accounts/cards, transactions (including
-     * Voice Entry & Receipt Scan entries), goals, loans, budgets, and profile prefs to Firebase
-     * Firestore in the background whenever signed in with Google.
+     * Non-blocking central data store sync: persists pending-sync state to disk immediately and
+     * automatically pushes accounts/cards, transactions (including Voice Entry & Receipt Scan),
+     * goals, loans, budgets, categories, and profile prefs to Firebase Firestore within ~1 second
+     * whenever signed in with Google.
      */
-    private fun scheduleCentralFirestoreSync(debounceMillis: Long = 800L) {
-        if (firestoreRepo.currentAuthenticatedUid() == null) return
-        hasPendingFirestoreSync = true
-        firestoreSyncDebounceJob?.cancel()
-        firestoreSyncDebounceJob = viewModelScope.launch(Dispatchers.IO) {
-            delay(debounceMillis)
-            if (firestoreRepo.currentAuthenticatedUid() == null) {
-                hasPendingFirestoreSync = false
-                return@launch
+    private fun scheduleCentralFirestoreSync(deletedDocKey: String? = null) {
+        centralSyncCoordinator.notifyLocalChange(deletedDocKey = deletedDocKey)
+    }
+
+    private fun handleBackgroundSyncEvent(event: BackgroundSyncEvent) {
+        val alertRecord = when (event) {
+            is BackgroundSyncEvent.PendingOffline -> BackgroundTaskAlertRecord(
+                id = BG_TASK_FIRESTORE_SYNC_ID,
+                titleBn = "ক্লাউড সিঙ্ক অপেক্ষমাণ (অফলাইন)",
+                titleEn = "Cloud Sync Pending (Offline)",
+                bodyBn = "আপনার পরিবর্তনগুলো ডিভাইসে নিরাপদে সংরক্ষিত আছে। ইন্টারনেট সংযোগ ফিরলেই স্বয়ংক্রিয়ভাবে Firebase-এ সিঙ্ক হবে।",
+                bodyEn = "Your changes are saved locally and will automatically sync to Firebase once you're back online.",
+                isWarning = true,
+                timestampMillis = event.timestampMillis
+            )
+
+            is BackgroundSyncEvent.SyncFailed -> {
+                val retrySec = ((event.nextRetryDelayMillis + 999L) / 1000L).coerceAtLeast(1L)
+                val bnSec = BdtFormatter.toBanglaDigits(retrySec.toString())
+                val bnAttempt = BdtFormatter.toBanglaDigits(event.attemptCount.toString())
+                BackgroundTaskAlertRecord(
+                    id = BG_TASK_FIRESTORE_SYNC_ID,
+                    titleBn = "Firebase সিঙ্ক ব্যর্থ — পুনরায় চেষ্টা চলছে",
+                    titleEn = "Firebase Sync Failed — Retrying",
+                    bodyBn = "সিঙ্ক সমস্যা (${event.errorMessage})। লোকাল ডেটা নিরাপদ আছে — $bnSec সেকেন্ড পর আবার স্বয়ংক্রিয় চেষ্টা করা হবে (চেষ্টা #$bnAttempt)।",
+                    bodyEn = "Sync problem (${event.errorMessage}). Local data is safe — retrying automatically in ${retrySec}s (attempt #${event.attemptCount}).",
+                    isWarning = true,
+                    timestampMillis = event.timestampMillis
+                )
             }
-            if (!connectivityMonitor.refreshNow()) return@launch
-            val latestPrefs = prefsRepo.userPrefs.first()
-            firestoreRepo.pushCentralStoreSnapshot(db, latestPrefs)
-                .onSuccess { hasPendingFirestoreSync = false }
-                .onFailure { err ->
-                    Log.w(TAG, "Background Firestore sync deferred; local data remains intact", err)
+
+            is BackgroundSyncEvent.SyncCompleted -> {
+                val titleBn = if (event.isReconcile) {
+                    "ক্লাউড ও ডিভাইস সিঙ্ক সম্পন্ন"
+                } else {
+                    "Firebase ক্লাউড সিঙ্ক সম্পন্ন"
                 }
+                val titleEn = if (event.isReconcile) {
+                    "Cloud & Device Sync Complete"
+                } else {
+                    "Firebase Cloud Sync Complete"
+                }
+                val bodyBn = when {
+                    event.isReconcile && event.importedCloudItems > 0 ->
+                        "নতুন লোকাল এন্ট্রি অক্ষুণ্ণ রেখে ক্লাউড থেকে ${BdtFormatter.toBanglaDigits(event.importedCloudItems.toString())}টি আইটেম মার্জ ও সিঙ্ক করা হয়েছে।"
+                    event.recoveredFromIssue ->
+                        "অপেক্ষমাণ পরিবর্তনগুলো সফলভাবে Firebase ক্লাউডে সিঙ্ক হয়েছে।"
+                    else ->
+                        "আপনার সর্বশেষ পরিবর্তনগুলো স্বয়ংক্রিয়ভাবে Firebase ক্লাউডে সংরক্ষিত হয়েছে।"
+                }
+                val bodyEn = when {
+                    event.isReconcile && event.importedCloudItems > 0 ->
+                        "Merged ${event.importedCloudItems} cloud item(s) while keeping all newer local entries intact."
+                    event.recoveredFromIssue ->
+                        "Pending offline changes have been synced to Firebase Cloud."
+                    else ->
+                        "Your latest changes have been automatically backed up to Firebase Cloud."
+                }
+                BackgroundTaskAlertRecord(
+                    id = BG_TASK_FIRESTORE_SYNC_ID,
+                    titleBn = titleBn,
+                    titleEn = titleEn,
+                    bodyBn = bodyBn,
+                    bodyEn = bodyEn,
+                    isWarning = false,
+                    timestampMillis = event.timestampMillis
+                )
+            }
         }
+        publishBackgroundTaskAlert(alertRecord)
+    }
+
+    private fun publishBackgroundTaskAlert(record: BackgroundTaskAlertRecord) {
+        // Ensure fresh sync status updates or failures reappear even if an older sync alert was cleared.
+        _dismissedAlertSignatures.value = _dismissedAlertSignatures.value
+            .filterNot { it.startsWith("${record.id}|") }
+            .toSet()
+        _backgroundTaskAlerts.value = _backgroundTaskAlerts.value + (record.id to record)
+    }
+
+    private fun clearBackgroundTaskAlert(id: String) {
+        if (id in _backgroundTaskAlerts.value) {
+            _backgroundTaskAlerts.value = _backgroundTaskAlerts.value - id
+        }
+    }
+
+    @VisibleForTesting
+    internal fun configureCentralSyncForTesting(
+        gateway: FirestoreSyncGateway,
+        connectivity: SyncConnectivityProvider,
+        pendingStore: FirestorePendingStore = DataStoreFirestorePendingStore(prefsRepo),
+        dispatcher: CoroutineDispatcher = Dispatchers.IO,
+        debounceMillis: Long = 100L,
+        retryBackoffScheduleMillis: List<Long> = listOf(80L, 160L, 320L),
+        clockMillis: () -> Long = { System.currentTimeMillis() }
+    ) {
+        centralSyncCoordinator.cancelForSignOut()
+        centralSyncCoordinator = CentralFirestoreSyncCoordinator(
+            scope = viewModelScope,
+            gateway = gateway,
+            pendingStore = pendingStore,
+            connectivity = connectivity,
+            onEvent = ::handleBackgroundSyncEvent,
+            dispatcher = dispatcher,
+            debounceMillis = debounceMillis,
+            retryBackoffScheduleMillis = retryBackoffScheduleMillis,
+            clockMillis = clockMillis
+        )
+    }
+
+    @VisibleForTesting
+    internal fun simulateConnectivityRestoredForTesting() {
+        centralSyncCoordinator.onConnectivityRestored()
+    }
+
+    @VisibleForTesting
+    internal fun simulateAppLaunchSyncCheckForTesting() {
+        centralSyncCoordinator.onAppLaunch()
+    }
+
+    @VisibleForTesting
+    internal fun triggerSignInReconcileForTesting() {
+        centralSyncCoordinator.reconcileAfterSignIn()
     }
 
     // --- Encrypted Google Drive Backup, Immediate Auto-Sync & Login Auto-Restore ---
@@ -1555,6 +1670,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (currentSignatures.isNotEmpty()) {
             _dismissedAlertSignatures.value = _dismissedAlertSignatures.value + currentSignatures
         }
+        _backgroundTaskAlerts.value = emptyMap()
         prefsRepo.clearNotificationLog()
     }
 
@@ -1931,8 +2047,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteManagedCategory(categoryId: String, isBuiltIn: Boolean) = viewModelScope.launch {
         prefsRepo.deleteManagedCategory(categoryId, isBuiltIn)
-        viewModelScope.launch(Dispatchers.IO) { firestoreRepo.deleteCategoryDoc(categoryId) }
-        scheduleCentralFirestoreSync()
+        scheduleCentralFirestoreSync(
+            deletedDocKey = "categories/${FirestorePayloadMapper.categoryDocId(categoryId)}"
+        )
     }
 
     fun resetCategoriesToDefault() = viewModelScope.launch {
@@ -1967,8 +2084,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             prefsRepo.setAccountOrder(pruned)
             _pendingAccountOrder.value = null
         }
-        viewModelScope.launch(Dispatchers.IO) { firestoreRepo.deleteAccountDoc(accountId) }
-        scheduleCentralFirestoreSync()
+        scheduleCentralFirestoreSync(
+            deletedDocKey = "accounts/${FirestorePayloadMapper.accountDocId(accountId)}"
+        )
     }
 
     fun updateAccountOrder(orderedIds: List<Long>) = viewModelScope.launch {
@@ -2118,8 +2236,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteTransaction(id: Long) = viewModelScope.launch {
         repository.deleteTransaction(id)
-        viewModelScope.launch(Dispatchers.IO) { firestoreRepo.deleteTransactionDoc(id) }
-        scheduleCentralFirestoreSync()
+        scheduleCentralFirestoreSync(
+            deletedDocKey = "transactions/${FirestorePayloadMapper.transactionDocId(id)}"
+        )
     }
 
     fun updateTransaction(
@@ -2221,7 +2340,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteGoal(goalId: Long) = viewModelScope.launch {
         repository.deleteGoal(goalId)
-        viewModelScope.launch(Dispatchers.IO) { firestoreRepo.deleteGoalDoc(goalId) }
+        scheduleCentralFirestoreSync(
+            deletedDocKey = "goals/${FirestorePayloadMapper.goalDocId(goalId)}"
+        )
     }
 
     fun addLoan(
@@ -2257,7 +2378,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteLoan(loanId: Long) = viewModelScope.launch {
         repository.deleteLoan(loanId)
-        viewModelScope.launch(Dispatchers.IO) { firestoreRepo.deleteLoanDoc(loanId) }
+        scheduleCentralFirestoreSync(
+            deletedDocKey = "loans/${FirestorePayloadMapper.loanDocId(loanId)}"
+        )
     }
 
     fun upsertCategoryBudget(
@@ -2423,10 +2546,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 withContext(Dispatchers.IO) {
                     BackupManager.clearAllFinancialData(db)
-                    firestoreRepo.clearAllUserSubcollections()
                 }
                 _pendingAccountOrder.value = null
                 prefsRepo.setAccountOrder(emptyList())
+                scheduleCentralFirestoreSync(deletedDocKey = FirestoreReconcileMerger.PENDING_CLEAR_ALL_KEY)
                 _backupStatus.value = BackupMessage(successMessage)
             } catch (e: Exception) {
                 Log.e(TAG, "Clear all financial data failed", e)
@@ -3288,7 +3411,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         nav: NavFilterState,
         timeContext: DeviceTimeContext,
         marketSnapshot: MarketSnapshot = MarketSnapshot.defaultReference(),
-        dismissedAlertSignatures: Set<String> = emptySet()
+        dismissedAlertSignatures: Set<String> = emptySet(),
+        backgroundTaskAlerts: Map<String, BackgroundTaskAlertRecord> = emptyMap()
     ): MainUiState {
         val clampedAccounts = dbData.accounts.map { acc ->
             val clamped = com.example.data.model.AccountBalanceGuard.clampNonNegative(acc.balance)
@@ -3454,7 +3578,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             spentThisMonth = spentThisMonth,
             todaySpend = todaySpend,
             timeContext = timeContext,
-            dismissedAlertSignatures = dismissedAlertSignatures
+            dismissedAlertSignatures = dismissedAlertSignatures,
+            backgroundTaskAlerts = backgroundTaskAlerts
         )
 
         return MainUiState(
@@ -3698,7 +3823,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         spentThisMonth: Double,
         todaySpend: Double,
         timeContext: DeviceTimeContext,
-        dismissedAlertSignatures: Set<String> = emptySet()
+        dismissedAlertSignatures: Set<String> = emptySet(),
+        backgroundTaskAlerts: Map<String, BackgroundTaskAlertRecord> = emptyMap()
     ): List<SmartAlert> {
         val isBn = prefs.language == AppLanguage.BN
         val activeTz = timeContext.timeZone
@@ -3713,6 +3839,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 alerts += alert
             }
         }
+
+        // Background task status & error updates (e.g., automatic Firebase cloud sync)
+        backgroundTaskAlerts.values
+            .sortedWith(
+                compareByDescending<BackgroundTaskAlertRecord> { it.isWarning }
+                    .thenByDescending { it.timestampMillis }
+            )
+            .forEach { bg ->
+                addUnique(
+                    SmartAlert(
+                        id = bg.id,
+                        title = if (isBn) bg.titleBn else bg.titleEn,
+                        subtitle = if (isBn) bg.bodyBn else bg.bodyEn,
+                        isWarning = bg.isWarning,
+                        actionRoute = bg.actionRoute,
+                        category = NotificationCategory.BACKGROUND_SYNC,
+                        timestampMillis = bg.timestampMillis.takeIf { it > 0L }
+                    )
+                )
+            }
 
         // Strict zero-state discipline: emit only real, triggered alerts based on actual user data.
         // 0. Triggered Unlogged Daily Entry Reminder (when past daily reminder time with zero entries today)
@@ -3937,5 +4083,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         return alerts
+    }
+
+    companion object {
+        internal const val BG_TASK_FIRESTORE_SYNC_ID = "bg_firestore_sync"
     }
 }

@@ -25,7 +25,8 @@ enum class NotificationCategory {
     DAILY_REMINDER,
     DUE_LOAN,
     BUDGET_THRESHOLD,
-    HIGH_SPEND_CARD
+    HIGH_SPEND_CARD,
+    BACKGROUND_SYNC
 }
 
 /**

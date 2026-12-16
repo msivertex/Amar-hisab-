@@ -52,6 +52,8 @@ import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Edit
@@ -3226,6 +3228,8 @@ fun NotificationsSheet(
                         com.example.notifications.NotificationCategory.DUE_LOAN -> Icons.AutoMirrored.Filled.EventNote
                         com.example.notifications.NotificationCategory.BUDGET_THRESHOLD -> Icons.Filled.WarningAmber
                         com.example.notifications.NotificationCategory.HIGH_SPEND_CARD -> Icons.Filled.CreditCard
+                        com.example.notifications.NotificationCategory.BACKGROUND_SYNC ->
+                            if (alert.isWarning) Icons.Filled.CloudOff else Icons.Filled.CloudDone
                     }
                     Surface(
                         color = containerColor,
