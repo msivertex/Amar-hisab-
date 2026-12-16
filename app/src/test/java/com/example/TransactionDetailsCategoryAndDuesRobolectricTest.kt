@@ -117,7 +117,7 @@ class TransactionDetailsCategoryAndDuesRobolectricTest {
             .assertTextEquals("Esha Gazi")
         composeRule.onNodeWithTag("voucher_wallet_name")
             .assertIsDisplayed()
-            .assertTextContains("TBL Salary", substring = true)
+            .assertTextContains("TRUST Salary", substring = true)
         composeRule.onNodeWithTag("voucher_category_value")
             .assertIsDisplayed()
             .assertTextEquals("ধার প্রদান • ব্যাংক / কার্ড")

@@ -1051,10 +1051,16 @@ fun PlanScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         prioritizedWallets.forEach { acc ->
+                            val walletLabel = com.example.data.model.AccountNameResolver.resolveWalletDisplayLabel(
+                                account = acc,
+                                allAccounts = state.accounts,
+                                language = lang,
+                                profileUserName = state.prefs.userName
+                            )
                             FilterChip(
                                 selected = chosenWalletId == acc.id,
                                 onClick = { chosenWalletId = acc.id },
-                                label = { Text("${acc.name} (${BdtFormatter.formatBalance(acc.balance, acc.currencyCode, lang)})") }
+                                label = { Text("$walletLabel (${BdtFormatter.formatBalance(acc.balance, acc.currencyCode, lang)})") }
                             )
                         }
                     }

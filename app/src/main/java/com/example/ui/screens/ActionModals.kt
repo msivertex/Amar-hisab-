@@ -375,7 +375,10 @@ fun ReceiptScanSheet(
                 }
             }
             editableSourceAccountHint = resolvedSourceHint
-            editableDestinationAccountHint = res.destinationAccountHint.ifBlank { res.recipientNameOrNumber }
+            editableDestinationAccountHint = ReceiptVoucherMatcher.combineRecipientAndDestination(
+                recipientNameOrNumber = res.recipientNameOrNumber,
+                destinationAccountHint = res.destinationAccountHint
+            )
             editableInvoiceNo = res.invoiceOrReceiptNo
             detectedPaymentChannel = res.paymentChannelLabel
             detectedDestCurrency = res.destinationCurrencyCode
@@ -424,9 +427,9 @@ fun ReceiptScanSheet(
             )
             val cleanRefId = ReceiptVoucherMatcher.stripReferencePrefix(effectiveRefId)
             val cleanSummaryBody = res.itemsSummary.trim()
-            val cleanNarration = res.narrationPurpose.trim()
+            val cleanNarration = ReceiptVoucherMatcher.sanitizeReceiptNoteText(res.narrationPurpose)
             val cleanInvoice = res.invoiceOrReceiptNo.trim()
-            val cleanPurchasedItems = res.purchasedItemsSummary.trim()
+            val cleanPurchasedItems = ReceiptVoucherMatcher.sanitizeReceiptNoteText(res.purchasedItemsSummary)
 
             // Keep Reference / TrxID strictly dedicated to Ref, TrxID, and Voucher/Invoice IDs
             editableReferenceId = buildString {
@@ -439,12 +442,12 @@ fun ReceiptScanSheet(
                 }
             }
 
-            // Keep Description / Purpose / Note strictly for narration, items, and purpose (no duplicated Ref/TrxID or Recipient)
+            // Keep Description / Purpose / Note strictly for narration, items, and purpose (no duplicated Ref/TrxID, Recipient, or footer boilerplate)
             val parsedSummaryBody = com.example.data.model.TransactionNoteCodec.parse(cleanSummaryBody)
             if (editableReferenceId.isBlank() && parsedSummaryBody.referenceId.isNotBlank()) {
                 editableReferenceId = parsedSummaryBody.referenceId
             }
-            val cleanedBodyNote = parsedSummaryBody.userNote.trim()
+            val cleanedBodyNote = ReceiptVoucherMatcher.sanitizeReceiptNoteText(parsedSummaryBody.userNote)
             editableSummary = buildString {
                 if (cleanedBodyNote.isNotBlank()) {
                     append(cleanedBodyNote)
@@ -537,7 +540,16 @@ fun ReceiptScanSheet(
             }
 
             // Apply detected receipt date & time if parsed (preserving time instead of 12:00 AM)
+            val parsedFromLabel = if (ReceiptVoucherMatcher.hasExplicitPrintedDate(res.dateLabel)) {
+                ReceiptVoucherMatcher.parseReceiptTimestamp(
+                    dateLabel = res.dateLabel,
+                    fallbackMillis = selectedTimestamp
+                )
+            } else {
+                null
+            }
             val parsedMillis = res.timestampMillis
+                ?: parsedFromLabel
                 ?: ReceiptVoucherMatcher.parseReceiptTimestamp(
                     dateLabel = res.dateLabel,
                     fallbackMillis = selectedTimestamp
@@ -2777,7 +2789,12 @@ fun VoiceEntrySheet(
                                                     modifier = Modifier.size(18.dp)
                                                 )
                                                 Text(
-                                                    text = "${AccountNameResolver.resolveAccountName(fromAccount, language)} → ${AccountNameResolver.resolveAccountName(toAccount, language)}",
+                                                    text = AccountNameResolver.formatTransferRouteTitle(
+                                                        fromAccount = fromAccount,
+                                                        toAccount = toAccount,
+                                                        allAccounts = accounts,
+                                                        language = language
+                                                    ),
                                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                                     color = MaterialTheme.colorScheme.onSurface,
                                                     maxLines = 2,
@@ -2970,13 +2987,15 @@ fun GlobalSearchSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var query by remember { mutableStateOf("") }
 
-    val matchingAccounts = remember(accounts, query, language) {
+    val matchingAccounts = remember(accounts, query, language, prefs.userName) {
         if (query.isBlank()) accounts.take(3)
         else accounts.filter {
+            val walletLabel = AccountNameResolver.resolveWalletDisplayLabel(it, accounts, language, prefs.userName)
             val resolvedName = AccountNameResolver.resolveAccountName(it, language)
             val resolvedProvider = AccountNameResolver.resolveBankOrProvider(it, language)
             val resolvedSubtype = AccountNameResolver.resolveAccountSubtype(it, language)
-            it.name.contains(query, true) ||
+            walletLabel.contains(query, true) ||
+                it.name.contains(query, true) ||
                 it.bankOrProvider.contains(query, true) ||
                 resolvedName.contains(query, true) ||
                 resolvedProvider.contains(query, true) ||
@@ -3053,7 +3072,7 @@ fun GlobalSearchSheet(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = AccountNameResolver.resolveAccountName(acc, language),
+                                text = AccountNameResolver.resolveWalletDisplayLabel(acc, accounts, language, prefs.userName),
                                 style = MaterialTheme.typography.titleSmall
                             )
                             Text(
@@ -3072,7 +3091,7 @@ fun GlobalSearchSheet(
                     TransactionRowItem(
                         tx = tx,
                         accountName = accountsById[tx.accountId]?.let {
-                            AccountNameResolver.resolveAccountName(it, language)
+                            AccountNameResolver.resolveWalletDisplayLabel(it, accounts, language, prefs.userName)
                         }.orEmpty(),
                         language = language,
                         accountsById = accountsById,

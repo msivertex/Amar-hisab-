@@ -114,7 +114,12 @@ fun ActivityScreen(
     val filteredTransactions = remember(state.transactions, accountsById, searchQuery, selectedTypeFilter, sortOption, lang, state.prefs, state.loans) {
         val base = state.transactions.filter { tx ->
             val matchesType = selectedTypeFilter == null || tx.type == selectedTypeFilter
-            val walletDisplay = AccountNameResolver.resolveTransactionWalletDisplay(tx, accountsById, lang)
+            val walletDisplay = AccountNameResolver.resolveTransactionWalletDisplay(
+                tx = tx,
+                accountsById = accountsById,
+                language = lang,
+                profileUserName = state.prefs.userName
+            )
             val matchesQuery = if (searchQuery.isBlank()) {
                 true
             } else {
@@ -492,7 +497,12 @@ fun ActivityScreen(
 
                     items(group.items, key = { it.id }) { tx ->
                         val accName = accountsById[tx.accountId]?.let {
-                            AccountNameResolver.resolveAccountName(it, lang)
+                            AccountNameResolver.resolveWalletDisplayLabel(
+                                account = it,
+                                allAccounts = state.accounts,
+                                language = lang,
+                                profileUserName = state.prefs.userName
+                            )
                         }.orEmpty()
                         val invReturnRef = InvestmentReturnCodec.parseRef(tx.note)
                         val displayNote = when {

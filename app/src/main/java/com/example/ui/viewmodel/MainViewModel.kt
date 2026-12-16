@@ -2520,26 +2520,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             if (aiResult != null && aiResult.amountBdt > 0.0) {
+                val aiMissingReceiver = aiResult.destinationAccountHint.isBlank() &&
+                    aiResult.recipientNameOrNumber.isBlank()
+                val aiMissingDate = !com.example.data.ai.ReceiptVoucherMatcher.hasExplicitPrintedDate(aiResult.dateLabel) ||
+                    (aiResult.timestampMillis == null &&
+                        com.example.data.ai.ReceiptVoucherMatcher.parseReceiptTimestamp(aiResult.dateLabel) == null)
+                val localSupplement = if (aiMissingReceiver || aiMissingDate) {
+                    try {
+                        LocalReceiptTextParser.scanBitmapLocally(
+                            bitmap = bitmap,
+                            defaultCurrencyCode = defaultCurrency,
+                            managedCategories = mergedCategories,
+                            language = lang
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Optional local OCR supplement failed", e)
+                        null
+                    }
+                } else {
+                    null
+                }
+                val mergedAiResult = com.example.data.ai.ReceiptVoucherMatcher.mergeReceiptScanResults(
+                    aiResult = aiResult,
+                    localResult = localSupplement
+                )
+
                 val combinedContext = listOf(
-                    aiResult.managedCategoryLabel,
-                    aiResult.suggestedSubcategory,
-                    aiResult.merchantName,
-                    aiResult.destinationAccountHint,
-                    aiResult.recipientNameOrNumber,
-                    aiResult.narrationPurpose,
-                    aiResult.purchasedItemsSummary,
-                    aiResult.itemsSummary,
-                    aiResult.detectedDirectionKeyword,
-                    aiResult.paymentChannelLabel,
-                    aiResult.providerHint,
-                    aiResult.transferFlow.label(lang)
+                    mergedAiResult.managedCategoryLabel,
+                    mergedAiResult.suggestedSubcategory,
+                    mergedAiResult.merchantName,
+                    mergedAiResult.destinationAccountHint,
+                    mergedAiResult.recipientNameOrNumber,
+                    mergedAiResult.narrationPurpose,
+                    mergedAiResult.purchasedItemsSummary,
+                    mergedAiResult.itemsSummary,
+                    mergedAiResult.detectedDirectionKeyword,
+                    mergedAiResult.paymentChannelLabel,
+                    mergedAiResult.providerHint,
+                    mergedAiResult.transferFlow.label(lang)
                 ).filter { it.isNotBlank() }.joinToString(" ")
 
                 // Match AI's direct category label suggestion first (respects custom & built-in names)
-                val directLabelMatch = aiResult.managedCategoryLabel.takeIf { it.isNotBlank() }?.let { suggested ->
+                val directLabelMatch = mergedAiResult.managedCategoryLabel.takeIf { it.isNotBlank() }?.let { suggested ->
                     val normSug = suggested.trim().lowercase()
                     mergedCategories.firstOrNull { cat ->
-                        cat.isActive && cat.type == aiResult.transactionType && (
+                        cat.isActive && cat.type == mergedAiResult.transactionType && (
                             cat.label(lang).trim().lowercase() == normSug ||
                                 cat.en.trim().lowercase() == normSug ||
                                 cat.bn.trim().lowercase() == normSug
@@ -2549,7 +2576,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 val unified = com.example.data.ai.UnifiedCategoryDetector.detectCategory(
                     text = combinedContext,
-                    type = aiResult.transactionType,
+                    type = mergedAiResult.transactionType,
                     managedCategories = mergedCategories,
                     language = lang
                 )
@@ -2559,20 +2586,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     unified.managedCategory.id != "exp_other" && unified.managedCategory.id != "inc_other" ->
                         unified.managedCategory
                     else -> com.example.data.model.BuiltInCategoriesCatalog.resolveForLegacy(
-                        type = aiResult.transactionType,
-                        legacyCategory = aiResult.category,
+                        type = mergedAiResult.transactionType,
+                        legacyCategory = mergedAiResult.category,
                         mergedItems = mergedCategories
                     ) ?: unified.managedCategory
                 }
                 val resolvedSubcategory = com.example.data.ai.ReceiptVoucherMatcher.matchSubcategory(
                     category = resolvedManaged,
-                    suggestedSubcategory = aiResult.suggestedSubcategory,
+                    suggestedSubcategory = mergedAiResult.suggestedSubcategory,
                     contextText = combinedContext,
-                    transferFlow = aiResult.transferFlow,
+                    transferFlow = mergedAiResult.transferFlow,
                     language = lang
                 )
-                val enriched = aiResult.copy(
-                    category = resolvedManaged.legacyCategory ?: aiResult.category,
+                val enriched = mergedAiResult.copy(
+                    category = resolvedManaged.legacyCategory ?: mergedAiResult.category,
                     managedCategoryId = resolvedManaged.id,
                     managedCategoryLabel = resolvedManaged.label(lang),
                     suggestedSubcategory = resolvedSubcategory

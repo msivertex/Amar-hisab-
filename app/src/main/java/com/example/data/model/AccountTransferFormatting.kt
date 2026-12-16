@@ -571,50 +571,140 @@ object AccountNameResolver {
         )
     }
 
+    private val holderNamePrefixes = setOf(
+        "md", "md.", "mohammad", "mohammed", "muhammad", "muhammed", "mohd", "mohd.",
+        "mr", "mr.", "mrs", "mrs.", "ms", "ms.", "dr", "dr.", "engr", "engr.",
+        "মোঃ", "মো:", "মো.", "মোহাম্মদ", "মুহাম্মদ", "জনাব"
+    )
+
+    private fun normalizePersonTokens(raw: String): List<String> {
+        return raw.trim()
+            .lowercase(Locale.ROOT)
+            .replace(Regex("""[.,:;]+"""), " ")
+            .split(Regex("""\s+"""))
+            .filter { it.isNotBlank() && it !in holderNamePrefixes }
+    }
+
+    internal fun isHolderOrProfileName(
+        rawName: String,
+        profileUserName: String = "",
+        allAccounts: List<AccountEntity> = emptyList(),
+        currentAccountId: Long = -1L
+    ): Boolean {
+        val trimmed = rawName.trim()
+        if (trimmed.isBlank()) return false
+        val nameTokens = normalizePersonTokens(trimmed)
+        if (nameTokens.isEmpty()) return false
+
+        if (profileUserName.isNotBlank()) {
+            val profileTokens = normalizePersonTokens(profileUserName)
+            if (profileTokens.isNotEmpty() && (
+                    nameTokens == profileTokens ||
+                        (nameTokens.size >= 2 && profileTokens.size >= 2 &&
+                            (profileTokens.containsAll(nameTokens) || nameTokens.containsAll(profileTokens)))
+                    )
+            ) {
+                return true
+            }
+        }
+
+        return allAccounts.any { peer ->
+            peer.id != currentAccountId &&
+                peer.type != AccountType.CASH &&
+                peer.name.isNotBlank() &&
+                normalizePersonTokens(peer.name).let { peerTokens ->
+                    peerTokens.isNotEmpty() && (
+                        peerTokens == nameTokens ||
+                            (nameTokens.size >= 2 && peerTokens.size >= 2 &&
+                                (peerTokens.containsAll(nameTokens) || nameTokens.containsAll(peerTokens)))
+                        )
+                }
+        }
+    }
+
+    /**
+     * Unified payment account / card / MFS / cash wallet display label used consistently across
+     * Activity List, Transaction Details, Transfers, PDF/CSV Reports, Vouchers, Search, and
+     * Wallet Selectors — always showing the specific account/card/wallet identity instead of the
+     * account holder's or user profile's name.
+     */
+    fun resolveWalletDisplayLabel(
+        account: AccountEntity,
+        allAccounts: List<AccountEntity> = emptyList(),
+        language: AppLanguage = AppLanguage.EN,
+        profileUserName: String = ""
+    ): String = formatWalletSelectorChipLabel(
+        account = account,
+        allAccounts = allAccounts,
+        language = language,
+        profileUserName = profileUserName
+    )
+
     fun formatTransferEndpoint(
         account: AccountEntity,
         allAccounts: List<AccountEntity>,
         language: AppLanguage = AppLanguage.EN,
-        forceDisambiguate: Boolean = false
+        forceDisambiguate: Boolean = false,
+        profileUserName: String = ""
     ): String {
-        val baseName = resolveAccountName(account, language)
+        val baseLabel = resolveWalletDisplayLabel(
+            account = account,
+            allAccounts = allAccounts,
+            language = language,
+            profileUserName = profileUserName
+        )
+        if (!forceDisambiguate) {
+            return baseLabel
+        }
+        val digits = account.accountNumberLast4.filter { it.isDigit() }.takeLast(4)
+        if (digits.length == 4 && !baseLabel.contains(digits)) {
+            return "$baseLabel •$digits"
+        }
+        val curLabel = currencyShortLabel(account.currencyCode)
+        if (!baseLabel.contains(curLabel, ignoreCase = true)) {
+            return "$baseLabel ($curLabel)"
+        }
+        return baseLabel
+    }
+
+    private fun formatFallbackNonBankLabel(
+        account: AccountEntity,
+        allAccounts: List<AccountEntity>,
+        language: AppLanguage,
+        profileUserName: String
+    ): String {
+        val rawName = account.name.trim()
+        val isHolder = isHolderOrProfileName(
+            rawName = rawName,
+            profileUserName = profileUserName,
+            allAccounts = allAccounts,
+            currentAccountId = account.id
+        )
+        val baseName = if (rawName.isBlank() || isPlaceholder(rawName) || isHolder) {
+            defaultAccountName(
+                type = account.type,
+                bankOrProvider = account.bankOrProvider,
+                accountSubtype = account.accountSubtype,
+                cardNetwork = account.cardNetwork,
+                currencyCode = account.currencyCode,
+                language = language
+            )
+        } else {
+            resolveAccountName(account, language)
+        }
         val hasSameNamePeer = allAccounts.any { peer ->
             peer.id != account.id &&
                 resolveAccountName(peer, language).equals(baseName, ignoreCase = true)
         }
-        if (!hasSameNamePeer && !forceDisambiguate) {
+        if (!hasSameNamePeer) {
             return baseName
         }
         val curLabel = currencyShortLabel(account.currencyCode)
         val provider = resolveBankOrProvider(account, language)
             .takeUnless { isPlaceholder(it) || baseName.contains(it, ignoreCase = true) }
             .orEmpty()
-        val subtype = resolveAccountSubtype(account, language)
-        val typeHint = when {
-            provider.isNotBlank() -> provider
-            account.type == AccountType.CASH -> when (language) {
-                AppLanguage.BN -> "নগদ"
-                AppLanguage.HI -> "नकद"
-                AppLanguage.AR -> "نقدي"
-                else -> "Cash"
-            }
-            account.type == AccountType.INVESTMENT -> when (language) {
-                AppLanguage.BN -> "ইনভেস্টমেন্ট"
-                AppLanguage.HI -> "निवेश"
-                AppLanguage.AR -> "استثمار"
-                else -> "Investment"
-            }
-            account.type == AccountType.BUSINESS -> when (language) {
-                AppLanguage.BN -> "বিজনেস"
-                AppLanguage.HI -> "व्यापार"
-                AppLanguage.AR -> "أعمال"
-                else -> "Business"
-            }
-            subtype.isNotBlank() && !baseName.contains(subtype, ignoreCase = true) -> subtype
-            else -> ""
-        }
         val tagParts = buildList {
-            if (typeHint.isNotBlank()) add(typeHint)
+            if (provider.isNotBlank()) add(provider)
             if (!baseName.contains(curLabel, ignoreCase = true)) add(curLabel)
         }
         return if (tagParts.isNotEmpty()) {
@@ -717,19 +807,20 @@ object AccountNameResolver {
     fun formatWalletSelectorChipLabel(
         account: AccountEntity,
         allAccounts: List<AccountEntity>,
-        language: AppLanguage = AppLanguage.EN
+        language: AppLanguage = AppLanguage.EN,
+        profileUserName: String = ""
     ): String {
-        if (account.type == AccountType.MFS) {
-            return formatMfsSelectorChipLabel(account, allAccounts, language)
+        if (account.type.isWallet) {
+            return formatMfsSelectorChipLabel(account, allAccounts, language, profileUserName)
         }
         if (account.type == AccountType.CASH) {
-            return formatCashSelectorChipLabel(account, allAccounts, language)
+            return formatCashSelectorChipLabel(account, allAccounts, language, profileUserName)
         }
         if (!account.type.isBankOrCard) {
-            return formatTransferEndpoint(account, allAccounts, language)
+            return formatFallbackNonBankLabel(account, allAccounts, language, profileUserName)
         }
         val compactBase = buildCompactBankCardChipLabel(account)
-            ?: return formatTransferEndpoint(account, allAccounts, language)
+            ?: return formatFallbackNonBankLabel(account, allAccounts, language, profileUserName)
 
         val collidingPeers = allAccounts.filter { peer ->
             peer.id != account.id &&
@@ -758,14 +849,28 @@ object AccountNameResolver {
     private fun formatMfsSelectorChipLabel(
         account: AccountEntity,
         allAccounts: List<AccountEntity>,
-        language: AppLanguage
+        language: AppLanguage,
+        profileUserName: String = ""
     ): String {
-        val providerLabel = resolveMfsProviderChipLabel(account, language)
-            .ifBlank { resolveAccountName(account, language) }
+        val providerLabel = resolveMfsProviderChipLabel(account, language).ifBlank {
+            val rawName = account.name.trim()
+            if (rawName.isBlank() || isPlaceholder(rawName) || isHolderOrProfileName(rawName, profileUserName, allAccounts, account.id)) {
+                defaultAccountName(
+                    type = account.type,
+                    bankOrProvider = account.bankOrProvider,
+                    accountSubtype = account.accountSubtype,
+                    cardNetwork = account.cardNetwork,
+                    currencyCode = account.currencyCode,
+                    language = language
+                )
+            } else {
+                resolveAccountName(account, language)
+            }
+        }
 
         val collidingPeers = allAccounts.filter { peer ->
             peer.id != account.id &&
-                peer.type == AccountType.MFS &&
+                peer.type.isWallet &&
                 resolveMfsProviderChipLabel(peer, language)
                     .ifBlank { resolveAccountName(peer, language) }
                     .equals(providerLabel, ignoreCase = true)
@@ -783,6 +888,10 @@ object AccountNameResolver {
         ) {
             return "$providerLabel $mySubtype"
         }
+        val digits = account.accountNumberLast4.filter { it.isDigit() }.takeLast(4)
+        if (digits.length == 4 && collidingPeers.none { it.accountNumberLast4.filter { ch -> ch.isDigit() }.takeLast(4) == digits }) {
+            return "$providerLabel •$digits"
+        }
         return providerLabel
     }
 
@@ -795,7 +904,7 @@ object AccountNameResolver {
             .orEmpty()
         if (rawProvider.isNotBlank()) {
             matchCatalogMfsLabel(rawProvider, language)?.let { return it }
-            val resolved = resolveProviderText(AccountType.MFS, rawProvider, language)
+            val resolved = resolveProviderText(account.type, rawProvider, language)
                 .substringBefore("(")
                 .trim()
             if (resolved.isNotBlank()) return resolved
@@ -848,7 +957,8 @@ object AccountNameResolver {
     private fun formatCashSelectorChipLabel(
         account: AccountEntity,
         allAccounts: List<AccountEntity>,
-        language: AppLanguage
+        language: AppLanguage,
+        profileUserName: String = ""
     ): String {
         val rawName = account.name.trim()
         val resolvedName = resolveAccountName(account, language)
@@ -858,7 +968,8 @@ object AccountNameResolver {
         }
         val isDefaultOrGenericCashName = rawName.isBlank() ||
             isPlaceholder(rawName) ||
-            isGenericCashWalletName(rawName, account.currencyCode)
+            isGenericCashWalletName(rawName, account.currencyCode) ||
+            isHolderOrProfileName(rawName, profileUserName, allAccounts, account.id)
 
         if (isDefaultOrGenericCashName || hasSameNamePeer) {
             return cashCurrencyLabel(account.currencyCode, language)
@@ -1048,21 +1159,25 @@ object AccountNameResolver {
         fromAccount: AccountEntity,
         toAccount: AccountEntity,
         allAccounts: List<AccountEntity> = listOf(fromAccount, toAccount),
-        language: AppLanguage = AppLanguage.EN
+        language: AppLanguage = AppLanguage.EN,
+        profileUserName: String = ""
     ): String {
-        val sameBaseName = resolveAccountName(fromAccount, language)
-            .equals(resolveAccountName(toAccount, language), ignoreCase = true)
+        val fromBase = resolveWalletDisplayLabel(fromAccount, allAccounts, language, profileUserName)
+        val toBase = resolveWalletDisplayLabel(toAccount, allAccounts, language, profileUserName)
+        val sameBaseName = fromBase.equals(toBase, ignoreCase = true)
         val fromLabel = formatTransferEndpoint(
             account = fromAccount,
             allAccounts = allAccounts,
             language = language,
-            forceDisambiguate = sameBaseName
+            forceDisambiguate = sameBaseName,
+            profileUserName = profileUserName
         )
         val toLabel = formatTransferEndpoint(
             account = toAccount,
             allAccounts = allAccounts,
             language = language,
-            forceDisambiguate = sameBaseName
+            forceDisambiguate = sameBaseName,
+            profileUserName = profileUserName
         )
         return "$fromLabel → $toLabel"
     }
@@ -1070,14 +1185,15 @@ object AccountNameResolver {
     fun resolveTransferEndpoints(
         tx: TransactionEntity,
         accountsById: Map<Long, AccountEntity>,
-        language: AppLanguage = AppLanguage.EN
+        language: AppLanguage = AppLanguage.EN,
+        profileUserName: String = ""
     ): Pair<String, String> {
         val allAccounts = accountsById.values.toList()
         val fromAcc = accountsById[tx.accountId]
         val toAcc = tx.toAccountId?.let { accountsById[it] }
         val sameBaseName = fromAcc != null && toAcc != null &&
-            resolveAccountName(fromAcc, language)
-                .equals(resolveAccountName(toAcc, language), ignoreCase = true)
+            resolveWalletDisplayLabel(fromAcc, allAccounts, language, profileUserName)
+                .equals(resolveWalletDisplayLabel(toAcc, allAccounts, language, profileUserName), ignoreCase = true)
 
         val titleParts = tx.title
             .split("→", "->")
@@ -1085,17 +1201,28 @@ object AccountNameResolver {
             .filter { it.isNotBlank() && !isPlaceholder(it) }
 
         val parsedTransfer = TransferNoteCodec.parse(tx, toAcc)
-        val fromFallback = titleParts.getOrNull(0)
-            ?: defaultWalletFallback(tx.currencyCode, language)
-        val toFallback = titleParts.getOrNull(1)
-            ?: defaultWalletFallback(parsedTransfer?.destCurrencyCode ?: tx.currencyCode, language)
+        val fromFallback = sanitizeLegacyEndpointFallback(
+            rawFallback = titleParts.getOrNull(0),
+            currencyCode = tx.currencyCode,
+            language = language,
+            profileUserName = profileUserName,
+            allAccounts = allAccounts
+        )
+        val toFallback = sanitizeLegacyEndpointFallback(
+            rawFallback = titleParts.getOrNull(1),
+            currencyCode = parsedTransfer?.destCurrencyCode ?: tx.currencyCode,
+            language = language,
+            profileUserName = profileUserName,
+            allAccounts = allAccounts
+        )
 
         val fromLabel = if (fromAcc != null) {
             formatTransferEndpoint(
                 account = fromAcc,
                 allAccounts = allAccounts,
                 language = language,
-                forceDisambiguate = sameBaseName
+                forceDisambiguate = sameBaseName,
+                profileUserName = profileUserName
             )
         } else {
             fromFallback
@@ -1106,7 +1233,8 @@ object AccountNameResolver {
                 account = toAcc,
                 allAccounts = allAccounts,
                 language = language,
-                forceDisambiguate = sameBaseName
+                forceDisambiguate = sameBaseName,
+                profileUserName = profileUserName
             )
         } else {
             toFallback
@@ -1115,20 +1243,76 @@ object AccountNameResolver {
         return fromLabel to toLabel
     }
 
+    private fun sanitizeLegacyEndpointFallback(
+        rawFallback: String?,
+        currencyCode: String,
+        language: AppLanguage,
+        profileUserName: String,
+        allAccounts: List<AccountEntity>
+    ): String {
+        val cleaned = rawFallback?.trim().orEmpty()
+        if (cleaned.isBlank() || isPlaceholder(cleaned)) {
+            return defaultWalletFallback(currencyCode, language)
+        }
+        // Clean legacy "Holder Name (KFH • KWD)" fallback if the original account was deleted
+        val parenMatch = Regex("""^(.+?)\s*\(([^)]+)\)$""").matchEntire(cleaned)
+        if (parenMatch != null) {
+            val outer = parenMatch.groupValues[1].trim()
+            val inner = parenMatch.groupValues[2].trim()
+            if (isHolderOrProfileName(outer, profileUserName, allAccounts)) {
+                val primaryHint = inner.split("•", "|", "-").firstOrNull()?.trim().orEmpty()
+                if (primaryHint.isNotBlank()) {
+                    matchCatalogMfsLabel(primaryHint, language)?.let { return it }
+                    matchCatalogBankShortCode(primaryHint)?.let { return it }
+                    return primaryHint
+                }
+            }
+        }
+        if (isHolderOrProfileName(cleaned, profileUserName, allAccounts)) {
+            return defaultWalletFallback(currencyCode, language)
+        }
+        return cleaned
+    }
+
     fun resolveTransactionWalletDisplay(
         tx: TransactionEntity,
         accountsById: Map<Long, AccountEntity>,
-        language: AppLanguage = AppLanguage.EN
+        language: AppLanguage = AppLanguage.EN,
+        profileUserName: String = ""
     ): String {
         if (tx.type == TransactionType.TRANSFER) {
-            val (fromLabel, toLabel) = resolveTransferEndpoints(tx, accountsById, language)
+            val (fromLabel, toLabel) = resolveTransferEndpoints(tx, accountsById, language, profileUserName)
             return "$fromLabel → $toLabel"
         }
         val account = accountsById[tx.accountId]
         if (account != null) {
-            return resolveAccountName(account, language)
+            return resolveWalletDisplayLabel(
+                account = account,
+                allAccounts = accountsById.values.toList(),
+                language = language,
+                profileUserName = profileUserName
+            )
         }
         return defaultWalletFallback(tx.currencyCode, language)
+    }
+
+    /**
+     * Single-source primary wallet label for PDF "ওয়ালেট" column and single-wallet labels:
+     * - Transfer: ONLY the source/host account from which funds go out (never a paired "A → B" string).
+     * - Expense: The account/card/wallet from which the expense is paid.
+     * - Income: The account/wallet into which the income is received.
+     */
+    fun resolvePrimaryWalletLabel(
+        tx: TransactionEntity,
+        accountsById: Map<Long, AccountEntity>,
+        language: AppLanguage = AppLanguage.EN,
+        profileUserName: String = ""
+    ): String {
+        if (tx.type == TransactionType.TRANSFER) {
+            val (fromLabel, _) = resolveTransferEndpoints(tx, accountsById, language, profileUserName)
+            return fromLabel
+        }
+        return resolveTransactionWalletDisplay(tx, accountsById, language, profileUserName)
     }
 
     fun defaultWalletFallback(currencyCode: String, language: AppLanguage): String {
@@ -1460,7 +1644,7 @@ object AccountBalanceGuard {
         val remainingAfter = clampNonNegative(account.creditLimit - projectedDue)
         val pct = ((projectedDue / account.creditLimit) * 100.0).toInt().coerceIn(0, 100)
         val pctLabel = BdtFormatter.formatPercent(pct, language)
-        val accountLabel = AccountNameResolver.resolveAccountName(account, language)
+        val accountLabel = AccountNameResolver.resolveWalletDisplayLabel(account, emptyList(), language)
         val remFormatted = BdtFormatter.formatBalance(remainingAfter, account.currencyCode, language)
         val limitFormatted = BdtFormatter.formatBalance(account.creditLimit, account.currencyCode, language)
 
@@ -1498,7 +1682,7 @@ object AccountBalanceGuard {
         requestedAmount: Double,
         language: AppLanguage
     ): String {
-        val accountLabel = AccountNameResolver.resolveAccountName(account, language)
+        val accountLabel = AccountNameResolver.resolveWalletDisplayLabel(account, emptyList(), language)
         val reqFormatted = BdtFormatter.formatBalance(requestedAmount, account.currencyCode, language)
         if (account.type == AccountType.CREDIT_CARD && account.creditLimit > EPSILON) {
             val availCreditFormatted = BdtFormatter.formatBalance(availableCredit(account), account.currencyCode, language)

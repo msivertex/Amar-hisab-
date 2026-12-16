@@ -100,7 +100,7 @@ class MultiCurrencyTransferReportRobolectricTest {
             allAccounts = listOf(kfhUser, bkashUser),
             language = AppLanguage.EN
         )
-        assertEquals("Shariful Islam (KFH • KWD) → Shariful Islam (bKash • BDT)", routeTitle)
+        assertEquals("KFH Debit → bKash", routeTitle)
     }
 
     @Test
@@ -165,8 +165,9 @@ class MultiCurrencyTransferReportRobolectricTest {
             val transferTx = db.transactionDao().getAllTransactionsOnce().first()
             assertEquals("KWD", transferTx.currencyCode)
             assertEquals(10.0, transferTx.amount, 0.001)
-            assertTrue(transferTx.title.contains("Shariful Islam (KFH • KWD)"))
-            assertTrue(transferTx.title.contains("Shariful Islam (bKash • BDT)"))
+            assertTrue(transferTx.title.contains("KFH Debit"))
+            assertTrue(transferTx.title.contains("bKash"))
+            assertFalse(transferTx.title.contains("Shariful Islam"))
 
             val parsed = TransferNoteCodec.parse(transferTx, afterTo)
             assertNotNull(parsed)
@@ -285,9 +286,9 @@ class MultiCurrencyTransferReportRobolectricTest {
         assertTrue(csv.contains("Currency_Summary,KWD,0.00,2.50,0.00,10.00"))
         assertTrue(csv.contains("Currency_Summary,BDT,0.00,500.00,0.00,0.00"))
         assertTrue(csv.contains("Date,Title,Type,Category,Subcategory,Wallet,To_Wallet,Currency,Amount,Conversion_Details,Note"))
-        assertTrue(csv.contains("\"Shariful Islam (KFH • KWD)\",\"Shariful Islam (bKash • BDT)\",KWD,10.00"))
+        assertTrue(csv.contains("\"KFH Debit\",\"bKash\",KWD,10.00"))
         assertTrue(csv.contains("-> BDT 3957.65 @ 1 KWD = BDT 395.77"))
-        assertTrue(csv.contains("\"Cash (BDT)\""))
+        assertTrue(csv.contains("\"Cash Taka\""))
         assertTrue(csv.contains("\"KWD Wallet\""))
         assertFalse(csv.contains("\"—\""))
         assertFalse(csv.contains("\"-\""))
@@ -368,10 +369,14 @@ class MultiCurrencyTransferReportRobolectricTest {
         assertTrue(
             composeRule.onAllNodesWithText("KWD 10.000", substring = true).fetchSemanticsNodes().isNotEmpty()
         )
-        // Full From -> To route visible without truncation
+        // Full From -> To route visible with compact wallet labels instead of holder name
         assertTrue(
-            composeRule.onAllNodesWithText("Shariful Islam (KFH • KWD) → Shariful Islam (bKash • BDT)", substring = true)
+            composeRule.onAllNodesWithText("KFH Debit → bKash", substring = true)
                 .fetchSemanticsNodes().isNotEmpty()
+        )
+        assertTrue(
+            composeRule.onAllNodesWithText("Shariful Islam", substring = true)
+                .fetchSemanticsNodes().isEmpty()
         )
 
         // Tap transaction card to open Transfer Voucher Detail Sheet

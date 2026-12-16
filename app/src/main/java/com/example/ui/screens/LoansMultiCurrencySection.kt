@@ -1199,10 +1199,15 @@ fun LoanSettlementDialog(
                     }
                     sortedWallets.forEach { acc ->
                         val accCur = AppCurrency.fromCode(acc.currencyCode)
+                        val walletLabel = com.example.data.model.AccountNameResolver.resolveWalletDisplayLabel(
+                            account = acc,
+                            allAccounts = accounts,
+                            language = language
+                        )
                         FilterChip(
                             selected = chosenWalletId == acc.id,
                             onClick = { chosenWalletId = acc.id },
-                            label = { Text("${acc.name} • ${accCur.cleanBadgeLabel()}") },
+                            label = { Text("$walletLabel • ${accCur.cleanBadgeLabel()}") },
                             modifier = Modifier.testTag("loan_settle_wallet_${acc.id}")
                         )
                     }

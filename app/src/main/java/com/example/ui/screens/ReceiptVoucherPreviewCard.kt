@@ -550,7 +550,12 @@ fun ReceiptVoucherPreviewCard(
                             .takeIf { it.isNotBlank() }
                             ?.let { " •••• $it" }
                             .orEmpty()
-                        "${selectedAccount.name}$suffix"
+                        val displayWallet = com.example.data.model.AccountNameResolver.resolveWalletDisplayLabel(
+                            account = selectedAccount,
+                            allAccounts = emptyList(),
+                            language = language
+                        )
+                        "$displayWallet$suffix"
                     }
                 }
                 Text(

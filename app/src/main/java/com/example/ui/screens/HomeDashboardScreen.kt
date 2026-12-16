@@ -838,7 +838,14 @@ fun HomeDashboardScreen(
                                     val acc = accountsById[tx.accountId]
                                     TransactionRowItem(
                                         tx = tx,
-                                        accountName = acc?.let { AccountNameResolver.resolveAccountName(it, lang) }.orEmpty(),
+                                        accountName = acc?.let {
+                                            AccountNameResolver.resolveWalletDisplayLabel(
+                                                account = it,
+                                                allAccounts = state.accounts,
+                                                language = lang,
+                                                profileUserName = state.prefs.userName
+                                            )
+                                        }.orEmpty(),
                                         language = lang,
                                         accountsById = accountsById,
                                         marketSnapshot = marketSyncState.snapshot,
@@ -3228,9 +3235,14 @@ fun TransactionRowItem(
         )
     }
     val cacheRevision = com.example.localization.CustomLabelLocalizationEngine.cacheRevision
-    val displayTitle = remember(tx, accountsById, language, resolvedRowCategory, cacheRevision) {
+    val displayTitle = remember(tx, accountsById, language, resolvedRowCategory, cacheRevision, prefs.userName) {
         if (isTransfer) {
-            val (fromLabel, toLabel) = AccountNameResolver.resolveTransferEndpoints(tx, accountsById, language)
+            val (fromLabel, toLabel) = AccountNameResolver.resolveTransferEndpoints(
+                tx = tx,
+                accountsById = accountsById,
+                language = language,
+                profileUserName = prefs.userName
+            )
             "$fromLabel → $toLabel"
         } else {
             val rawTitle = tx.title.trim()
@@ -3241,12 +3253,22 @@ fun TransactionRowItem(
             }
         }
     }
-    val resolvedWalletLabel = remember(tx, accountName, accountsById, language, cacheRevision) {
+    val resolvedWalletLabel = remember(tx, accountName, accountsById, language, cacheRevision, prefs.userName) {
         when {
             isTransfer -> ""
             accountsById.containsKey(tx.accountId) ->
-                AccountNameResolver.resolveAccountName(accountsById.getValue(tx.accountId), language)
-            accountName.isNotBlank() ->
+                AccountNameResolver.resolveWalletDisplayLabel(
+                    account = accountsById.getValue(tx.accountId),
+                    allAccounts = accountsById.values.toList(),
+                    language = language,
+                    profileUserName = prefs.userName
+                )
+            accountName.isNotBlank() &&
+                !AccountNameResolver.isHolderOrProfileName(
+                    rawName = accountName,
+                    profileUserName = prefs.userName,
+                    allAccounts = accountsById.values.toList()
+                ) ->
                 com.example.localization.CustomLabelLocalizationEngine.resolveRawText(accountName.trim(), language)
             else -> AccountNameResolver.defaultWalletFallback(tx.currencyCode, language)
         }

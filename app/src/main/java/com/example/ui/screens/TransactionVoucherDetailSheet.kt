@@ -111,14 +111,26 @@ fun TransactionVoucherDetailSheet(
     }
 
     val isTransfer = tx.type == TransactionType.TRANSFER
-    val transferEndpoints = remember(tx, accountsById, language) {
-        if (isTransfer) AccountNameResolver.resolveTransferEndpoints(tx, accountsById, language) else null
+    val transferEndpoints = remember(tx, accountsById, language, prefs.userName) {
+        if (isTransfer) {
+            AccountNameResolver.resolveTransferEndpoints(
+                tx = tx,
+                accountsById = accountsById,
+                language = language,
+                profileUserName = prefs.userName
+            )
+        } else null
     }
     val parsedTransfer = remember(tx, accountsById, marketSnapshot) {
         if (isTransfer) TransferNoteCodec.parse(tx, tx.toAccountId?.let { accountsById[it] }, marketSnapshot) else null
     }
-    val resolvedWallet = remember(tx, accountsById, language) {
-        AccountNameResolver.resolveTransactionWalletDisplay(tx, accountsById, language)
+    val resolvedWallet = remember(tx, accountsById, language, prefs.userName) {
+        AccountNameResolver.resolveTransactionWalletDisplay(
+            tx = tx,
+            accountsById = accountsById,
+            language = language,
+            profileUserName = prefs.userName
+        )
     }
     val resolvedCategory = remember(tx, prefs, language, loans) {
         LoanCategoryCodec.resolveDisplayCategory(
@@ -478,7 +490,12 @@ fun TransactionVoucherDetailSheet(
                             HorizontalDivider(thickness = 0.6.dp, color = crystal.glassBorder)
                             val linkedVentureAcc = accountsById[invReturnRef.accountId]
                             val localizedVentureName = if (linkedVentureAcc != null) {
-                                AccountNameResolver.resolveAccountName(linkedVentureAcc, language)
+                                AccountNameResolver.resolveWalletDisplayLabel(
+                                    account = linkedVentureAcc,
+                                    allAccounts = accountsById.values.toList(),
+                                    language = language,
+                                    profileUserName = prefs.userName
+                                )
                             } else {
                                 com.example.localization.CustomLabelLocalizationEngine
                                     .resolveRawText(invReturnRef.ventureName, language)

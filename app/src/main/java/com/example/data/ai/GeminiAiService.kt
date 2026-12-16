@@ -104,7 +104,8 @@ class GeminiAiService {
                 "merchantName" to Schema.string("Store, restaurant, bank, MFS, beneficiary, recipient, or buyer/customer name."),
                 "amount" to Schema.double("Final payable/transferred principal total amount in the source currency."),
                 "feeAmount" to Schema.double("Separate fee, charge, commission, or VAT/service fee if listed separately; otherwise 0."),
-                "currencyCode" to Schema.string("ISO-4217 currency code such as BDT, KWD, SAR, AED, QAR, MYR, USD, EUR, GBP, INR."),
+                "currencyCode" to Schema.string("ISO-4217 currency code using strict priority: (1) currency symbol/code printed directly next to the total amount (always trust the printed symbol even if it disagrees with the bank's home country); (2) if no symbol/code is printed near the amount, infer from the source bank/MFS/payment provider when it clearly belongs to one country worldwide (e.g., DBBL/Sonali/Trust Bank/bKash/Nagad -> BDT, KFH/Gulf Bank/NBK -> KWD, Al Rajhi/stc pay -> SAR, ENBD -> AED, Maybank -> MYR, SBI/Paytm -> INR, Barclays/Monzo -> GBP, Chase/Zelle -> USD, etc.); (3) default user currency only when neither (1) nor (2) identifies the currency."),
+                "currencyPrintedNextToAmount" to Schema.boolean("True ONLY when an explicit currency symbol or ISO code (e.g., ৳, Tk, BDT, KD, KWD, SAR, $, €, £, ₹, RM) is visibly printed directly next to the total/transfer amount; false when no currency symbol/code is printed near the amount."),
                 "destinationCurrencyCode" to Schema.string("Payout currency for international remittance (e.g., BDT), or empty string if domestic."),
                 "destinationAmount" to Schema.double("Payout amount in destination currency for cross-border remittance; otherwise 0."),
                 "exchangeRate" to Schema.double("FX conversion rate printed on remittance slip; otherwise 0."),
@@ -114,8 +115,8 @@ class GeminiAiService {
                 "paymentChannelLabel" to Schema.string("Rail or channel label such as BEFTN, NPSB, RTGS, Bangla QR, Cash Out, Cash In, Send Money, SWIFT, POS Card, or empty."),
                 "accountLast4Hint" to Schema.string("Last 4 digits of source card or account number if visible, else empty."),
                 "sourceAccountHint" to Schema.string("Exact full UNMASKED source account, card, wallet, or mobile number as printed on the slip (never mask visible digits), or empty."),
-                "destinationAccountHint" to Schema.string("Exact full UNMASKED recipient/beneficiary account, card, or MFS mobile number/name (e.g., 'bKash 01992639898'), or empty."),
-                "recipientNameOrNumber" to Schema.string("Full unmasked beneficiary, merchant, MFS number, or buyer/payer name."),
+                "destinationAccountHint" to Schema.string("Full UNMASKED receiver/beneficiary details from anywhere on the slip including Receiver's Information/Beneficiary/Recipient/To blocks (receiver name, bank, branch, and account/MFS number), or empty."),
+                "recipientNameOrNumber" to Schema.string("Full unmasked receiver/beneficiary name, bank, branch, account/MFS number, or buyer/payer name from the Receiver/Beneficiary/To block."),
                 "referenceId" to Schema.string("Exact Reference No or TrxID value WITHOUT label prefix, or empty."),
                 "referenceType" to Schema.enumeration(
                     values = listOf("TRX_ID", "REF", "NONE"),
@@ -140,13 +141,14 @@ class GeminiAiService {
                 ),
                 "suggestedCategoryLabel" to Schema.string("Best matching category name from the user's provided category list (including custom categories) or empty."),
                 "suggestedSubcategory" to Schema.string("Best matching subcategory name for this transaction, or empty."),
-                "dateLabel" to Schema.string("Printed date and exact time in 'yyyy-MM-dd HH:mm:ss' or 'yyyy-MM-dd HH:mm' format; 'yyyy-MM-dd' if no time; 'Today' if none."),
-                "narrationPurpose" to Schema.string("Concise narration, purpose, remarks, billing period, or deduction note (e.g. '01 Nov - 30 Nov 2026, 10% Govt Ded')."),
+                "dateLabel" to Schema.string("Exact printed transaction date and time from Date/Time/Transaction lines in 'yyyy-MM-dd HH:mm:ss' or 'yyyy-MM-dd HH:mm' format; 'yyyy-MM-dd' if no time; 'Today' ONLY if no date is printed anywhere on the slip."),
+                "narrationPurpose" to Schema.string("Real narration, purpose, remarks, billing period, or deduction note printed on the slip (e.g. '01 Nov - 30 Nov 2026, 10% Govt Ded'). Leave EMPTY '' if none is printed; NEVER copy footer disclaimers like '*Applicable fee will be deducted', terms, helpline, or electronically generated notices."),
                 "purchasedItemsSummary" to Schema.string("Concise comma-separated items bought or sold on retail/restaurant/sales invoices, else empty."),
-                "itemsSummary" to Schema.string("Clean concise combined summary for the note field.")
+                "itemsSummary" to Schema.string("Clean concise note summary excluding any footer disclaimers, fee notices, terms, or helpline text; empty string if no real narration or items are printed.")
             ),
             optionalProperties = listOf(
                 "feeAmount",
+                "currencyPrintedNextToAmount",
                 "destinationCurrencyCode",
                 "destinationAmount",
                 "exchangeRate",
@@ -416,13 +418,17 @@ class GeminiAiService {
             STEP 2 — ACCURATE CURRENCY & TOTAL CALCULATION:
             - Extract the FINAL PAYABLE / TRANSFERRED PRINCIPAL `amount` in `currencyCode` (NEVER subtotal, discount, tendered cash, change due, or remaining account balance).
             - If a separate charge/fee/commission is printed (e.g. bKash Cash Out charge ৳18.50, remittance fee KD 1.500), put principal in `amount` and fee in `feeAmount` (do NOT double-count fee inside `amount`). If only one grand total is printed with tax/VAT already included, put that grand total in `amount` and `0` in `feeAmount`.
-            - Detect exact ISO currency code (`KWD` for KD/د.ك, `BDT` for ৳/Tk/Taka, `SAR` for SR/ر.س, `AED` for Dhs/د.إ, `QAR`, `MYR` for RM, `USD`, `EUR`, `GBP`, `INR`, etc.).
+            - CURRENCY DETECTION PRIORITY ORDER (STRICT — APPLY IN THIS EXACT ORDER):
+              1. PRINTED SYMBOL/CODE NEXT TO THE TOTAL AMOUNT (HIGHEST PRIORITY): First detect `currencyCode` from the currency symbol or ISO code printed directly next to the total/transfer amount (`BDT` for ৳/Tk/Taka/BDT/টাকা, `KWD` for KD/KWD/د.ك/দিনার, `SAR` for SR/ر.س, `AED` for Dhs/د.إ, `QAR`, `OMR`, `BHD`, `MYR` for RM, `SGD` for S$, `USD` for $, `EUR` for €, `GBP` for £, `INR` for ₹, or any other ISO-4217 code/symbol). Check `৳`/BDT BEFORE KWD. When a currency symbol/code is printed next to the amount, set `currencyPrintedNextToAmount` = true and ALWAYS trust that printed symbol — NEVER let a KWD/KD mention elsewhere on the slip, the bank's home country, the user's saved accounts, or the default currency override a printed currency symbol next to the amount.
+              2. BANK / MFS / PAYMENT PROVIDER NAME (WHEN NO SYMBOL IS PRINTED NEXT TO THE AMOUNT): Only when NO currency symbol or code is printed near the total amount, set `currencyPrintedNextToAmount` = false and infer `currencyCode` from the source bank, MFS, or payment provider identified on the receipt mapped to that country's currency — for ANY supported country/currency worldwide whenever the provider clearly belongs to one country (e.g., Dutch-Bangla/DBBL/NexusPay/Sonali/Trust Bank/BRAC/Islami Bank/bKash/Nagad/Rocket/Upay -> BDT; Kuwait Finance House/KFH/Gulf Bank/NBK/Boubyan/KNET -> KWD; Al Rajhi/SNB/stc pay/mada -> SAR; Emirates NBD/FAB/ADCB -> AED; QNB/Doha Bank -> QAR; Bank Muscat -> OMR; BenefitPay -> BHD; Maybank/CIMB/Touch 'n Go/DuitNow -> MYR; DBS/OCBC/PayNow -> SGD; SBI/HDFC/ICICI/Paytm/PhonePe/UPI -> INR; Barclays/Monzo/Lloyds -> GBP; Chase/Bank of America/Zelle/Venmo -> USD; TD Canada Trust/Interac -> CAD; CommBank/Westpac -> AUD; Deutsche Bank/BNP Paribas/Intesa Sanpaolo -> EUR; and likewise for every other single-country bank/MFS worldwide). Do NOT force a single country's currency for multi-country/global providers (e.g., PayPal, Wise, Revolut, HSBC, Western Union, Apple Pay, Google Pay).
+              3. USER DEFAULT CURRENCY (LAST RESORT): Use `$defaultCurrencyCode` ONLY when neither (1) a printed currency symbol/code next to the amount nor (2) a single-country bank/MFS/payment provider identifies the currency.
 
             STEP 3 — COMPLETE FIELD EXTRACTION & CATEGORY/SUBCATEGORY MATCHING:
-            - Extract `providerHint` (source bank/MFS/exchange name), `paymentChannelLabel` (e.g., BEFTN, NPSB, Bangla QR, Cash Out, Send Money, Bank to bKash, SWIFT, POS), `accountLast4Hint`, `sourceAccountHint`, `destinationAccountHint`, and `recipientNameOrNumber`. Always preserve the FULL UNMASKED source/destination account or MFS mobile number exactly as printed (e.g. `bKash 01992639898` or full A/C number; never hide visible digits with stars).
+            - Scan the ENTIRE slip from top to bottom (including lower sections) for `Receiver's Information`, `Beneficiary`, `Recipient`, `Credit Account`, or `To` blocks. Extract receiver name, receiver bank, branch, and full UNMASKED account/MFS number into `recipientNameOrNumber` and `destinationAccountHint` (e.g. `"Md. Rahim Uddin • Sonali Bank • Motijheel Branch • 0100234567891"`).
+            - Extract `providerHint` (source bank/MFS/exchange name), `paymentChannelLabel` (e.g., BEFTN, NPSB, Bangla QR, Cash Out, Send Money, Bank to bKash, SWIFT, POS), `accountLast4Hint`, and `sourceAccountHint`. Always preserve the FULL UNMASKED source/destination account or MFS mobile number exactly as printed (e.g. `bKash 01992639898` or full A/C number; never hide visible digits with stars).
             - Extract `referenceId` WITHOUT prefix ("OWS100139031117", "BKA9X42Q1M") and set `referenceType` strictly to `REF` (for Reference No / Ref / Approval Code) or `TRX_ID` (for TrxID / Transaction ID) or `NONE`.
-            - Extract exact printed date & time into `dateLabel` (converting 12h or 24h cleanly into `yyyy-MM-dd HH:mm:ss` or `yyyy-MM-dd HH:mm`; preserve exact hour & minute).
-            - Extract `narrationPurpose` (e.g., gift, family support, "01 Nov - 30 Nov 2026, 10% Govt Ded", electricity bill month) and `purchasedItemsSummary` (for retail/dining/sales bills).
+            - Extract exact printed transaction date & time (prioritizing values next to `Date`, `Time`, `Date & Time`, `Transaction Date`, `তারিখ`, `সময়` labels, including formats like `15-Dec-2026 07:35 AM`, `15 Dec 2026 at 07:35 AM`, or Bengali digits) into `dateLabel` in `yyyy-MM-dd HH:mm:ss` or `yyyy-MM-dd HH:mm` format; preserve exact hour & minute. Return `Today` ONLY if no date is printed anywhere on the slip.
+            - Extract `narrationPurpose` ONLY for real printed narration, purpose, remarks, billing period, or explicit deduction note (e.g. "01 Nov - 30 Nov 2026, 10% Govt Ded", "Family Support"), and `purchasedItemsSummary` for retail/dining/sales bills. NEVER put footer boilerplate or disclaimers (such as "*Applicable fee will be deducted", terms & conditions, helpline numbers, "electronically generated", "no signature required", or thank-you messages) into `narrationPurpose` or `itemsSummary`; if no real narration/purpose is printed, leave `narrationPurpose` and `itemsSummary` empty `""`.
             - Pick `suggestedCategoryLabel` and `suggestedSubcategory` from the user's active categories/custom categories whenever there is a semantic match (e.g., "Govt Ded" -> "সরকারি কর্তন।", restaurant -> Food & Dining / Restaurant, remittance -> Family & Remittance / Home Remittance).
             - Output text fields cleanly in ${if (language == AppLanguage.BN) "Bangla where natural while preserving printed English names, Ref/TrxID, and numbers verbatim" else "English while preserving printed names, Ref/TrxID, and numbers verbatim"}.
         """.trimIndent()
@@ -444,15 +450,11 @@ class GeminiAiService {
         parseReceiptJson(rawJson, defaultCurrencyCode)
     }
 
-    private fun parseReceiptJson(rawJson: String, defaultCurrencyCode: String): ReceiptScanResult {
+    internal fun parseReceiptJson(rawJson: String, defaultCurrencyCode: String): ReceiptScanResult {
         val json = JSONObject(extractJsonObject(rawJson))
 
         val amount = optFlexibleDouble(json, "amount")
         val feeAmount = optFlexibleDouble(json, "feeAmount")
-        val currencyCode = ReceiptVoucherMatcher.normalizeCurrencyCode(
-            json.optString("currencyCode"),
-            defaultCurrencyCode
-        )
         val destinationCurrencyRaw = json.optString("destinationCurrencyCode").trim()
         val destinationCurrencyCode = if (destinationCurrencyRaw.isNotBlank()) {
             ReceiptVoucherMatcher.normalizeCurrencyCode(destinationCurrencyRaw, "BDT")
@@ -467,26 +469,64 @@ class GeminiAiService {
         val providerHintRaw = json.optString("providerHint").trim()
         val destinationAccountHintRaw = json.optString("destinationAccountHint").trim()
         val recipientNameOrNumberRaw = json.optString("recipientNameOrNumber").trim()
+        val combinedDestination = ReceiptVoucherMatcher.combineRecipientAndDestination(
+            recipientNameOrNumber = recipientNameOrNumberRaw,
+            destinationAccountHint = destinationAccountHintRaw
+        )
         val merchant = json.optString("merchantName").trim()
             .ifBlank { recipientNameOrNumberRaw }
             .ifBlank { destinationAccountHintRaw }
             .ifBlank { providerHintRaw }
             .ifBlank { "Receipt" }
 
-        val providerHint = json.optString("providerHint").trim()
+        val providerHint = providerHintRaw
         val paymentChannelLabel = json.optString("paymentChannelLabel").trim()
         val accountLast4Hint = json.optString("accountLast4Hint").trim()
         val sourceAccountHint = json.optString("sourceAccountHint").trim()
-        val destinationAccountHint = json.optString("destinationAccountHint").trim()
-        val recipientNameOrNumber = json.optString("recipientNameOrNumber").trim()
-            .ifBlank { destinationAccountHint }
-        val narrationPurpose = json.optString("narrationPurpose").trim()
+
+        // Currency priority:
+        // (1) Currency symbol/code printed next to the total amount (always wins, even if bank country disagrees)
+        // (2) Source bank / MFS / payment provider mapped to its country's currency across all supported countries
+        // (3) User's default currency only when neither (1) nor (2) identifies the currency
+        val rawCurrency = json.optString("currencyCode").trim()
+        val currencyPrintedNextToAmount = if (json.has("currencyPrintedNextToAmount")) {
+            json.optBoolean("currencyPrintedNextToAmount", true)
+        } else {
+            rawCurrency.isNotBlank()
+        }
+        val normalizedExplicitCurrency = ReceiptVoucherMatcher.normalizeCurrencyCodeOrNull(rawCurrency)
+        val providerInferredCurrency = ReceiptVoucherMatcher.inferCurrencyFromProvider(
+            providerHint = providerHint,
+            sourceAccountHint = sourceAccountHint,
+            merchantName = merchant
+        )
+        val isGlobalMultiCountry = ReceiptVoucherMatcher.isKnownGlobalMultiCountryProvider(
+            providerHint,
+            sourceAccountHint,
+            merchant
+        )
+        val currencyCode = when {
+            currencyPrintedNextToAmount && normalizedExplicitCurrency != null -> normalizedExplicitCurrency
+            providerInferredCurrency != null -> providerInferredCurrency
+            !isGlobalMultiCountry && normalizedExplicitCurrency != null -> normalizedExplicitCurrency
+            else -> AppCurrency.fromCode(defaultCurrencyCode).code
+        }
+
+        val destinationAccountHint = combinedDestination
+        val recipientNameOrNumber = recipientNameOrNumberRaw.ifBlank { destinationAccountHint }
+        val narrationPurpose = ReceiptVoucherMatcher.sanitizeReceiptNoteText(
+            json.optString("narrationPurpose").trim()
+        )
         val invoiceOrReceiptNo = json.optString("invoiceOrReceiptNo").trim()
-        val purchasedItemsSummary = json.optString("purchasedItemsSummary").trim()
+        val purchasedItemsSummary = ReceiptVoucherMatcher.sanitizeReceiptNoteText(
+            json.optString("purchasedItemsSummary").trim()
+        )
         val detectedKeyword = json.optString("detectedDirectionKeyword").trim()
         val suggestedCategoryLabel = json.optString("suggestedCategoryLabel").trim()
         val suggestedSubcategory = json.optString("suggestedSubcategory").trim()
-        val itemsSummaryRaw = json.optString("itemsSummary").trim()
+        val itemsSummaryRaw = ReceiptVoucherMatcher.sanitizeReceiptNoteText(
+            json.optString("itemsSummary").trim()
+        )
         val modelTypeRaw = json.optString("transactionType").trim()
         val modelKindRaw = json.optString("documentKind").trim()
         val modelFlowRaw = json.optString("transferFlow").trim()

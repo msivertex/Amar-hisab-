@@ -269,7 +269,12 @@ object MonthlyReportExporter {
         )
 
         val accountNames = state.accounts.associate { acc ->
-            acc.id to AccountNameResolver.resolveAccountName(acc, lang)
+            acc.id to AccountNameResolver.resolveWalletDisplayLabel(
+                account = acc,
+                allAccounts = state.accounts,
+                language = lang,
+                profileUserName = state.prefs.userName
+            )
         }
         val effectiveUser = state.prefs.userName.ifBlank {
             if (lang.isBangla) "গেস্ট ইউজার" else "Guest"
@@ -446,7 +451,12 @@ object MonthlyReportExporter {
             val conversionDetails: String
             val cleanNote: String
             if (tx.type == TransactionType.TRANSFER) {
-                val (fromLabel, toLabel) = AccountNameResolver.resolveTransferEndpoints(tx, accountsById, payload.language)
+                val (fromLabel, toLabel) = AccountNameResolver.resolveTransferEndpoints(
+                    tx = tx,
+                    accountsById = accountsById,
+                    language = payload.language,
+                    profileUserName = payload.userName
+                )
                 walletName = fromLabel
                 toWalletName = toLabel
                 displayTitle = "$fromLabel → $toLabel"
@@ -456,8 +466,22 @@ object MonthlyReportExporter {
                 } else ""
                 cleanNote = TransferNoteCodec.stripEncodedSegment(tx.note)
             } else {
-                walletName = payload.accountNames[tx.accountId]?.takeIf { it.isNotBlank() }
-                    ?: AccountNameResolver.resolveTransactionWalletDisplay(tx, accountsById, payload.language)
+                walletName = if (accountsById.containsKey(tx.accountId)) {
+                    AccountNameResolver.resolveTransactionWalletDisplay(
+                        tx = tx,
+                        accountsById = accountsById,
+                        language = payload.language,
+                        profileUserName = payload.userName
+                    )
+                } else {
+                    payload.accountNames[tx.accountId]?.takeIf { it.isNotBlank() }
+                        ?: AccountNameResolver.resolveTransactionWalletDisplay(
+                            tx = tx,
+                            accountsById = accountsById,
+                            language = payload.language,
+                            profileUserName = payload.userName
+                        )
+                }
                 toWalletName = ""
                 displayTitle = tx.title
                 conversionDetails = ""
@@ -491,25 +515,91 @@ object MonthlyReportExporter {
         return sb.toString()
     }
 
+    internal data class PdfLedgerRowLabels(
+        val displayTitle: String,
+        val walletColumn: String
+    )
+
+    internal fun resolvePdfLedgerRowLabels(
+        tx: TransactionEntity,
+        accountsById: Map<Long, AccountEntity>,
+        payload: MonthlyReportPayload,
+        language: AppLanguage = payload.language
+    ): PdfLedgerRowLabels {
+        if (tx.type == TransactionType.TRANSFER) {
+            val (fromLabel, toLabel) = AccountNameResolver.resolveTransferEndpoints(
+                tx = tx,
+                accountsById = accountsById,
+                language = language,
+                profileUserName = payload.userName
+            )
+            return PdfLedgerRowLabels(
+                displayTitle = "$fromLabel → $toLabel",
+                walletColumn = fromLabel
+            )
+        }
+        val walletColumn = when {
+            accountsById.containsKey(tx.accountId) ->
+                AccountNameResolver.resolvePrimaryWalletLabel(
+                    tx = tx,
+                    accountsById = accountsById,
+                    language = language,
+                    profileUserName = payload.userName
+                )
+            else -> {
+                val cached = payload.accountNames[tx.accountId]?.trim().orEmpty()
+                if (cached.isNotBlank() &&
+                    !AccountNameResolver.isHolderOrProfileName(
+                        rawName = cached,
+                        profileUserName = payload.userName,
+                        allAccounts = accountsById.values.toList()
+                    )
+                ) {
+                    cached
+                } else {
+                    AccountNameResolver.resolvePrimaryWalletLabel(
+                        tx = tx,
+                        accountsById = accountsById,
+                        language = language,
+                        profileUserName = payload.userName
+                    )
+                }
+            }
+        }
+        return PdfLedgerRowLabels(
+            displayTitle = tx.title,
+            walletColumn = walletColumn
+        )
+    }
+
     fun generateMonthlyPdf(
         context: Context,
         payload: MonthlyReportPayload,
         outputFile: File
+    ): File = generateMonthlyPdfInternal(context, payload, outputFile, sectionOrderRecorder = null)
+
+    internal fun generateMonthlyPdfInternal(
+        context: Context,
+        payload: MonthlyReportPayload,
+        outputFile: File,
+        sectionOrderRecorder: MutableList<String>? = null
     ): File {
         outputFile.parentFile?.mkdirs()
         val nativeResult = runCatching {
-            renderWithAndroidPdfDocument(context, payload, outputFile)
+            renderWithAndroidPdfDocument(context, payload, outputFile, sectionOrderRecorder)
         }
         if (nativeResult.isSuccess && outputFile.exists() && outputFile.length() > 0L) {
             return outputFile
         }
-        return writeSpecCompliantFallbackPdf(payload, outputFile)
+        sectionOrderRecorder?.clear()
+        return writeSpecCompliantFallbackPdf(payload, outputFile, sectionOrderRecorder)
     }
 
     private fun renderWithAndroidPdfDocument(
         context: Context,
         payload: MonthlyReportPayload,
-        outputFile: File
+        outputFile: File,
+        sectionOrderRecorder: MutableList<String>? = null
     ): File {
         val lang = payload.language
         val isBn = lang.isBangla
@@ -753,61 +843,11 @@ object MonthlyReportExporter {
                 y += 6f
             }
 
-            // Section 2: Category Expense Breakdown
-            canvas.drawText(copy.categoryBreakdownTitle, MARGIN_X, y, sectionTitlePaint)
-            y += 8f
-            canvas.drawLine(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y, dividerPaint)
-            y += 14f
-
-            if (payload.categoryBreakdown.isEmpty()) {
-                canvas.drawText(copy.noExpenseMessage, MARGIN_X, y + 4f, mutedPaint)
-                y += 22f
-            } else {
-                val barTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#E2E8F0") }
-                val barFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#0284C7") }
-                val barColors = listOf(
-                    Color.parseColor("#0284C7"),
-                    Color.parseColor("#10B981"),
-                    Color.parseColor("#F59E0B"),
-                    Color.parseColor("#8B5CF6"),
-                    Color.parseColor("#EC4899"),
-                    Color.parseColor("#14B8A6")
-                )
-
-                payload.categoryBreakdown.take(8).forEachIndexed { idx, catSpend ->
-                    if (y > PAGE_HEIGHT - 84f) {
-                        y = startNextPage()
-                    }
-                    val catLabel = catSpend.label(lang)
-                    val pctInt = (catSpend.share * 100f).toInt()
-                    val amountLabel = "${BdtFormatter.formatCurrency(catSpend.amount, payload.mainCurrencyCode, lang)}  ($pctInt%)"
-
-                    canvas.drawText(ellipsize(catLabel, bodyPaint, 240f), MARGIN_X, y, bodyPaint)
-                    val amtW = bodyPaint.measureText(amountLabel)
-                    canvas.drawText(amountLabel, PAGE_WIDTH - MARGIN_X - amtW, y, bodyPaint)
-
-                    val barTop = y + 5f
-                    val barRect = RectF(MARGIN_X, barTop, PAGE_WIDTH - MARGIN_X, barTop + 6f)
-                    canvas.drawRoundRect(barRect, 3f, 3f, barTrackPaint)
-
-                    val fillW = (CONTENT_WIDTH * catSpend.share.coerceIn(0f, 1f)).coerceAtLeast(4f)
-                    barFillPaint.color = barColors[idx % barColors.size]
-                    canvas.drawRoundRect(
-                        RectF(MARGIN_X, barTop, MARGIN_X + fillW, barTop + 6f),
-                        3f,
-                        3f,
-                        barFillPaint
-                    )
-                    y += 24f
-                }
-            }
-
-            y += 10f
-
-            // Section 3: Transactions Ledger
+            // Section 2: Transactions Ledger (placed ABOVE Category Expense Breakdown)
             if (y > PAGE_HEIGHT - 120f) {
                 y = startNextPage()
             }
+            sectionOrderRecorder?.add(copy.transactionsLedgerTitle)
             val txCountStr = if (isBn) BdtFormatter.toBanglaDigits(payload.transactions.size.toString()) else payload.transactions.size.toString()
             val txTitle = "${copy.transactionsLedgerTitle} ($txCountStr)"
             canvas.drawText(txTitle, MARGIN_X, y, sectionTitlePaint)
@@ -834,6 +874,7 @@ object MonthlyReportExporter {
 
             if (payload.transactions.isEmpty()) {
                 canvas.drawText(copy.noTransactionsMessage, MARGIN_X + 6f, y + 14f, mutedPaint)
+                y += 24f
             } else {
                 val rowDateFmt = SimpleDateFormat("dd MMM", locale)
                 val altRowBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#F8FAFC") }
@@ -853,15 +894,14 @@ object MonthlyReportExporter {
                     val parsedTransfer = if (isTransfer) {
                         TransferNoteCodec.parse(tx, tx.toAccountId?.let { accountsById[it] }, payload.marketSnapshot)
                     } else null
-                    val displayTitle = if (isTransfer) {
-                        val (fromLabel, toLabel) = AccountNameResolver.resolveTransferEndpoints(tx, accountsById, payload.language)
-                        "$fromLabel → $toLabel"
-                    } else {
-                        tx.title
-                    }
-                    val walletText = payload.accountNames[tx.accountId]
-                        ?.takeIf { !isTransfer && it.isNotBlank() }
-                        ?: AccountNameResolver.resolveTransactionWalletDisplay(tx, accountsById, payload.language)
+                    val rowLabels = resolvePdfLedgerRowLabels(
+                        tx = tx,
+                        accountsById = accountsById,
+                        payload = payload,
+                        language = payload.language
+                    )
+                    val displayTitle = rowLabels.displayTitle
+                    val walletText = rowLabels.walletColumn
                     val formattedCurrencyAmt = BdtFormatter.formatCurrency(tx.amount, tx.currencyCode, lang)
                     val signedAmount = when (tx.type) {
                         TransactionType.INCOME -> "+$formattedCurrencyAmt"
@@ -925,6 +965,61 @@ object MonthlyReportExporter {
                 }
             }
 
+            y += 16f
+
+            // Section 3: Category Expense Breakdown (always at the very bottom, AFTER Transactions Ledger)
+            if (y > PAGE_HEIGHT - 110f) {
+                y = startNextPage()
+            }
+            sectionOrderRecorder?.add(copy.categoryBreakdownTitle)
+            canvas.drawText(copy.categoryBreakdownTitle, MARGIN_X, y, sectionTitlePaint)
+            y += 8f
+            canvas.drawLine(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y, dividerPaint)
+            y += 14f
+
+            if (payload.categoryBreakdown.isEmpty()) {
+                canvas.drawText(copy.noExpenseMessage, MARGIN_X, y + 4f, mutedPaint)
+                y += 22f
+            } else {
+                val barTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#E2E8F0") }
+                val barFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#0284C7") }
+                val barColors = listOf(
+                    Color.parseColor("#0284C7"),
+                    Color.parseColor("#10B981"),
+                    Color.parseColor("#F59E0B"),
+                    Color.parseColor("#8B5CF6"),
+                    Color.parseColor("#EC4899"),
+                    Color.parseColor("#14B8A6")
+                )
+
+                payload.categoryBreakdown.take(8).forEachIndexed { idx, catSpend ->
+                    if (y > PAGE_HEIGHT - 64f) {
+                        y = startNextPage()
+                    }
+                    val catLabel = catSpend.label(lang)
+                    val pctInt = (catSpend.share * 100f).toInt()
+                    val amountLabel = "${BdtFormatter.formatCurrency(catSpend.amount, payload.mainCurrencyCode, lang)}  ($pctInt%)"
+
+                    canvas.drawText(ellipsize(catLabel, bodyPaint, 240f), MARGIN_X, y, bodyPaint)
+                    val amtW = bodyPaint.measureText(amountLabel)
+                    canvas.drawText(amountLabel, PAGE_WIDTH - MARGIN_X - amtW, y, bodyPaint)
+
+                    val barTop = y + 5f
+                    val barRect = RectF(MARGIN_X, barTop, PAGE_WIDTH - MARGIN_X, barTop + 6f)
+                    canvas.drawRoundRect(barRect, 3f, 3f, barTrackPaint)
+
+                    val fillW = (CONTENT_WIDTH * catSpend.share.coerceIn(0f, 1f)).coerceAtLeast(4f)
+                    barFillPaint.color = barColors[idx % barColors.size]
+                    canvas.drawRoundRect(
+                        RectF(MARGIN_X, barTop, MARGIN_X + fillW, barTop + 6f),
+                        3f,
+                        3f,
+                        barFillPaint
+                    )
+                    y += 24f
+                }
+            }
+
             drawFooter(canvas, pageNumber)
             document.finishPage(page)
 
@@ -937,14 +1032,15 @@ object MonthlyReportExporter {
         }
     }
 
-    private fun writeSpecCompliantFallbackPdf(
+    internal fun buildFallbackPdfLines(
         payload: MonthlyReportPayload,
-        outputFile: File
-    ): File {
+        sectionOrderRecorder: MutableList<String>? = null
+    ): List<String> {
         val dateFmt = SimpleDateFormat("dd MMM yyyy", Locale.ENGLISH)
         val accountsById = payload.wallets.associateBy { it.id }
         val mainCurLabel = AccountNameResolver.currencyShortLabel(payload.mainCurrencyCode)
-        val lines = buildList {
+        val copy = ReportLocalizedStrings.forLanguage(payload.language)
+        return buildList {
             add("Amar Hisab - Monthly Financial Summary (${payload.periodLabel})")
             add("Account Holder: ${toPdfAscii(payload.userName)} | Generated: ${dateFmt.format(Date(payload.generatedAtMillis))}")
             add("----------------------------------------------------------------------")
@@ -961,16 +1057,7 @@ object MonthlyReportExporter {
                 }
             }
             add("----------------------------------------------------------------------")
-            add("Category Expense Breakdown:")
-            if (payload.categoryBreakdown.isEmpty()) {
-                add("  No expenses recorded in this month.")
-            } else {
-                payload.categoryBreakdown.take(10).forEach { item ->
-                    val pct = (item.share * 100f).toInt()
-                    add("  - ${toPdfAscii(item.label(AppLanguage.EN))}: $mainCurLabel ${formatNumeric(item.amount)} ($pct%)")
-                }
-            }
-            add("----------------------------------------------------------------------")
+            sectionOrderRecorder?.add(copy.transactionsLedgerTitle)
             add("Transactions:")
             payload.transactions.take(28).forEach { tx ->
                 val d = dateFmt.format(Date(tx.timestamp))
@@ -980,17 +1067,40 @@ object MonthlyReportExporter {
                     TransactionType.TRANSFER -> ""
                 }
                 val curLabel = AccountNameResolver.currencyShortLabel(tx.currencyCode)
-                val walletDisplay = AccountNameResolver.resolveTransactionWalletDisplay(tx, accountsById, AppLanguage.EN)
+                val rowLabels = resolvePdfLedgerRowLabels(
+                    tx = tx,
+                    accountsById = accountsById,
+                    payload = payload,
+                    language = AppLanguage.EN
+                )
                 val parsed = if (tx.type == TransactionType.TRANSFER) {
                     TransferNoteCodec.parse(tx, tx.toAccountId?.let { accountsById[it] }, payload.marketSnapshot)
                 } else null
-                val titleText = if (tx.type == TransactionType.TRANSFER) walletDisplay else tx.title
                 val convSuffix = if (parsed != null && (parsed.isCrossCurrency || parsed.hasAdjustment)) {
                     " ${TransferNoteCodec.formatConversionAsciiSummary(parsed)}"
                 } else ""
-                add("  $d | ${toPdfAscii(titleText)} | ${toPdfAscii(walletDisplay)} | ${sign}$curLabel ${formatNumeric(tx.amount)}${toPdfAscii(convSuffix)}")
+                add("  $d | ${toPdfAscii(rowLabels.displayTitle)} | ${toPdfAscii(rowLabels.walletColumn)} | ${sign}$curLabel ${formatNumeric(tx.amount)}${toPdfAscii(convSuffix)}")
+            }
+            add("----------------------------------------------------------------------")
+            sectionOrderRecorder?.add(copy.categoryBreakdownTitle)
+            add("Category Expense Breakdown:")
+            if (payload.categoryBreakdown.isEmpty()) {
+                add("  No expenses recorded in this month.")
+            } else {
+                payload.categoryBreakdown.take(10).forEach { item ->
+                    val pct = (item.share * 100f).toInt()
+                    add("  - ${toPdfAscii(item.label(AppLanguage.EN))}: $mainCurLabel ${formatNumeric(item.amount)} ($pct%)")
+                }
             }
         }
+    }
+
+    private fun writeSpecCompliantFallbackPdf(
+        payload: MonthlyReportPayload,
+        outputFile: File,
+        sectionOrderRecorder: MutableList<String>? = null
+    ): File {
+        val lines = buildFallbackPdfLines(payload, sectionOrderRecorder)
 
         val streamContent = buildString {
             appendLine("BT")
