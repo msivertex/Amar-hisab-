@@ -30,6 +30,14 @@
           }
         },
         {
+          "client_id": "118354086947-nhoksk72msi5u4l0ng4sdrj87ntvmqdg.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.amarhisab.kqzmxp",
+            "certificate_hash": "6d302143d346a8c0d44df029bad623c43c72a284"
+          }
+        },
+        {
           "client_id": "118354086947-t9i88ddelqg2f9461o4gtdqo3co8dj0u.apps.googleusercontent.com",
           "client_type": 3
         }
