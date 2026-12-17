@@ -62,11 +62,11 @@ jobs:
         run: chmod +x ./gradlew
 
       - name: Build Debug APK
-              if: false
+              if: ${{ false }}
         run: ./gradlew assembleDebug --stacktrace
 
       - name: Verify built debug APK
-              if: false
+              if: ${{ false }}
         run: |
           mkdir -p apk
           cp app/build/outputs/apk/debug/app-debug.apk apk/AmarHisab.apk
