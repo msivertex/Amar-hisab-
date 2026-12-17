@@ -72,7 +72,7 @@ jobs:
 
       - name: Decode release keystore from secret
         env:
-          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           CLEAN_B64="$(printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]')"
           if [ -z "$CLEAN_B64" ]; then
@@ -115,7 +115,7 @@ jobs:
         env:
           KEYSTORE_PATH: ${{ runner.temp }}/amar-hisab-release.jks
           STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
         run: |
           if [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_PASSWORD" ]; then
             echo "::error::Missing or empty RELEASE_STORE_PASSWORD or RELEASE_KEY_PASSWORD secret."
