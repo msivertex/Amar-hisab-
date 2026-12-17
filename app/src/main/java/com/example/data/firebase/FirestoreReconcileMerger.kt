@@ -482,7 +482,12 @@ object FirestoreReconcileMerger {
         accountNumberLast4 = accountNumberLast4,
         colorArgb = colorArgb,
         currencyCode = resolvedCurrency,
-        createdAt = localCreatedAtMillis.takeIf { it > 0L } ?: nowMillis
+        createdAt = localCreatedAtMillis.takeIf { it > 0L } ?: nowMillis,
+        cardPattern = cardPattern,
+        isMultiCurrency = multiCurrency,
+        secondaryCurrencyCode = secondaryCurrencyCode,
+        secondaryBalance = secondaryBalance,
+        secondaryCreditLimit = secondaryCreditLimit
     )
 
     private fun FirestoreTransactionRecord.toTransactionEntity(

@@ -80,6 +80,8 @@ data class FirestoreUserProfile(
     val themeMode: String? = null,
     val colourTheme: String? = null,
     val customThemeColorArgb: Long? = null,
+    val customAvatarId: String? = null,
+    val hideBalances: Boolean? = null,
     val enableSubcategories: Boolean? = null,
     val autoOpenKeypad: Boolean? = null,
     val defaultAccountId: Long? = null,
@@ -137,7 +139,12 @@ data class FirestoreAccountRecord(
     val cardNetwork: String = "",
     val accountNumberLast4: String = "",
     val colorArgb: Long = 0xFF0284C7L,
+    val cardPattern: String = "",
     val currencyCode: String = "BDT",
+    val multiCurrency: Boolean = false,
+    val secondaryCurrencyCode: String = "",
+    val secondaryBalance: Double = 0.0,
+    val secondaryCreditLimit: Double = 0.0,
     val sortOrder: Int? = null,
     val localCreatedAtMillis: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -264,6 +271,8 @@ object FirestorePayloadMapper {
             "themeMode" to prefs.themeMode.name,
             "colourTheme" to prefs.colourTheme.name.take(40),
             "customThemeColorArgb" to (prefs.customThemeColorArgb or 0xFF000000L),
+            "customAvatarId" to syncableCustomAvatarId(prefs.googleCustomAvatarUrl),
+            "hideBalances" to prefs.hideBalances,
             "enableSubcategories" to prefs.enableSubcategories,
             "autoOpenKeypad" to prefs.autoOpenKeypad,
             "defaultAccountId" to prefs.defaultAccountId.coerceAtLeast(0L),
@@ -344,6 +353,19 @@ object FirestorePayloadMapper {
         put("updatedAt", FieldValue.serverTimestamp())
     }
 
+    private fun syncableCustomAvatarId(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return ""
+        // Only sync portable avatar identifiers (built-in preset IDs or https URLs), never device-local file:// paths.
+        return if (trimmed.startsWith("preset:", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            trimmed.take(240)
+        } else {
+            ""
+        }
+    }
+
     fun accountCreateMap(
         uid: String,
         entity: AccountEntity,
@@ -360,7 +382,12 @@ object FirestorePayloadMapper {
         "cardNetwork" to entity.cardNetwork.trim().take(60),
         "accountNumberLast4" to entity.accountNumberLast4.trim().takeLast(8),
         "colorArgb" to entity.colorArgb,
+        "cardPattern" to entity.cardPattern.trim().take(60),
         "currencyCode" to entity.currencyCode.trim().ifBlank { "BDT" }.take(8),
+        "multiCurrency" to entity.isMultiCurrency,
+        "secondaryCurrencyCode" to entity.secondaryCurrencyCode.trim().take(8),
+        "secondaryBalance" to entity.secondaryBalance,
+        "secondaryCreditLimit" to entity.secondaryCreditLimit.coerceAtLeast(0.0),
         "sortOrder" to sortOrder.coerceAtLeast(0),
         "localCreatedAtMillis" to entity.createdAt.coerceAtLeast(0L),
         "createdAt" to FieldValue.serverTimestamp(),
@@ -381,7 +408,12 @@ object FirestorePayloadMapper {
         "cardNetwork" to entity.cardNetwork.trim().take(60),
         "accountNumberLast4" to entity.accountNumberLast4.trim().takeLast(8),
         "colorArgb" to entity.colorArgb,
+        "cardPattern" to entity.cardPattern.trim().take(60),
         "currencyCode" to entity.currencyCode.trim().ifBlank { "BDT" }.take(8),
+        "multiCurrency" to entity.isMultiCurrency,
+        "secondaryCurrencyCode" to entity.secondaryCurrencyCode.trim().take(8),
+        "secondaryBalance" to entity.secondaryBalance,
+        "secondaryCreditLimit" to entity.secondaryCreditLimit.coerceAtLeast(0.0),
         "sortOrder" to sortOrder.coerceAtLeast(0),
         "localCreatedAtMillis" to entity.createdAt.coerceAtLeast(0L),
         "updatedAt" to FieldValue.serverTimestamp()
@@ -568,7 +600,8 @@ object FirestorePayloadMapper {
 
     fun hasCloudProfileCustomizations(profile: FirestoreUserProfile?): Boolean {
         if (profile == null) return false
-        return profile.monthlyBudget > 0.0 ||
+        return profile.displayName.isNotBlank() ||
+            profile.monthlyBudget > 0.0 ||
             extractCurrencyBudgets(profile.monthlyBudgetsByCurrency).isNotEmpty() ||
             !profile.accountOrder.isNullOrEmpty() ||
             !profile.categoryOrderExpense.isNullOrEmpty() ||
@@ -577,7 +610,12 @@ object FirestorePayloadMapper {
             !profile.deletedCategoryIds.isNullOrEmpty() ||
             !profile.homeSectionOrder.isNullOrEmpty() ||
             !profile.hiddenHomeSections.isNullOrEmpty() ||
-            profile.secondaryCurrencyCode.isNotBlank()
+            profile.secondaryCurrencyCode.isNotBlank() ||
+            profile.themeMode != null ||
+            profile.colourTheme != null ||
+            profile.customThemeColorArgb != null ||
+            !profile.customAvatarId.isNullOrBlank() ||
+            profile.hideBalances == true
     }
 
     suspend fun hydrateCloudProfileIntoPrefs(
@@ -641,6 +679,8 @@ object FirestorePayloadMapper {
             themeMode = parsedThemeMode,
             colourTheme = parsedColourTheme,
             customThemeColorArgb = cloudProfile?.customThemeColorArgb,
+            googleCustomAvatarUrl = cloudProfile?.customAvatarId,
+            hideBalances = cloudProfile?.hideBalances,
             enableSubcategories = cloudProfile?.enableSubcategories,
             autoOpenKeypad = cloudProfile?.autoOpenKeypad,
             defaultAccountId = cloudProfile?.defaultAccountId,

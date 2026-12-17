@@ -83,6 +83,7 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VerifiedUser
@@ -149,7 +150,9 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.BuildConfig
 import com.example.R
+import com.example.core.AppUpdateUiState
 import com.example.core.BiometricAuthFailureReason
 import com.example.core.BiometricAuthHelper
 import com.example.core.BiometricAvailability
@@ -185,6 +188,7 @@ import com.example.data.support.SupportQuickOption
 import com.example.data.support.SupportUiState
 import com.example.localization.AppLanguage
 import com.example.localization.AppStrings
+import com.example.localization.AppUpdateStrings
 import com.example.localization.BdtFormatter
 import com.example.notifications.VoiceAlertHonorific
 import com.example.notifications.VoiceAlertScriptBuilder
@@ -302,7 +306,9 @@ fun SettingsScreen(
     driveSyncState: DriveSyncUiState = DriveSyncUiState(),
     onSyncDriveNow: (() -> Unit)? = null,
     onRestoreFromDrive: () -> Unit = {},
-    onGrantDriveAccess: () -> Unit = {}
+    onGrantDriveAccess: () -> Unit = {},
+    appUpdateState: AppUpdateUiState = AppUpdateUiState(),
+    onCheckForUpdates: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
     val crystal = LocalCrystalColors.current
@@ -1215,6 +1221,40 @@ fun SettingsScreen(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
+                    val updateLang = remember(prefs.language, prefs.hasExplicitLanguage) {
+                        AppUpdateStrings.resolveLanguage(
+                            appLanguage = prefs.language,
+                            hasExplicitAppLanguage = prefs.hasExplicitLanguage
+                        )
+                    }
+                    val updateStrings = remember(updateLang) {
+                        AppUpdateStrings.forLanguage(updateLang)
+                    }
+                    val installedVerLabel = if (BuildConfig.VERSION_NAME.startsWith("v", ignoreCase = true)) {
+                        BuildConfig.VERSION_NAME
+                    } else {
+                        "v${BuildConfig.VERSION_NAME}"
+                    }
+                    val checkUpdatesSubtitle = when {
+                        appUpdateState.isCheckingManual -> updateStrings.checkingSubtitle
+                        appUpdateState.upToDateNoticeVersion != null -> {
+                            val noticeVer = appUpdateState.upToDateNoticeVersion.let {
+                                if (it.startsWith("v", ignoreCase = true)) it else "v$it"
+                            }
+                            updateStrings.formatLatestVersion(noticeVer)
+                        }
+                        else -> updateStrings.formatCurrentVersion(installedVerLabel)
+                    }
+                    CheckForUpdatesNavTile(
+                        title = updateStrings.checkUpdatesTitle,
+                        subtitle = checkUpdatesSubtitle,
+                        isChecking = appUpdateState.isCheckingManual,
+                        isUpToDateNotice = appUpdateState.upToDateNoticeVersion != null,
+                        onClick = onCheckForUpdates
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
                     SettingsNavTile(
                         title = strings.aboutPage.pageTitle,
                         subtitle = strings.aboutPage.tileSubtitle,
@@ -1857,6 +1897,111 @@ private fun SettingsNavTile(
                 contentDescription = title,
                 tint = crystal.mutedText
             )
+        }
+    }
+}
+
+@Composable
+private fun CheckForUpdatesNavTile(
+    title: String,
+    subtitle: String,
+    isChecking: Boolean,
+    isUpToDateNotice: Boolean,
+    onClick: () -> Unit
+) {
+    val crystal = LocalCrystalColors.current
+    val haptics = LocalAppHaptics.current
+    val shape = RoundedCornerShape(16.dp)
+    val iconTint = if (isUpToDateNotice) crystal.assetGreen else MaterialTheme.colorScheme.primary
+    Surface(
+        onClick = {
+            if (!isChecking) {
+                haptics.trigger(HapticStyle.LIGHT_TAP)
+                onClick()
+            }
+        },
+        shape = shape,
+        color = if (crystal.isDark) Color(0xFF161C2B) else crystal.glassSurfaceElevated,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isUpToDateNotice) {
+                crystal.assetGreen.copy(alpha = 0.45f)
+            } else if (crystal.isDark) {
+                Color.White.copy(alpha = 0.14f)
+            } else {
+                crystal.glassBorder
+            }
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 62.dp)
+            .shadow(
+                elevation = if (crystal.isDark) 6.dp else 3.dp,
+                shape = shape,
+                ambientColor = if (crystal.isDark) Color.Black.copy(alpha = 0.45f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                spotColor = if (crystal.isDark) Color.Black.copy(alpha = 0.50f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+            )
+            .testTag("settings_check_updates_tile")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(iconTint.copy(alpha = if (crystal.isDark) 0.22f else 0.14f))
+                    .border(
+                        width = 0.7.dp,
+                        color = iconTint.copy(alpha = if (crystal.isDark) 0.34f else 0.22f),
+                        shape = RoundedCornerShape(12.dp)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isUpToDateNotice) Icons.Filled.CheckCircle else Icons.Filled.SystemUpdate,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isUpToDateNotice) crystal.assetGreen else crystal.mutedText,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (isChecking) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.dp
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = title,
+                    tint = crystal.mutedText
+                )
+            }
         }
     }
 }

@@ -14,10 +14,14 @@ import android.provider.MediaStore
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.AppUpdateCheckOutcome
+import com.example.core.AppUpdateManager
+import com.example.core.AppUpdateUiState
 import com.example.core.DeviceTimeContext
 import com.example.core.GoogleAccountProfile
 import com.example.core.GoogleAuthManager
 import com.example.core.NetworkConnectivityMonitor
+import com.example.core.SharedPrefsAppUpdateStore
 import com.example.core.SystemClockMonitor
 import com.example.data.ai.GeminiAiService
 import com.example.data.ai.InsightsSummaryHelper
@@ -259,6 +263,19 @@ sealed interface TtsUiState {
 
 data class BackupMessage(val text: String, val isError: Boolean = false)
 
+enum class LogoutSyncAction {
+    LOG_OUT_TO_WELCOME,
+    SWITCH_TO_GUEST
+}
+
+data class LogoutGuardState(
+    val isSyncingBeforeLogout: Boolean = false,
+    val showWarningDialog: Boolean = false,
+    val isOfflineReason: Boolean = false,
+    val errorDetail: String = "",
+    val pendingAction: LogoutSyncAction = LogoutSyncAction.LOG_OUT_TO_WELCOME
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val db = AppDatabase.getInstance(application)
     private val repository = FinanceRepository(db)
@@ -307,6 +324,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _backupStatus = MutableStateFlow<BackupMessage?>(null)
     val backupStatus: StateFlow<BackupMessage?> = _backupStatus.asStateFlow()
+
+    private val _logoutGuardState = MutableStateFlow(LogoutGuardState())
+    val logoutGuardState: StateFlow<LogoutGuardState> = _logoutGuardState.asStateFlow()
+
+    private val appUpdateManager = AppUpdateManager(
+        prefsStore = SharedPrefsAppUpdateStore(application)
+    )
+    private val _appUpdateState = MutableStateFlow(AppUpdateUiState())
+    val appUpdateState: StateFlow<AppUpdateUiState> = _appUpdateState.asStateFlow()
+    @Volatile
+    private var isAutoUpdateCheckInFlight: Boolean = false
 
     private enum class DrivePendingAction {
         AUTO_RESTORE_OR_SYNC,
@@ -688,10 +716,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun togglePrivacyBalances() = viewModelScope.launch {
         val next = !uiState.value.prefs.hideBalances
         prefsRepo.setHideBalances(next)
+        scheduleCentralFirestoreSync()
     }
 
     fun setPrivacyBalances(hidden: Boolean) = viewModelScope.launch {
         prefsRepo.setHideBalances(hidden)
+        scheduleCentralFirestoreSync()
     }
 
     fun setDarkTheme(isDark: Boolean) = viewModelScope.launch {
@@ -769,6 +799,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun selectPresetAvatar(presetId: String) = viewModelScope.launch {
         val currentMode = uiState.value.prefs.authMode
         prefsRepo.setCustomAvatarForMode(presetId, currentMode)
+        if (currentMode == AuthMode.GOOGLE) {
+            scheduleCentralFirestoreSync()
+        }
     }
 
     fun resetProfileAvatar() = viewModelScope.launch {
@@ -787,14 +820,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         prefsRepo.setCustomAvatarForMode("", currentMode)
+        if (currentMode == AuthMode.GOOGLE) {
+            scheduleCentralFirestoreSync()
+        }
     }
 
     fun updateGuestAvatarFromUri(uri: Uri) = updateProfileAvatarFromUri(uri)
 
     fun clearGuestAvatar() = resetProfileAvatar()
 
+    /**
+     * Guest Mode always starts completely empty with a fresh setup and never displays
+     * any previous Google account data or leftover personal customizations.
+     */
     fun continueAsGuest(language: AppLanguage) = viewModelScope.launch {
-        prefsRepo.completeWelcomeAsGuest(null)
+        _logoutGuardState.value = LogoutGuardState()
+        driveAutoSyncDebounceJob?.cancel()
+        driveAutoSyncDebounceJob = null
+        centralSyncCoordinator.cancelForSignOut()
+        clearBackgroundTaskAlert(BG_TASK_FIRESTORE_SYNC_ID)
+        cachedDriveAccessToken = null
+        _pendingDriveConsent.value = null
+        hasCheckedStartupDriveSync = false
+        wipeLocalPersonalData(returnToWelcome = false)
+        _driveSyncState.value = DriveSyncUiState(status = DriveSyncStatus.SIGNED_OUT)
     }
 
     fun completeLocalProfileSetup(displayName: String) = viewModelScope.launch {
@@ -803,6 +852,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun linkGoogleProfile(profile: GoogleAccountProfile) = viewModelScope.launch {
+        _logoutGuardState.value = LogoutGuardState()
         driveAutoSyncDebounceJob?.cancel()
         driveAutoSyncDebounceJob = null
         cachedDriveAccessToken = null
@@ -814,22 +864,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .ifBlank { currentPrefs.userEmail }
             .trim()
             .lowercase()
+        val isComingFromGuest = currentPrefs.authMode == AuthMode.GUEST
         val isSwitchingToDifferentUser = previousOwner.isNotBlank() &&
             incomingEmail.isNotBlank() &&
             previousOwner != incomingEmail
 
-        if (isSwitchingToDifferentUser) {
-            // Strictly isolate each Gmail user's local workspace so User B never sees or uploads User A's records
-            isDriveRestoreInProgress = true
-            try {
-                BackupManager.clearAllFinancialData(db)
-                prefsRepo.resetUserScopedPrefsForAccountSwitch()
-                lastObservedDbSignature = null
-                lastObservedPrefSignature = null
-                _pendingDashboardLayout.value = null
-            } finally {
-                isDriveRestoreInProgress = false
-            }
+        // Strict isolation:
+        // - Guest entries must NEVER merge into a Google account on sign-in.
+        // - Switching from Google User A to Google User B must NEVER leak User A's records.
+        // - Re-authenticating while already in the SAME Google session preserves newer local entries.
+        if (isComingFromGuest || isSwitchingToDifferentUser) {
+            wipeLocalPersonalData(returnToWelcome = false)
         }
 
         prefsRepo.linkGoogleAccount(
@@ -839,20 +884,180 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         hasCheckedStartupDriveSync = true
         // Connect central data store to Firestore in the background (non-blocking).
-        // Non-destructively merges cloud & local entries without deleting newer local entries,
-        // and automatically retries with backoff if offline or if a transient error occurs.
+        // On a freshly wiped local store (after logout or Guest sign-in), hydrates the Google
+        // account's complete cloud data & customizations; on same-account re-auth, merges
+        // non-destructively without deleting newer local entries.
         centralSyncCoordinator.reconcileAfterSignIn()
     }
 
-    private suspend fun flushCentralFirestoreSyncBeforeSignOut() {
-        centralSyncCoordinator.flushBeforeSignOut(timeoutMillis = 4_000L)
+    fun dismissLogoutWarning() {
+        _logoutGuardState.value = LogoutGuardState()
     }
 
-    fun unlinkGoogleAccount() = viewModelScope.launch {
+    fun checkForAppUpdateOnAppOpen() {
+        if (isAutoUpdateCheckInFlight) return
+        if (_appUpdateState.value.availableUpdate != null) return
+        isAutoUpdateCheckInFlight = true
+        viewModelScope.launch {
+            try {
+                when (val outcome = appUpdateManager.checkInBackgroundForCurrentWindow()) {
+                    is AppUpdateCheckOutcome.UpdateAvailable -> {
+                        _appUpdateState.value = _appUpdateState.value.copy(
+                            availableUpdate = outcome.info,
+                            isForceUpdate = outcome.isForceUpdate,
+                            upToDateNoticeVersion = null
+                        )
+                    }
+                    else -> Unit
+                }
+            } finally {
+                isAutoUpdateCheckInFlight = false
+            }
+        }
+    }
+
+    fun checkForAppUpdateManually() {
+        if (_appUpdateState.value.isCheckingManual) return
+        _appUpdateState.value = _appUpdateState.value.copy(
+            isCheckingManual = true,
+            upToDateNoticeVersion = null
+        )
+        viewModelScope.launch {
+            when (val outcome = appUpdateManager.checkManually()) {
+                is AppUpdateCheckOutcome.UpdateAvailable -> {
+                    _appUpdateState.value = AppUpdateUiState(
+                        availableUpdate = outcome.info,
+                        isForceUpdate = outcome.isForceUpdate,
+                        isCheckingManual = false,
+                        upToDateNoticeVersion = null
+                    )
+                }
+                AppUpdateCheckOutcome.UpToDate -> {
+                    _appUpdateState.value = _appUpdateState.value.copy(
+                        isCheckingManual = false,
+                        upToDateNoticeVersion = appUpdateManager.installedVersionName
+                    )
+                }
+                else -> {
+                    // Fail silently on network/timeout/JSON errors — no crash, no error popup
+                    _appUpdateState.value = _appUpdateState.value.copy(
+                        isCheckingManual = false
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissAppUpdateForLater() {
+        val current = _appUpdateState.value
+        if (current.isForceUpdate) return
+        appUpdateManager.snoozeForOneDay()
+        _appUpdateState.value = current.copy(
+            availableUpdate = null,
+            isForceUpdate = false
+        )
+    }
+
+    fun dismissAppUpdateDialogOnly() {
+        val current = _appUpdateState.value
+        if (current.isForceUpdate) return
+        _appUpdateState.value = current.copy(
+            availableUpdate = null,
+            isForceUpdate = false
+        )
+    }
+
+    fun onAppUpdateActionClicked() {
+        val current = _appUpdateState.value
+        if (!current.isForceUpdate) {
+            _appUpdateState.value = current.copy(
+                availableUpdate = null,
+                isForceUpdate = false
+            )
+        }
+    }
+
+    fun clearAppUpdateUpToDateNotice() {
+        if (_appUpdateState.value.upToDateNoticeVersion != null) {
+            _appUpdateState.value = _appUpdateState.value.copy(upToDateNoticeVersion = null)
+        }
+    }
+
+    fun retryLogoutAfterSync() {
+        val action = _logoutGuardState.value.pendingAction
+        performGuardedSignOut(action)
+    }
+
+    fun unlinkGoogleAccount() {
+        performGuardedSignOut(LogoutSyncAction.SWITCH_TO_GUEST)
+    }
+
+    /**
+     * On Google logout:
+     * 1. First flushes all pending deletes and local data/customizations to Firestore.
+     * 2. Safeguard: ONLY wipes local personal data after Firebase sync is confirmed successful.
+     *    If offline or sync fails, warns the user and leaves all local data & session intact.
+     * 3. On Guest logout: returns to WelcomeScreen without invoking Firebase.
+     */
+    fun logOut() {
+        performGuardedSignOut(LogoutSyncAction.LOG_OUT_TO_WELCOME)
+    }
+
+    private fun performGuardedSignOut(action: LogoutSyncAction) = viewModelScope.launch {
+        if (_logoutGuardState.value.isSyncingBeforeLogout) return@launch
+
+        val currentPrefs = prefsRepo.userPrefs.first()
+        if (currentPrefs.authMode != AuthMode.GOOGLE) {
+            _logoutGuardState.value = LogoutGuardState()
+            if (action == LogoutSyncAction.LOG_OUT_TO_WELCOME) {
+                driveAutoSyncDebounceJob?.cancel()
+                driveAutoSyncDebounceJob = null
+                centralSyncCoordinator.cancelForSignOut()
+                clearBackgroundTaskAlert(BG_TASK_FIRESTORE_SYNC_ID)
+                prefsRepo.logOut()
+                _driveSyncState.value = DriveSyncUiState(status = DriveSyncStatus.SIGNED_OUT)
+                _showSettingsScreen.value = false
+                _showAccountsScreen.value = false
+            }
+            return@launch
+        }
+
+        _logoutGuardState.value = LogoutGuardState(
+            isSyncingBeforeLogout = true,
+            showWarningDialog = false,
+            pendingAction = action
+        )
+
+        val flushResult = centralSyncCoordinator.flushBeforeSignOut(timeoutMillis = 12_000L)
+        if (flushResult.isFailure) {
+            val err = flushResult.exceptionOrNull()
+            val isOffline = (err as? com.example.data.firebase.LogoutSyncBlockedException)?.isOffline == true
+            val detail = err?.localizedMessage?.takeIf { it.isNotBlank() } ?: "Cloud sync pending"
+            _logoutGuardState.value = LogoutGuardState(
+                isSyncingBeforeLogout = false,
+                showWarningDialog = true,
+                isOfflineReason = isOffline,
+                errorDetail = detail,
+                pendingAction = action
+            )
+            publishBackgroundTaskAlert(
+                BackgroundTaskAlertRecord(
+                    id = BG_TASK_FIRESTORE_SYNC_ID,
+                    titleBn = if (isOffline) "লগআউট স্থগিত — অফলাইন সিঙ্ক বাকি" else "লগআউট স্থগিত — Firebase সিঙ্ক সম্পন্ন হয়নি",
+                    titleEn = if (isOffline) "Logout Paused — Offline Sync Pending" else "Logout Paused — Firebase Sync Incomplete",
+                    bodyBn = "আপনার পরিবর্তনগুলো এখনও Firebase-এ নিশ্চিতভাবে সিঙ্ক হয়নি, তাই ফোনের লোকাল ডেটা মুছা হয়নি। অনলাইন হয়ে আবার চেষ্টা করুন।",
+                    bodyEn = "Your pending changes have not been confirmed in Firebase yet, so local data was NOT wiped. Reconnect and retry logout.",
+                    isWarning = true,
+                    timestampMillis = System.currentTimeMillis()
+                )
+            )
+            return@launch
+        }
+
+        // Confirmed synced to Firestore! Now safely revoke auth and wipe personal local data from phone.
+        _logoutGuardState.value = LogoutGuardState()
         driveAutoSyncDebounceJob?.cancel()
         driveAutoSyncDebounceJob = null
-        // Flush any pending/recent customizations and data to Firestore BEFORE revoking auth
-        flushCentralFirestoreSyncBeforeSignOut()
         centralSyncCoordinator.cancelForSignOut()
         clearBackgroundTaskAlert(BG_TASK_FIRESTORE_SYNC_ID)
         cachedDriveAccessToken = null
@@ -860,31 +1065,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         hasCheckedStartupDriveSync = false
         // Detach Firestore listeners inside NonCancellable BEFORE signing out of Firebase Auth
         firestoreRepo.detachAllListeners()
-        GoogleAuthManager.signOut(getApplication())
-        prefsRepo.unlinkGoogleAccount()
-        _driveSyncState.value = DriveSyncUiState(status = DriveSyncStatus.SIGNED_OUT)
-    }
-
-    /**
-     * Cleanly logs out of the active session and navigates back to the startup welcome screen
-     * without clearing any local financial records (accounts, transactions, goals, or loans).
-     */
-    fun logOut() = viewModelScope.launch {
-        driveAutoSyncDebounceJob?.cancel()
-        driveAutoSyncDebounceJob = null
-        // Flush any pending/recent customizations and data to Firestore BEFORE signing out
-        flushCentralFirestoreSyncBeforeSignOut()
-        centralSyncCoordinator.cancelForSignOut()
-        clearBackgroundTaskAlert(BG_TASK_FIRESTORE_SYNC_ID)
-        cachedDriveAccessToken = null
-        _pendingDriveConsent.value = null
-        hasCheckedStartupDriveSync = false
-        firestoreRepo.detachAllListeners()
         runCatching { GoogleAuthManager.signOut(getApplication()) }
-        prefsRepo.logOut()
+        wipeLocalPersonalData(returnToWelcome = (action == LogoutSyncAction.LOG_OUT_TO_WELCOME))
         _driveSyncState.value = DriveSyncUiState(status = DriveSyncStatus.SIGNED_OUT)
         _showSettingsScreen.value = false
         _showAccountsScreen.value = false
+    }
+
+    /**
+     * Wipes all personal local data from Room, DataStore, avatar files, and in-memory caches.
+     * Cloud data in Firestore is never touched.
+     */
+    private suspend fun wipeLocalPersonalData(returnToWelcome: Boolean) {
+        isDriveRestoreInProgress = true
+        try {
+            withContext(Dispatchers.IO) {
+                BackupManager.clearAllFinancialData(db)
+                runCatching {
+                    val avatarDir = File(getApplication<Application>().filesDir, "avatars")
+                    avatarDir.listFiles()?.forEach { file ->
+                        if (file.isFile) file.delete()
+                    }
+                }
+                runCatching {
+                    com.example.notifications.NotificationVisualProvider.syncProfileAvatarCache(
+                        context = getApplication(),
+                        rawAvatarUrl = ""
+                    )
+                }
+            }
+            com.example.localization.CustomLabelLocalizationEngine.hydratePersistentTranslations("")
+            attemptedCustomLabelTranslations.clear()
+            prefsRepo.clearAllPersonalData(returnToWelcome = returnToWelcome)
+            lastObservedDbSignature = null
+            lastObservedPrefSignature = null
+            _pendingAccountOrder.value = null
+            _pendingDashboardLayout.value = null
+            _dismissedAlertSignatures.value = emptySet()
+            _backgroundTaskAlerts.value = emptyMap()
+        } finally {
+            isDriveRestoreInProgress = false
+        }
     }
 
     /**

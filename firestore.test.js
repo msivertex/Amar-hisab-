@@ -68,7 +68,10 @@ function validProfile(uid, ts = nowDate()) {
     homeLayoutStyle: "WALLET_STACK",
     languageCode: "bn",
     themeMode: "DARK",
-    colourTheme: "SKY_CYAN",
+    colourTheme: "CUSTOM",
+    customThemeColorArgb: 4287837951,
+    customAvatarId: "preset:emerald_crown",
+    hideBalances: true,
     enableSubcategories: true,
     autoOpenKeypad: true,
     defaultAccountId: 3,
@@ -126,7 +129,12 @@ function validAccount(uid, ts = nowDate()) {
     cardNetwork: "Visa",
     accountNumberLast4: "4321",
     colorArgb: 4278355143,
+    cardPattern: "islamic_geo",
     currencyCode: "BDT",
+    multiCurrency: true,
+    secondaryCurrencyCode: "USD",
+    secondaryBalance: 250.0,
+    secondaryCreditLimit: 1000.0,
     sortOrder: 1,
     localCreatedAtMillis: 1763800000000,
     createdAt: ts,
@@ -248,6 +256,9 @@ test("allows owner CRUD & partial updates across profile customizations, categor
     monthlyBudgetsByCurrency: { BDT: 50000, KWD: 300, USD: 1500 },
     categoryOrderExpense: ["exp_health", "custom_exp_govt_ded"],
     accountOrder: [2, 1, 3],
+    customThemeColorArgb: 4294198070,
+    customAvatarId: "preset:royal_gold",
+    hideBalances: false,
     updatedAt: nowDate(),
   }));
 
@@ -282,7 +293,17 @@ test("allows owner CRUD & partial updates across profile customizations, categor
     sortOrder: 0,
   }));
   await assertSucceeds(aliceDb.collection("users").doc(ALICE).collection("accounts").get());
-  await assertSucceeds(accRef.update({ balance: 48500.5, sortOrder: 2, updatedAt: nowDate() }));
+  await assertSucceeds(accRef.update({
+    balance: 48500.5,
+    cardPattern: "ocean_wave",
+    type: "PREPAID_CARD",
+    multiCurrency: true,
+    secondaryCurrencyCode: "USD",
+    secondaryBalance: 400.0,
+    secondaryCreditLimit: 0.0,
+    sortOrder: 2,
+    updatedAt: nowDate(),
+  }));
   await assertSucceeds(invAccRef.update({ balance: 300000, updatedAt: nowDate() }));
   await assertSucceeds(invAccRef.delete());
 

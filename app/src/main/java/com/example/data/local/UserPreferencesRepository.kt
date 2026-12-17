@@ -35,6 +35,7 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 
 data class UserPrefs(
     val language: AppLanguage = AppLanguage.EN,
+    val hasExplicitLanguage: Boolean = false,
     val isDarkTheme: Boolean = false,
     val themeMode: AppThemeMode = AppThemeMode.LIGHT,
     val colourTheme: AppColourTheme = AppColourTheme.SKY_CYAN,
@@ -240,7 +241,8 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     val userPrefs: Flow<UserPrefs> = context.dataStore.data.map { prefs ->
-        val langCode = prefs[Keys.LANGUAGE] ?: AppLanguage.EN.code
+        val storedLangCode = prefs[Keys.LANGUAGE]
+        val langCode = storedLangCode ?: AppLanguage.EN.code
         val lang = AppLanguage.fromCode(langCode)
 
         val startOfWeek = prefs[Keys.START_OF_WEEK]?.let { name ->
@@ -288,6 +290,7 @@ class UserPreferencesRepository(private val context: Context) {
 
         UserPrefs(
             language = lang,
+            hasExplicitLanguage = !storedLangCode.isNullOrBlank(),
             isDarkTheme = legacyDark,
             themeMode = themeMode,
             colourTheme = colourTheme,
@@ -650,15 +653,93 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     /**
-     * Cleanly logs out the active session and returns to the initial startup screen
-     * without touching or deleting any locally stored financial records.
+     * Cleanly wipes all personal local preferences, profile customizations, card/category
+     * arrangements, budgets, theme/colour customizations, and sync watermarks from this device.
+     *
+     * Used after confirmed cloud sync on Google logout/switch-to-guest, when starting fresh Guest
+     * mode, and before signing into a Google account so guest entries never bleed into cloud data.
+     * Preserves device language and launch-permission prompt state.
+     */
+    suspend fun clearAllPersonalData(returnToWelcome: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.HAS_COMPLETED_WELCOME] = !returnToWelcome
+            prefs[Keys.AUTH_MODE] = AuthMode.GUEST.name
+            prefs[Keys.USER_NAME] = ""
+            prefs[Keys.USER_EMAIL] = ""
+            prefs[Keys.USER_AVATAR_URL] = ""
+            prefs[Keys.GUEST_AVATAR_URL] = ""
+            prefs[Keys.GOOGLE_CUSTOM_AVATAR_URL] = ""
+            prefs[Keys.LAST_LOCAL_OWNER_EMAIL] = ""
+
+            // Budgets & accounts/cards arrangement
+            prefs[Keys.MONTHLY_BUDGET] = 0.0
+            prefs[Keys.MONTHLY_BUDGETS_BY_CURRENCY] = ""
+            prefs[Keys.DEFAULT_ACCOUNT_ID] = 0L
+            prefs[Keys.ACCOUNT_CARD_ORDER] = ""
+
+            // Custom categories, subcategories, ordering & deleted built-ins
+            prefs.remove(Keys.CATEGORY_ORDER_EXPENSE)
+            prefs.remove(Keys.CATEGORY_ORDER_INCOME)
+            prefs.remove(Keys.CATEGORY_ORDER_TRANSFER)
+            prefs[Keys.CATEGORY_SORT_MODE] = CategorySortMode.DEFAULT.name
+            prefs.remove(Keys.MANAGED_CATEGORIES_JSON)
+            prefs.remove(Keys.DELETED_CATEGORY_IDS)
+
+            // Home dashboard & theme/profile customizations
+            prefs.remove(Keys.HOME_SECTION_ORDER)
+            prefs.remove(Keys.HOME_SECTION_ORDER_VERSION)
+            prefs.remove(Keys.HIDDEN_HOME_SECTIONS)
+            prefs[Keys.HOME_LAYOUT_STYLE] = HomeLayoutStyle.WALLET_STACK.name
+            prefs[Keys.IS_DARK_THEME] = false
+            prefs[Keys.THEME_MODE] = AppThemeMode.LIGHT.name
+            prefs[Keys.COLOUR_THEME] = AppColourTheme.SKY_CYAN.name
+            prefs[Keys.CUSTOM_THEME_COLOR_ARGB] = 0xFF0284C7L
+            prefs[Keys.MAIN_CURRENCY_CODE] = "BDT"
+            prefs[Keys.SECONDARY_CURRENCY_CODE] = ""
+            prefs[Keys.USER_COUNTRY_CODE] = "BD"
+            prefs[Keys.ENABLE_SUBCATEGORIES] = true
+            prefs[Keys.AUTO_OPEN_KEYPAD] = true
+            prefs[Keys.START_OF_WEEK] = StartOfWeek.SATURDAY.name
+            prefs[Keys.HAPTIC_ENABLED] = true
+            prefs[Keys.HIDE_BALANCES] = false
+            prefs.remove(Keys.CUSTOM_LABEL_TRANSLATIONS_JSON)
+
+            // Notification & reminder customizations
+            prefs[Keys.NOTIF_BUDGET] = true
+            prefs[Keys.NOTIF_CREDIT] = true
+            prefs[Keys.NOTIF_LOAN] = true
+            prefs[Keys.NOTIF_DAILY_ENABLED] = true
+            prefs[Keys.NOTIF_DAILY_HOUR] = 21
+            prefs[Keys.NOTIF_DAILY_MINUTE] = 0
+            prefs[Keys.VOICE_ALERT_ENABLED] = false
+            prefs[Keys.VOICE_ALERT_HONORIFIC] = VoiceAlertHonorific.SIR.code
+            prefs[Keys.NOTIF_LOAN_DAY_BEFORE] = true
+            prefs[Keys.NOTIF_LOAN_HOUR] = 10
+            prefs[Keys.NOTIF_LOAN_MINUTE] = 0
+            prefs[Keys.NOTIF_HIGH_SPEND] = true
+            prefs[Keys.NOTIF_DAILY_SPEND_LIMIT] = 0.0
+            prefs[Keys.NOTIFICATION_LOG_JSON] = ""
+
+            // Cloud sync state & watermarks
+            prefs[Keys.DRIVE_PENDING_SYNC] = false
+            prefs[Keys.DRIVE_FOLDER_LINKED] = false
+            prefs[Keys.DRIVE_LAST_SYNCED_AT] = 0L
+            prefs[Keys.DRIVE_LAST_LOCAL_MODIFIED_AT] = 0L
+            prefs[Keys.FIRESTORE_PENDING_SYNC] = false
+            prefs.remove(Keys.FIRESTORE_PENDING_DELETES)
+            prefs[Keys.FIRESTORE_LAST_SYNCED_AT] = 0L
+            prefs.remove(Keys.FIRESTORE_LAST_SYNC_ERROR)
+        }
+        StartupThemeCache.writeThemeMode(context, AppThemeMode.LIGHT)
+        StartupThemeCache.writeColourTheme(context, AppColourTheme.SKY_CYAN)
+        StartupThemeCache.writeCustomThemeColor(context, 0xFF0284C7L)
+    }
+
+    /**
+     * Cleanly logs out the active guest session and returns to the initial startup welcome screen.
      */
     suspend fun logOut() {
         context.dataStore.edit { prefs ->
-            val currentEmail = prefs[Keys.USER_EMAIL].orEmpty().trim().lowercase()
-            if (currentEmail.isNotBlank()) {
-                prefs[Keys.LAST_LOCAL_OWNER_EMAIL] = currentEmail
-            }
             prefs[Keys.HAS_COMPLETED_WELCOME] = false
             prefs[Keys.AUTH_MODE] = AuthMode.GUEST.name
             prefs[Keys.USER_EMAIL] = ""
@@ -1140,6 +1221,8 @@ class UserPreferencesRepository(private val context: Context) {
         themeMode: AppThemeMode? = null,
         colourTheme: AppColourTheme? = null,
         customThemeColorArgb: Long? = null,
+        googleCustomAvatarUrl: String? = null,
+        hideBalances: Boolean? = null,
         enableSubcategories: Boolean? = null,
         autoOpenKeypad: Boolean? = null,
         defaultAccountId: Long? = null,
@@ -1250,6 +1333,12 @@ class UserPreferencesRepository(private val context: Context) {
                 val opaqueArgb = customThemeColorArgb or 0xFF000000L
                 StartupThemeCache.writeCustomThemeColor(context, opaqueArgb)
                 prefs[Keys.CUSTOM_THEME_COLOR_ARGB] = opaqueArgb
+            }
+            if (googleCustomAvatarUrl != null) {
+                prefs[Keys.GOOGLE_CUSTOM_AVATAR_URL] = googleCustomAvatarUrl.trim()
+            }
+            if (hideBalances != null) {
+                prefs[Keys.HIDE_BALANCES] = hideBalances
             }
             if (enableSubcategories != null) prefs[Keys.ENABLE_SUBCATEGORIES] = enableSubcategories
             if (autoOpenKeypad != null) prefs[Keys.AUTO_OPEN_KEYPAD] = autoOpenKeypad

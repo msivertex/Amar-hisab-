@@ -74,6 +74,12 @@ sealed interface BackgroundSyncEvent {
     ) : BackgroundSyncEvent
 }
 
+class LogoutSyncBlockedException(
+    val isOffline: Boolean,
+    message: String,
+    cause: Throwable? = null
+) : IllegalStateException(message, cause)
+
 class DefaultFirestoreSyncGateway(
     private val firestoreRepo: FirestoreFinanceRepository,
     private val roomDb: AppDatabase,
@@ -173,8 +179,7 @@ class CentralFirestoreSyncCoordinator(
     fun notifyLocalChange(deletedDocKey: String? = null) {
         scope.launch(dispatcher) {
             val state = pendingStore.readState()
-            val signedIn = gateway.currentAuthenticatedUid() != null || state.isGoogleAuthMode
-            if (!signedIn) return@launch
+            if (!state.isGoogleAuthMode) return@launch
 
             mutationEpoch.incrementAndGet()
             pendingStore.markPending(deletedDocKey)
@@ -190,8 +195,7 @@ class CentralFirestoreSyncCoordinator(
     fun onAppLaunch() {
         scope.launch(dispatcher) {
             val state = pendingStore.readState()
-            val signedIn = gateway.currentAuthenticatedUid() != null || state.isGoogleAuthMode
-            if (!signedIn) return@launch
+            if (!state.isGoogleAuthMode) return@launch
             if (state.hasAnyWork) {
                 consecutiveFailures.set(0)
                 scheduleAttempt(delayMillis = LAUNCH_RETRY_DELAY_MILLIS)
@@ -205,8 +209,7 @@ class CentralFirestoreSyncCoordinator(
     fun onAppResumed() {
         scope.launch(dispatcher) {
             val state = pendingStore.readState()
-            val signedIn = gateway.currentAuthenticatedUid() != null || state.isGoogleAuthMode
-            if (!signedIn) return@launch
+            if (!state.isGoogleAuthMode) return@launch
             if (state.hasAnyWork) {
                 consecutiveFailures.set(0)
                 scheduleAttempt(delayMillis = LAUNCH_RETRY_DELAY_MILLIS)
@@ -221,8 +224,7 @@ class CentralFirestoreSyncCoordinator(
     fun onConnectivityRestored() {
         scope.launch(dispatcher) {
             val state = pendingStore.readState()
-            val signedIn = gateway.currentAuthenticatedUid() != null || state.isGoogleAuthMode
-            if (!signedIn) return@launch
+            if (!state.isGoogleAuthMode) return@launch
             if (state.hasAnyWork || needsSignInReconcile.get()) {
                 consecutiveFailures.set(0)
                 scheduleAttempt(delayMillis = RECONNECT_RETRY_DELAY_MILLIS)
@@ -245,32 +247,124 @@ class CentralFirestoreSyncCoordinator(
     }
 
     /**
-     * Attempts a quick bounded flush right before signing out so recent local changes are pushed
-     * before Firebase Auth credentials are revoked, then stops background retries cleanly.
+     * Flushes all pending deletes and pushes the complete current local snapshot to Firestore
+     * BEFORE Google logout wipes local personal data.
+     *
+     * Safeguard:
+     * - Returns [Result.success] ONLY after Firestore confirms all deletes and the full snapshot push.
+     * - If offline, unauthenticated, timed out, or if any Firestore write fails, preserves the
+     *   pending-sync flag on disk, keeps background retries active, and returns [Result.failure]
+     *   so the caller MUST NOT silently wipe local personal data.
      */
-    suspend fun flushBeforeSignOut(timeoutMillis: Long = 4_000L) {
-        cancelScheduledRetries()
-        needsSignInReconcile.set(false)
-        if (gateway.currentAuthenticatedUid() == null) {
-            pendingStore.clearAll()
-            return
+    suspend fun flushBeforeSignOut(timeoutMillis: Long = 12_000L): Result<Unit> {
+        val initialState = pendingStore.readState()
+        if (!initialState.isGoogleAuthMode) {
+            cancelScheduledRetries()
+            needsSignInReconcile.set(false)
+            return Result.success(Unit)
         }
+
         if (!connectivity.isOnlineNow()) {
-            pendingStore.clearAll()
-            return
+            hadActiveIssue.set(true)
+            pendingStore.markPending(null)
+            onEvent(
+                BackgroundSyncEvent.PendingOffline(
+                    timestampMillis = clockMillis(),
+                    pendingDeleteCount = initialState.pendingDeletes.size
+                )
+            )
+            scheduleAttempt(delayMillis = nextBackoffDelayMillis(incrementFailure = false))
+            return Result.failure(
+                LogoutSyncBlockedException(
+                    isOffline = true,
+                    message = "Device is offline; cloud sync is still pending."
+                )
+            )
         }
-        withTimeoutOrNull(timeoutMillis) {
+
+        if (gateway.currentAuthenticatedUid() == null) {
+            val err = LogoutSyncBlockedException(
+                isOffline = false,
+                message = "Google cloud session is unavailable; sync cannot be confirmed."
+            )
+            val retryDelay = handleAttemptFailure(err)
+            scheduleAttempt(delayMillis = retryDelay)
+            return Result.failure(err)
+        }
+
+        cancelScheduledRetries()
+
+        val outcome: Result<Unit>? = withTimeoutOrNull(timeoutMillis) {
             runMutex.withLock {
                 val state = pendingStore.readState()
-                val deletesOk = flushPendingDeletes(state.pendingDeletes).isSuccess
-                if (deletesOk) {
-                    gateway.pushSnapshot().onSuccess {
-                        pendingStore.markSynced(clockMillis())
+                val deletesRes = flushPendingDeletes(state.pendingDeletes)
+                if (deletesRes.isFailure) {
+                    val cause = deletesRes.exceptionOrNull()
+                    return@withLock Result.failure<Unit>(
+                        LogoutSyncBlockedException(
+                            isOffline = !connectivity.isOnlineNow(),
+                            message = cause?.localizedMessage ?: "Failed to sync pending deletions before logout.",
+                            cause = cause
+                        )
+                    )
+                }
+
+                val pushRes = gateway.pushSnapshot()
+                if (pushRes.isFailure) {
+                    val cause = pushRes.exceptionOrNull()
+                    return@withLock Result.failure<Unit>(
+                        LogoutSyncBlockedException(
+                            isOffline = !connectivity.isOnlineNow(),
+                            message = cause?.localizedMessage ?: "Failed to sync local data to Firebase before logout.",
+                            cause = cause
+                        )
+                    )
+                }
+
+                val postState = pendingStore.readState()
+                if (postState.pendingDeletes.isNotEmpty()) {
+                    val lateDeleteRes = flushPendingDeletes(postState.pendingDeletes)
+                    if (lateDeleteRes.isFailure) {
+                        val cause = lateDeleteRes.exceptionOrNull()
+                        return@withLock Result.failure<Unit>(
+                            LogoutSyncBlockedException(
+                                isOffline = !connectivity.isOnlineNow(),
+                                message = cause?.localizedMessage ?: "Pending changes remain unsynced.",
+                                cause = cause
+                            )
+                        )
                     }
                 }
+
+                val now = clockMillis()
+                pendingStore.markSynced(now)
+                needsSignInReconcile.set(false)
+                consecutiveFailures.set(0)
+                hadActiveIssue.set(false)
+                Result.success(Unit)
             }
         }
-        pendingStore.clearAll()
+
+        if (outcome == null) {
+            val timeoutErr = LogoutSyncBlockedException(
+                isOffline = !connectivity.isOnlineNow(),
+                message = "Firebase sync timed out before logout."
+            )
+            val retryDelay = handleAttemptFailure(timeoutErr)
+            scheduleAttempt(delayMillis = retryDelay)
+            return Result.failure(timeoutErr)
+        }
+
+        if (outcome.isFailure) {
+            val err = outcome.exceptionOrNull() ?: LogoutSyncBlockedException(
+                isOffline = !connectivity.isOnlineNow(),
+                message = "Firebase sync failed before logout."
+            )
+            val retryDelay = handleAttemptFailure(err)
+            scheduleAttempt(delayMillis = retryDelay)
+        }
+
+        return outcome
     }
 
     fun cancelForSignOut() {
@@ -355,7 +449,7 @@ class CentralFirestoreSyncCoordinator(
         val uid = gateway.currentAuthenticatedUid()
         val signedInMode = stateBefore.isGoogleAuthMode
 
-        if (uid == null && !signedInMode) {
+        if (!signedInMode) {
             needsSignInReconcile.set(false)
             consecutiveFailures.set(0)
             return null

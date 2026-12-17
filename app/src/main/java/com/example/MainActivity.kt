@@ -24,16 +24,28 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -50,6 +62,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -62,8 +76,10 @@ import com.example.data.model.AppTab
 import com.example.data.model.AppThemeMode
 import com.example.data.model.TransactionType
 import com.example.localization.AppLanguage
+import com.example.localization.AppUpdateStrings
 import com.example.localization.StringsProvider
 import com.example.core.AppSecurityCallbacks
+import com.example.core.AppUpdateManager
 import com.example.core.LocalAppSecurityCallbacks
 import com.example.core.configureAppCheck
 import com.example.ui.components.CrystalMeshBackground
@@ -201,6 +217,8 @@ fun AmarHisabApp(
     val supportUiState by viewModel.supportUiState.collectAsStateWithLifecycle()
     val isAppUnlocked by viewModel.isAppUnlocked.collectAsStateWithLifecycle()
     val backupStatus by viewModel.backupStatus.collectAsStateWithLifecycle()
+    val logoutGuardState by viewModel.logoutGuardState.collectAsStateWithLifecycle()
+    val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
 
     val strings = remember(uiState.prefs.language) {
         StringsProvider.get(uiState.prefs.language)
@@ -347,6 +365,9 @@ fun AmarHisabApp(
                     viewModel.onAppResumed()
                     val curState = viewModel.uiState.value
                     val unlockedNow = !curState.prefs.isLaunchLockActive || viewModel.isAppUnlocked.value
+                    if (curState.isPrefsLoaded && !showSplash && unlockedNow) {
+                        viewModel.checkForAppUpdateOnAppOpen()
+                    }
                     if (
                         curState.isPrefsLoaded &&
                         !showSplash &&
@@ -369,6 +390,13 @@ fun AmarHisabApp(
         isLaunchLockActive && !isAppUnlocked -> "lock"
         !uiState.prefs.hasCompletedWelcome -> "welcome"
         else -> "main"
+    }
+
+    val canRunLaunchUpdateCheck = uiState.isPrefsLoaded && !showSplash && (!isLaunchLockActive || isAppUnlocked)
+    LaunchedEffect(canRunLaunchUpdateCheck) {
+        if (canRunLaunchUpdateCheck) {
+            viewModel.checkForAppUpdateOnAppOpen()
+        }
     }
 
     val systemDark = isSystemInDarkTheme()
@@ -719,7 +747,9 @@ fun AmarHisabApp(
                                         },
                                         onShareBackupJson = { onReady ->
                                             viewModel.prepareShareBackupJson(onReady)
-                                        }
+                                        },
+                                        appUpdateState = appUpdateState,
+                                        onCheckForUpdates = { viewModel.checkForAppUpdateManually() }
                                     )
                                 }
 
@@ -1193,9 +1223,157 @@ fun AmarHisabApp(
                             }
                         )
                     }
+
+                    if (logoutGuardState.isSyncingBeforeLogout) {
+                        val isBn = uiState.prefs.language == AppLanguage.BN
+                        AlertDialog(
+                            onDismissRequest = {},
+                            modifier = Modifier.testTag("logout_sync_progress_dialog"),
+                            title = {
+                                Text(
+                                    text = if (isBn) "Firebase-এ সিঙ্ক হচ্ছে..." else "Syncing to Firebase..."
+                                )
+                            },
+                            text = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(22.dp),
+                                        strokeWidth = 2.5.dp
+                                    )
+                                    Text(
+                                        text = if (isBn) {
+                                            "লগআউটের আগে আপনার সব তথ্য ও কাস্টমাইজেশন ক্লাউডে নিরাপদে সংরক্ষণ করা হচ্ছে।"
+                                        } else {
+                                            "Backing up all your data and customizations to Firebase before logging out."
+                                        }
+                                    )
+                                }
+                            },
+                            confirmButton = {}
+                        )
+                    } else if (logoutGuardState.showWarningDialog) {
+                        val isBn = uiState.prefs.language == AppLanguage.BN
+                        val titleText = if (logoutGuardState.isOfflineReason) {
+                            if (isBn) "ইন্টারনেট সংযোগ নেই — লগআউট স্থগিত" else "Offline — Logout Paused"
+                        } else {
+                            if (isBn) "Firebase সিঙ্ক সম্পন্ন হয়নি" else "Firebase Sync Incomplete"
+                        }
+                        val bodyText = if (logoutGuardState.isOfflineReason) {
+                            if (isBn) {
+                                "আপনার পেন্ডিং ডেটা এখনও Firebase-এ সিঙ্ক হয়নি। ডেটা হারানো এড়াতে ফোনের ব্যক্তিগত ডেটা মুছা হয়নি এবং আপনি লগইন অবস্থাতেই আছেন। ইন্টারনেট চালু করে আবার চেষ্টা করুন।"
+                            } else {
+                                "Your pending changes have not been synced to Firebase yet. To protect your data, local personal data was NOT wiped and you remain signed in. Reconnect to the internet and retry."
+                            }
+                        } else {
+                            if (isBn) {
+                                "Firebase-এ সিঙ্ক নিশ্চিত না হওয়ায় ফোনের লোকাল ডেটা মুছা হয়নি (${logoutGuardState.errorDetail})। আবার চেষ্টা করুন।"
+                            } else {
+                                "Local personal data was NOT wiped because Firebase sync could not be confirmed (${logoutGuardState.errorDetail}). Please retry."
+                            }
+                        }
+                        AlertDialog(
+                            onDismissRequest = { viewModel.dismissLogoutWarning() },
+                            modifier = Modifier.testTag("logout_sync_warning_dialog"),
+                            title = { Text(text = titleText) },
+                            text = { Text(text = bodyText) },
+                            confirmButton = {
+                                Button(
+                                    onClick = { viewModel.retryLogoutAfterSync() },
+                                    modifier = Modifier.testTag("logout_sync_retry_button")
+                                ) {
+                                    Text(text = if (isBn) "পুনরায় সিঙ্ক ও লগআউট" else "Retry Sync & Log Out")
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(
+                                    onClick = { viewModel.dismissLogoutWarning() },
+                                    modifier = Modifier.testTag("logout_sync_cancel_button")
+                                ) {
+                                    Text(text = if (isBn) "বাতিল" else "Cancel")
+                                }
+                            }
+                        )
+                    }
                 }
             }
         }
+        }
+        val updateInfo = appUpdateState.availableUpdate
+        if (updateInfo != null && rootScreenKey != "splash" && rootScreenKey != "lock") {
+            val updateLang = remember(uiState.prefs.language, uiState.prefs.hasExplicitLanguage) {
+                AppUpdateStrings.resolveLanguage(
+                    appLanguage = uiState.prefs.language,
+                    hasExplicitAppLanguage = uiState.prefs.hasExplicitLanguage
+                )
+            }
+            val updateStrings = remember(updateLang) {
+                AppUpdateStrings.forLanguage(updateLang)
+            }
+            val formattedVersion = if (updateInfo.versionName.startsWith("v", ignoreCase = true)) {
+                updateInfo.versionName
+            } else {
+                "v${updateInfo.versionName}"
+            }
+            val notesText = updateInfo.localizedNotes(updateLang)
+            CompositionLocalProvider(
+                LocalLayoutDirection provides if (updateLang.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+            ) {
+                AlertDialog(
+                    onDismissRequest = {
+                        if (!appUpdateState.isForceUpdate) {
+                            viewModel.dismissAppUpdateDialogOnly()
+                        }
+                    },
+                    properties = DialogProperties(
+                        dismissOnBackPress = !appUpdateState.isForceUpdate,
+                        dismissOnClickOutside = !appUpdateState.isForceUpdate
+                    ),
+                    modifier = Modifier.testTag("app_update_available_dialog"),
+                    title = {
+                        Text(text = updateStrings.dialogTitle)
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = updateStrings.formatNewVersion(formattedVersion),
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            if (notesText.isNotBlank()) {
+                                Text(
+                                    text = notesText,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                AppUpdateManager.openUpdateUrlInBrowser(context, updateInfo)
+                                viewModel.onAppUpdateActionClicked()
+                            },
+                            modifier = Modifier.testTag("app_update_now_button")
+                        ) {
+                            Text(text = updateStrings.updateNowButton)
+                        }
+                    },
+                    dismissButton = if (appUpdateState.isForceUpdate) {
+                        null
+                    } else {
+                        {
+                            TextButton(
+                                onClick = { viewModel.dismissAppUpdateForLater() },
+                                modifier = Modifier.testTag("app_update_later_button")
+                            ) {
+                                Text(text = updateStrings.laterButton)
+                            }
+                        }
+                    }
+                )
+            }
         }
         }
         }

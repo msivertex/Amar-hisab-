@@ -46,6 +46,7 @@ service cloud.firestore {
           'categoryOrderTransfer', 'categorySortMode', 'deletedCategoryIds',
           'homeSectionOrder', 'hiddenHomeSections', 'homeLayoutStyle',
           'languageCode', 'themeMode', 'colourTheme', 'customThemeColorArgb',
+          'customAvatarId', 'hideBalances',
           'enableSubcategories',
           'autoOpenKeypad', 'defaultAccountId', 'startOfWeek',
           'hapticFeedbackEnabled', 'notifBudgetAlerts', 'notifCreditAlerts',
@@ -80,6 +81,8 @@ service cloud.firestore {
         && (!('themeMode' in data) || data.themeMode in ['AUTO', 'LIGHT', 'DARK'])
         && (!('colourTheme' in data) || isValidString(data.colourTheme, 1, 40))
         && (!('customThemeColorArgb' in data) || data.customThemeColorArgb is int)
+        && (!('customAvatarId' in data) || isValidString(data.customAvatarId, 0, 240))
+        && (!('hideBalances' in data) || data.hideBalances is bool)
         && (!('enableSubcategories' in data) || data.enableSubcategories is bool)
         && (!('autoOpenKeypad' in data) || data.autoOpenKeypad is bool)
         && (!('defaultAccountId' in data) || (data.defaultAccountId is int && data.defaultAccountId >= 0))
@@ -133,7 +136,9 @@ service cloud.firestore {
       return data.keys().hasOnly([
           'userId', 'localId', 'name', 'type', 'balance', 'creditLimit',
           'bankOrProvider', 'accountSubtype', 'cardNetwork', 'accountNumberLast4',
-          'colorArgb', 'currencyCode', 'sortOrder', 'localCreatedAtMillis',
+          'colorArgb', 'cardPattern', 'currencyCode', 'multiCurrency',
+          'secondaryCurrencyCode', 'secondaryBalance', 'secondaryCreditLimit',
+          'sortOrder', 'localCreatedAtMillis',
           'createdAt', 'updatedAt'
         ])
         && data.keys().hasAll([
@@ -144,7 +149,7 @@ service cloud.firestore {
         && data.userId == userId
         && data.localId is int && data.localId >= 1
         && isValidString(data.name, 1, 120)
-        && data.type in ['CASH', 'MFS', 'DEBIT_BANK', 'CREDIT_CARD', 'INVESTMENT']
+        && data.type in ['CASH', 'MFS', 'DEBIT_BANK', 'CREDIT_CARD', 'PREPAID_CARD', 'DIGITAL_WALLET', 'INVESTMENT', 'BUSINESS']
         && data.balance is number
         && data.creditLimit is number && data.creditLimit >= 0
         && isValidString(data.bankOrProvider, 0, 120)
@@ -152,7 +157,12 @@ service cloud.firestore {
         && isValidString(data.cardNetwork, 0, 60)
         && isValidString(data.accountNumberLast4, 0, 8)
         && data.colorArgb is int
+        && (!('cardPattern' in data) || isValidString(data.cardPattern, 0, 60))
         && isValidString(data.currencyCode, 3, 8)
+        && (!('multiCurrency' in data) || data.multiCurrency is bool)
+        && (!('secondaryCurrencyCode' in data) || isValidString(data.secondaryCurrencyCode, 0, 8))
+        && (!('secondaryBalance' in data) || data.secondaryBalance is number)
+        && (!('secondaryCreditLimit' in data) || (data.secondaryCreditLimit is number && data.secondaryCreditLimit >= 0))
         && (!('sortOrder' in data) || (data.sortOrder is int && data.sortOrder >= 0))
         && data.localCreatedAtMillis is int && data.localCreatedAtMillis >= 0
         && isValidTimestamp(data.createdAt)
@@ -257,22 +267,7 @@ service cloud.firestore {
         && isValidUserProfile(request.resource.data, userId)
         && request.resource.data.userId == resource.data.userId
         && request.resource.data.createdAt == resource.data.createdAt
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'displayName', 'userCountryCode', 'mainCurrencyCode',
-          'secondaryCurrencyCode', 'monthlyBudget', 'monthlyBudgetsByCurrency',
-          'accountOrder', 'categoryOrderExpense', 'categoryOrderIncome',
-          'categoryOrderTransfer', 'categorySortMode', 'deletedCategoryIds',
-          'homeSectionOrder', 'hiddenHomeSections', 'homeLayoutStyle',
-          'languageCode', 'themeMode', 'colourTheme', 'enableSubcategories',
-          'autoOpenKeypad', 'defaultAccountId', 'startOfWeek',
-          'hapticFeedbackEnabled', 'notifBudgetAlerts', 'notifCreditAlerts',
-          'notifLoanReminders', 'notifDailyReminderEnabled',
-          'notifDailyReminderHour', 'notifDailyReminderMinute',
-          'voiceAlertEnabled', 'voiceAlertHonorific',
-          'notifLoanDayBeforeEnabled', 'notifLoanReminderHour',
-          'notifLoanReminderMinute', 'notifHighSpendAlertEnabled',
-          'notifDailySpendLimit', 'updatedAt'
-        ]);
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['userId', 'createdAt']);
       allow delete: if isOwner(userId) && isValidId(userId);
 
       match /categories/{categoryId} {
@@ -304,7 +299,9 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'localId', 'name', 'type', 'balance', 'creditLimit',
             'bankOrProvider', 'accountSubtype', 'cardNetwork', 'accountNumberLast4',
-            'colorArgb', 'currencyCode', 'sortOrder', 'localCreatedAtMillis', 'updatedAt'
+            'colorArgb', 'cardPattern', 'currencyCode', 'multiCurrency',
+            'secondaryCurrencyCode', 'secondaryBalance', 'secondaryCreditLimit',
+            'sortOrder', 'localCreatedAtMillis', 'updatedAt'
           ]);
         allow delete: if isOwner(userId) && isValidId(accountId);
       }
