@@ -174,7 +174,6 @@ jobs:
             Direct download: https://github.com/msivertex/Amar-hisab-/releases/download/latest/AmarHisab.apk
           files: |
             AmarHisab.apk
-            apk/AmarHisab.apk
             release-signing-fingerprints.txt
             signing-fingerprints.txt
           fail_on_unmatched_files: true
