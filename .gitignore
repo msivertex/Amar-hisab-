@@ -17,3 +17,8 @@ local.properties
 .env
 debug.keystore
 *-debug.log
+# Signing keys - never commit. debug.keystore (above) is created in CI from the DEBUG_KEYSTORE_BASE64 secret; a release keystore must only live in GitHub Actions secrets.
+*.jks
+*.keystore
+*.p12
+keystore.properties
